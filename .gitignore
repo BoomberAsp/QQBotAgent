@@ -59,6 +59,13 @@ QQBot/docs/
 /Cache-Hit-Rate-Plan.md
 /Profile-Fact-Extraction-Plan.md
 /Web-UI-Plan.md
+/P1-Deployment-Acceptance-Plan.md
+/Story-Knowledge-Base-Design.md
+/Voice-System-Design.md
+/wiki-battle-mechanism.html
+/wiki_char.html
+/chat-export-1790847059200.json
+
 
 # ── 本地验证数据与脚本（Idea 8 测速）────────────
 # test/ 下的校验脚本、GT、缓存、接触片均为开发产物
@@ -82,7 +89,7 @@ bot-secret/
 # ── 解包产物 / 运行时缓存（体积大，生产用 WIKI_CACHE_DIR 指到数据盘）──
 # 卡面、立绘、技能图标由 scripts/render_skill_cards.py 与 batch_render 生成，
 # 不入库；换机后重跑脚本或用面板上传即可再生。
-QQBot/data/wiki_cache/cards/*.png
+QQBot/data/wiki_cache/cards/*
 QQBot/data/wiki_cache/portraits/*.png
 QQBot/data/wiki_cache/skill_icons/*.png
 QQBot/data/wiki_cache/bond_cards/
@@ -92,14 +99,21 @@ QQBot/data/wiki_cache/character_details.json*
 QQBot/data/wiki_cache/bond_details.json
 QQBot/data/wiki_cache/feature_card.png
 QQBot/data/wiki_cache/*.bak*
+QQBot/data/wiki_cache/cards/
 # SFTP 上传临时文件（原子替换的中间态）
 *.uploading
 # 各类 .bak 快照（部署/迁移时产生）
 *.bak_*
 *.bak-pre-*
+QQBot/tools/card_renderer.py.bak-wikicache
 
-# 该目录在服务器上是指向数据盘的符号链接（WIKI_CACHE_DIR）
-QQBot/data/wiki_cache
+# 服务器运维产物
+QQBot/data/group_personality.json
+QQBot/data/personality_config.json
+QQBot/data/personality_settings.json
+QQBot/data/wiki_cache/changelog_card.png
+QQBot/data/redeem_code/*
+QQBot/data/wiki_cache/help_card.png
 
-# 临时调试脚本
-QQBot/probe_*.py
+# 展示网页部分原始资源
+public_site/examples/mkv/*
