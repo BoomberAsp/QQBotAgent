@@ -139,11 +139,15 @@ def tool_search(query='',limit=4,scope=None):
     try:
         if scope.game=='hsr':
             reader=_hsr(scope)
-            from .hsr_policy import current_query_plan, plan_query
+            from .hsr_policy import current_query_plan
             request_plan = current_query_plan.get()
             # Preserve the user's time constraint even when a tool call abbreviates it.
             if request_plan and request_plan['retrieve']:
-                if plan_query(query, names=reader.entities)['unresolved']:
+                tool_plan = reader.query_plan(query, explicit=True)
+                relation = request_plan.get('relation_entities')
+                if (tool_plan['unresolved'] or
+                        (relation and tool_plan['intent'] in ('story', 'analysis')
+                         and set(tool_plan['relation_entities']) != set(relation))):
                     query = request_plan['query']
                 if request_plan['intent'] == 'quote' and not any(w in query for w in ('原文','逐字','台词','引用')):
                     query += ' 原文'

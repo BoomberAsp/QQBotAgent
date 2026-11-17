@@ -18,6 +18,11 @@ def policy():
                 isinstance(k,str) and isinstance(v,list) and all(isinstance(a,str) and len(a)>=2 for a in v)
                 for k,v in data['aliases'].items()):
             return {}
+        contextual = data.get('contextual_aliases', {})
+        if not isinstance(contextual, dict) or not all(
+                isinstance(alias, str) and len(alias) >= 2 and isinstance(name, str) and name in data['aliases']
+                for alias, name in contextual.items()):
+            return {}
         if not isinstance(data.get('live_anchor'), dict) or not isinstance(data.get('cards'), list):
             return {}
         for card in data['cards']:
@@ -34,20 +39,30 @@ def policy():
         return {}
 
 
-def plan_query(query, *, history=(), names=(), explicit=False):
+def plan_query(query, *, history=(), names=(), relation_names=(), explicit=False):
     """History must already be limited to the active conversation by the caller."""
     text = str(query or '')[:400]
     data = policy()
     aliases = {name: name for name in names if len(name) >= 2}
-    for name, variants in data.get('aliases', {}).items():
+    configured = data.get('aliases', {})
+    for name, variants in configured.items():
         for alias in [name, *variants]:
             aliases[alias] = name
+    relation_cues = r'关系|交集|渊源|恩怨|认识|往来|同行|合作|决裂|相遇|相识|矛盾|故事'
+    if re.search(relation_cues + r'|是谁|是誰|设定|剧情|原文|语音', text):
+        aliases.update(data.get('contextual_aliases', {}))
     found = []
     occupied = []
-    for alias in sorted(aliases, key=len, reverse=True):
-        for match in re.finditer(re.escape(alias), text):
+    replacements = []
+    for alias in sorted(aliases, key=lambda value: (-len(value), value)):
+        pattern = re.escape(alias)
+        if alias.isascii():
+            pattern = r'(?<![A-Za-z0-9_])' + pattern + r'(?![A-Za-z0-9_])'
+        for match in re.finditer(pattern, text, re.IGNORECASE if alias.isascii() else 0):
             if not any(match.start() < b and match.end() > a for a, b in occupied):
-                found.append(aliases[alias]); occupied.append(match.span())
+                found.append(aliases[alias])
+                occupied.append(match.span())
+                replacements.append((match.start(), match.end(), aliases[alias]))
     entities = list(dict.fromkeys(found))[:4]
     gameplay = bool(re.search(r'配队|配装|遗器|光锥推荐|抽卡建议|抽不抽|伤害计算|速度阈值|培养攻略', text))
     creative = bool(re.search(r'同人|续写|另一种结局|假如|假设|帮我写.{0,12}(故事|结局)', text))
@@ -61,7 +76,7 @@ def plan_query(query, *, history=(), names=(), explicit=False):
         for item in reversed(list(history)[-8:]):
             if item.get('role') != 'user' or not isinstance(item.get('content'), str):
                 continue
-            previous = plan_query(item['content'], names=names)
+            previous = plan_query(item['content'], names=names, relation_names=relation_names)
             if previous['entities'] and previous['retrieve']:
                 entities = previous['entities']
                 inherited_time = previous['time']
@@ -70,6 +85,14 @@ def plan_query(query, *, history=(), names=(), explicit=False):
     intent = ('gameplay' if gameplay else 'creative' if creative else 'social' if social and not cue
               else 'quote' if re.search(r'原文|逐字|台词|引用', text)
               else 'analysis' if re.search(r'为什么|为何|分析|原因', text) else 'story')
+    eligible = set(relation_names) | configured.keys()
+    pair = [name for name in entities if name in eligible]
+    remainder = text
+    for start, end in sorted(occupied, reverse=True):
+        remainder = remainder[:start] + ' ' + remainder[end:]
+    pair_query = bool(re.search(relation_cues, remainder)
+                      or re.fullmatch(r'[\s、，,与和及跟&·/「」《》？?]+', remainder))
+    relation_entities = pair if len(pair) == 2 and pair_query and intent in ('story', 'analysis') else []
     domain_cue = bool(re.search(r'剧情|主线|开拓任务|原文|台词|语音|星穹铁道|角色身世', text))
     retrieve = intent not in ('gameplay', 'social') and bool(explicit or domain_cue or entities or followup)
     if text.startswith('/') or len(text.strip()) < 3:
@@ -79,16 +102,15 @@ def plan_query(query, *, history=(), names=(), explicit=False):
                  else inherited_time or 'latest')
     unresolved = bool(followup and not entities)
     rewritten = text
-    for alias, canonical in sorted(aliases.items(), key=lambda pair: len(pair[0]), reverse=True):
-        if alias != canonical and alias in rewritten:
-            rewritten = rewritten.replace(alias, canonical)
+    for start, end, canonical in sorted(replacements, reverse=True):
+        rewritten = rewritten[:start] + canonical + rewritten[end:]
     if entities and not found:
         rewritten = ' '.join(entities) + ' ' + rewritten
     if inherited_time == 'historical' and not historical and not re.search(r'现在|目前|最新|如今|现状', text):
         rewritten += ' '+(inherited_time_text or '当时')
     return dict(intent=intent, retrieve=retrieve, entities=entities, time=time_kind,
                 time_text=historical[0] if historical else inherited_time_text, query=rewritten,
-                unresolved=unresolved, explicit=explicit)
+                unresolved=unresolved, explicit=explicit, relation_entities=relation_entities)
 
 
 def temporal_context(plan, *, now=None):
@@ -105,7 +127,7 @@ def temporal_context(plan, *, now=None):
 
 def matching_cards(plan):
     """Cards are dated evidence, never silently promoted to latest world state."""
-    if plan['intent'] == 'quote' or not plan['entities']:
+    if plan['intent'] == 'quote' or plan.get('relation_entities') or not plan['entities']:
         return []
     cards = []
     for card in policy().get('cards', []):

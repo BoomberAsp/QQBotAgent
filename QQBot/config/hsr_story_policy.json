@@ -8,7 +8,12 @@
     "source": "https://hsr.hoyoverse.com/zh-cn/news/166468",
     "coverage": "announcement_only_not_full_mission_text"
   },
+  "contextual_aliases": {
+    "啊哈": "阿哈"
+  },
   "aliases": {
+    "阿哈": ["星神★阿哈", "常乐天君", "常樂天君"],
+    "阿基维利": ["阿基維利", "游云天君", "遊雲天君", "Akivili"],
     "翁法罗斯": ["翁法羅斯", "Amphoreus"],
     "大黑塔": ["黑塔本体", "黑塔本尊", "The Herta"],
     "黑塔": ["黑塔人偶"],

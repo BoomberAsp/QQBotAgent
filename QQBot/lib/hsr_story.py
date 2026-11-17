@@ -4,7 +4,7 @@ import json
 import re
 import sqlite3
 from pathlib import Path
-from .hsr_policy import plan_query, temporal_context, matching_cards, answer_contract
+from .hsr_policy import plan_query, policy, temporal_context, matching_cards, answer_contract
 
 
 def tokens(text):
@@ -36,6 +36,11 @@ class HsrStoryKB:
             if self.meta.get('game') != 'hsr' or self.meta.get('lang') != 'zh-CN' or self.meta.get('build_id') != manifest['build_id']:
                 raise ValueError('HSR identity mismatch')
             self.entities = sorted({r[0].removesuffix('/语音') for r in db.execute('SELECT title FROM unit') if len(r[0])>=2}, key=len, reverse=True)
+            self.relation_names = {
+                title.removesuffix('/语音') for title, in db.execute(
+                    "SELECT title FROM unit WHERE work IN ('rogue_aeon','voice')")
+                if len(title) >= 2 and not title.startswith('角色#')
+            }
             self.reference_titles = sorted({r[0] for r in db.execute(
                 "SELECT title FROM unit WHERE unit_id LIKE 'hsr:local:reference:%' AND length(title)>=3")},
                 key=lambda title: (-len(title), title)) if manifest.get('reference_coverage') else []
@@ -167,10 +172,57 @@ class HsrStoryKB:
                 ORDER BY c.chunk_id LIMIT 8''', (title, kind, phrase)))
         return rows
 
+    def query_plan(self, query, *, explicit=False, history=()):
+        return plan_query(query, names=self.entities, relation_names=self.relation_names,
+                          explicit=explicit, history=history)
+
+    def relation_candidates(self, db, entities, native_columns):
+        aliases = policy().get('aliases', {})
+        forms = [tuple(dict.fromkeys((name, *aliases.get(name, [])))) for name in entities]
+        owners = {}
+        for index, variants in enumerate(forms):
+            for variant in variants:
+                key = variant.casefold()
+                owners[key] = index if owners.get(key, index) == index else None
+        mentions = re.compile('|'.join(re.escape(name) for name in sorted(owners, key=lambda name: (-len(name), name))))
+        expression = ' AND '.join(
+            '(' + ' OR '.join('"' + ' '.join(tokens(name)) + '"' for name in variants if tokens(name)) + ')'
+            for variants in forms
+        )
+        rows = db.execute('''SELECT c.chunk_id,c.text,c.unit_id,c.scene_id,u.title,u.work,
+            s.title AS scene_title,b.branch_id,b.condition_raw,b.ord,b.speaker_raw,b.knowledge_scope,b.kind'''
+            + native_columns + '''
+            FROM chunk_fts JOIN chunk c ON c.id=chunk_fts.rowid JOIN unit u ON u.unit_id=c.unit_id
+            JOIN scene s ON s.scene_id=c.scene_id JOIN block b ON b.block_id=c.block_id
+            WHERE chunk_fts MATCH ? AND c.structure_status='verified'
+            AND b.kind IN ('game_dialogue','game_narration','readable_text','voice_text')
+            ORDER BY bm25(chunk_fts,1.0,2.0),c.chunk_id LIMIT 80''', (expression,))
+        candidates = {}
+        for row in rows:
+            if row['work'] == 'voice' and re.search(
+                    r'普攻|战技|终结技|秘技|受击|战斗|击破|倒下|天赋|回合|编队', row['scene_title']):
+                continue
+            text = row['text'].casefold()
+            attribution = (row['speaker_raw'] or '').casefold()
+            positions = [[], []]
+            for match in mentions.finditer(text):
+                owner = owners[match[0]]
+                if owner is not None:
+                    positions[owner].append(match.start())
+            speakers = {owners[match[0]] for match in mentions.finditer(attribution)}
+            if not any(positions) or not all(found or index in speakers for index, found in enumerate(positions)):
+                continue
+            cues = re.finditer(r'携手|联手|一同|一起|共同|旧友|密谋|结伴|同行|册封|敕封|赐封|炸|赔偿|恩怨', text)
+            narrative = any(all(not found or any(abs(p - cue.start()) <= 96 for p in found)
+                                for found in positions) for cue in cues)
+            rank = 2 * all(positions) + 3 * narrative + {'main': 2, 'readable': 1.5, 'voice': 1}.get(row['work'], 0)
+            candidates[row['chunk_id']] = dict(row, candidate_rank=len(candidates), relation_score=rank)
+        return candidates
+
     def retrieve(self, query, limit=4, *, automatic=False, history=()):
         if self.signature() != self.stamp:
             raise ValueError('HSR release changed; reload required')
-        plan = plan_query(query, names=self.entities, explicit=not automatic, history=history)
+        plan = self.query_plan(query, explicit=not automatic, history=history)
         result = dict(plan=plan, time=temporal_context(plan), hits=[], cards=[], catalogue=[],
                       status='not_relevant', build_id=self.meta['build_id'], database=self.coverage)
         if not plan['retrieve']:
@@ -180,6 +232,7 @@ class HsrStoryKB:
             return result
         result['cards'] = matching_cards(plan)
         query = plan['query']
+        relation = plan['relation_entities']
         result['catalogue'] = self.catalogue_lookup(query, plan)
         cleaned = self.keywords(query)
         for phrase in ('现在怎么样了','怎么样了','后来呢','现在','目前','最新','如今','现状','后来','当时','之前','之后',
@@ -211,10 +264,11 @@ class HsrStoryKB:
         if re.search(r'对白|台词|结局|现在|目前|最新|后来|之前|之后', query):
             names = []
         with self.connection() as db:
-            quote_rows = self.mission_quote_candidates(db, query)
-            candidates = {row['chunk_id']: dict(row, candidate_rank=rank, mission_quote=True)
-                          for rank, row in enumerate(quote_rows)}
-            for title in (() if quote_rows else names):
+            quote_rows = self.mission_quote_candidates(db, query) if not relation else []
+            candidates = (self.relation_candidates(db, relation, native_columns) if relation else
+                          {row['chunk_id']: dict(row, candidate_rank=rank, mission_quote=True)
+                           for rank, row in enumerate(quote_rows)})
+            for title in (() if quote_rows or relation else names):
                 rows = db.execute('''SELECT c.chunk_id,c.text,c.unit_id,c.scene_id,u.title,u.work,
                     s.title AS scene_title,b.branch_id,b.condition_raw,b.ord,b.speaker_raw,b.knowledge_scope,
                     b.kind,b.metadata AS block_metadata,b.provenance
@@ -224,7 +278,7 @@ class HsrStoryKB:
                     ORDER BY (b.ord=1),b.ord,c.chunk_id LIMIT 24''', (title,))
                 for row in rows:
                     candidates[row['chunk_id']] = dict(row, candidate_rank=len(candidates), exact_reference=True)
-            for expression in (() if quote_rows else dict.fromkeys(matches)):
+            for expression in (() if quote_rows or relation else dict.fromkeys(matches)):
                 parameters=[expression]+([volume[0]] if volume_filter else [])+[40]
                 rows = db.execute('''SELECT c.chunk_id,c.text,c.unit_id,c.scene_id,u.title,u.work,
                 s.title AS scene_title,b.branch_id,b.condition_raw,b.ord,b.speaker_raw,b.knowledge_scope,b.kind'''+native_columns+'''
@@ -237,6 +291,9 @@ class HsrStoryKB:
                         candidates[row['chunk_id']] = dict(row, candidate_rank=len(candidates))
             scored = []
             for hit in candidates.values():
+                if 'relation_score' in hit:
+                    scored.append((hit['relation_score'], hit))
+                    continue
                 if hit.get('mission_quote'):
                     scored.append((5, hit))
                     continue
@@ -330,7 +387,8 @@ class HsrStoryKB:
             raise ValueError('HSR release changed during retrieval')
         result['hits'] = hits
         # Latest/historical claims need curated timeline evidence, not lexical relevance.
-        state_question = bool(re.search(r'现在|目前|最新|现状|怎么样|后来|当时|之前|之后|结局', query))
+        state_words = r'现在|目前|最新|现状|后来|当时|之前|之后|结局'
+        state_question = bool(re.search(state_words if relation else state_words + '|怎么样', query))
         result['status'] = ('dated_evidence_only' if result['cards'] else
                             'catalogue_evidence' if result['catalogue'] else
                             'timeline_gap' if state_question else
