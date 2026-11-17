@@ -8,9 +8,9 @@
     "hsr": {
       "game": "hsr",
       "driver": "hsr_local",
-      "path": "story_kb/hsr/releases/web-20261110-014630-6f7053-4c44867c3977/story.db",
-      "sha256": "52801b6333c81a3d911d3c0f2040e1004a32d6abfa8664e8fb6e90bb44eff68f",
-      "build_id": "local-v2-f56fb61d23a3be2b"
+      "path": "story_kb/hsr/releases/web-20261111-105845-82148b-ad4edd508b2a/story.db",
+      "sha256": "65dc4e189d9c9cee3c5eb8f00030f7beeddd555a27cc5900b4d4b49de93dd631",
+      "build_id": "local-v2-4ed19a58f0e3b7de"
     }
   },
   "bindings": {
@@ -28,7 +28,7 @@
       "neutral": true,
       "auto_inject": true
     },
-    "nous": {
+    "nousson": {
       "kb_id": "hsr",
       "neutral": true,
       "auto_inject": true
