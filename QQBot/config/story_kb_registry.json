@@ -8,9 +8,9 @@
     "hsr": {
       "game": "hsr",
       "driver": "hsr_local",
-      "path": "story_kb/hsr/releases/web-20261111-105845-82148b-ad4edd508b2a/story.db",
-      "sha256": "65dc4e189d9c9cee3c5eb8f00030f7beeddd555a27cc5900b4d4b49de93dd631",
-      "build_id": "local-v2-4ed19a58f0e3b7de"
+      "path": "story_kb/hsr/releases/p2-full-missions-47-01/story.db",
+      "sha256": "958bd8e61c80a666fc8ae39665ffc11c191a063b5d4d2a8ee30f25c1ee99ede1",
+      "build_id": "local-v2-50e6556a6044538a"
     }
   },
   "bindings": {
