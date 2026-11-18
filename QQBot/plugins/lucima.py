@@ -18,7 +18,8 @@ from nonebot.adapters.qq.event import C2CMessageCreateEvent, GroupMessageCreateE
 
 from agent.outbound import OutKeyboard
 from lib.button_spec import Btn
-from lucima_bridge.client import approval_card, enabled, request_lucima
+from lucima_bridge.client import Actor, approval_card, enabled, request_lucima
+from lucima_bridge.long_tasks import LONG_QUEUE_TTL, TASK_TIMEOUT
 from lucima_bridge.receipt import render_receipt
 from lucima_bridge.service import LOGIN_NOTICE_LIMIT, LOGIN_TIMEOUT, TICKET_TTL
 
@@ -30,6 +31,8 @@ COMMANDS = {
     "签到": "signin", "领邮件": "mail", "领基地": "base", "兑换": "redeem", "图鉴": "encyclopedia",
     "领派遣": "dispatch", "领成就": "achievement", "团签到": "guild", "团周奖": "guild_weekly", "免费招募": "recruit",
     "筛装备": "equipment", "执行": "approve", "放弃": "discard", "回执": "receipt",
+    "活动推进": "activity", "虚构深渊": "abyss", "批量购买": "buy_batch", "长任务查询": "long_info",
+    "托管": "schedule_set", "托管状态": "schedule_status", "停止托管": "schedule_stop",
 }
 SHORTCUTS = {"捐赠金币": ("donate", "gold"), "捐赠证明": ("donate", "courage"),
              "讨伐关卡": ("stages", "hunt"), "元素关卡": ("stages", "elf")}
@@ -41,7 +44,8 @@ HELP = (
     "/璐茜玛 兑换 <兑换码>\n"
     "/璐茜玛 图鉴 <角色名>\n"
     "/璐茜玛 状态 · 取消 · 回执 · 解绑\n"
-    "/璐茜玛 进阶 查看派遣、成就、佣兵团和装备功能"
+    "/璐茜玛 进阶 查看派遣、成就、佣兵团和装备功能\n"
+    "/璐茜玛 长任务 查看活动、深渊、批购与每日托管"
 )
 MORE = (
     "/璐茜玛 领派遣 · 领成就 · 团签到 · 团周奖\n"
@@ -49,16 +53,30 @@ MORE = (
     "/璐茜玛 讨伐关卡 · 元素关卡\n"
     "/璐茜玛 筛装备 [套装名]，按副属性分数查看前几件"
 )
+LONG_HELP = (
+    "先查询：/璐茜玛 长任务查询 活动、深渊 或 商店\n"
+    "/璐茜玛 活动推进 <活动ID> <队伍ID> <最多关数> <体力上限>\n"
+    "/璐茜玛 虚构深渊 <关卡ID> <上半角色ID列表> <下半角色ID列表>，队内用逗号分隔，空位填 -\n"
+    "/璐茜玛 批量购买 <商品ID:数量:货币ID:单价>，多档用空格隔开\n"
+    "/璐茜玛 托管 <签到|领邮件|领基地> <北京时间HH:MM>\n"
+    "/璐茜玛 状态 · 取消 · 回执 [编号]"
+)
+GROUP_HELP = "请先 @ 机器人再发命令。群内发起的任务结果会显示在本群，账号密码只在登录网页填写。"
 MENUS = {
     "main": [[Btn("扫码登录", "/璐茜玛 登录"), Btn("任务状态", "/璐茜玛 状态"), Btn("查看回执", "/璐茜玛 回执")],
              [Btn("签到", "/璐茜玛 签到"), Btn("领邮件", "/璐茜玛 领邮件"), Btn("领基地", "/璐茜玛 领基地")],
              [Btn("打开大厅", "/璐茜玛 大厅"), Btn("进阶任务", "/璐茜玛 进阶")]],
     "login": [[Btn("扫码登录", "/璐茜玛 登录")]],
     "lobby": [[Btn("签到", "/璐茜玛 签到"), Btn("领邮件", "/璐茜玛 领邮件"), Btn("领基地", "/璐茜玛 领基地")],
-              [Btn("进阶任务", "/璐茜玛 进阶"), Btn("任务状态", "/璐茜玛 状态"), Btn("查看回执", "/璐茜玛 回执")]],
+              [Btn("进阶任务", "/璐茜玛 进阶"), Btn("任务状态", "/璐茜玛 状态"), Btn("查看回执", "/璐茜玛 回执")],
+              [Btn("长任务", "/璐茜玛 长任务")]],
     "more": [[Btn("领派遣", "/璐茜玛 领派遣"), Btn("领成就", "/璐茜玛 领成就"), Btn("团签到", "/璐茜玛 团签到")],
              [Btn("捐赠金币", "/璐茜玛 捐赠金币"), Btn("捐赠证明", "/璐茜玛 捐赠证明"), Btn("免费招募", "/璐茜玛 免费招募")],
              [Btn("讨伐关卡", "/璐茜玛 讨伐关卡"), Btn("元素关卡", "/璐茜玛 元素关卡"), Btn("筛装备", "/璐茜玛 筛装备")]],
+    "long": [[Btn("查活动", "/璐茜玛 长任务查询 活动"), Btn("查深渊", "/璐茜玛 长任务查询 深渊"),
+              Btn("查商店", "/璐茜玛 长任务查询 商店")],
+             [Btn("托管状态", "/璐茜玛 托管状态"), Btn("停止托管", "/璐茜玛 停止托管")],
+             [Btn("任务状态", "/璐茜玛 状态"), Btn("取消任务", "/璐茜玛 取消"), Btn("查看回执", "/璐茜玛 回执")]],
 }
 WATCHERS: set[asyncio.Task] = set()
 LOGIN_WATCHERS: dict[str, asyncio.Task] = {}
@@ -68,7 +86,7 @@ def command_text(event: Event) -> str:
     if isinstance(event, (PrivateMessageEvent, OneBotGroup)):
         return event.get_plaintext().strip()
     if isinstance(event, (C2CMessageCreateEvent, GroupMessageCreateEvent)):
-        return event.content.strip()
+        return event.get_plaintext().strip()
     return ""
 
 
@@ -79,12 +97,14 @@ async def is_command(event: Event) -> bool:
 matcher = on_message(rule=is_command, priority=0, block=True)
 
 
-async def call_service(text: str, platform: str, bot: str, user: str, event: str) -> dict:
+async def call_service(text: str, platform: str, bot: str, user: str, event: str, group: str | None = None) -> dict:
     command, *args = PREFIX.sub("", text, count=1).split(maxsplit=1) or [""]
     action = COMMANDS.get(command)
     arg = args[0] if args else ""
     if command == "进阶" and not arg:
         return {"message": MORE, "menu": "more"}
+    if command == "长任务" and not arg:
+        return {"message": LONG_HELP, "menu": "long"}
     if command in SHORTCUTS and not arg:
         action, arg = SHORTCUTS[command]
         valid = True
@@ -100,11 +120,22 @@ async def call_service(text: str, platform: str, bot: str, user: str, event: str
         valid = not arg or bool(re.fullmatch(r"[A-Za-z0-9_-]{16}", arg))
     elif action == "equipment":
         valid = len(arg) <= 24
+    elif action in {"activity", "abyss", "buy_batch"}:
+        valid = 0 < len(arg) <= 255
+    elif action == "long_info":
+        arg = {"活动": "activity", "深渊": "abyss", "商店": "shop"}.get(arg, arg)
+        valid = arg in {"activity", "abyss", "shop"}
+    elif action == "schedule_set":
+        task, when = (arg.split(maxsplit=1) + ["", ""])[:2]
+        task = {"签到": "signin", "领邮件": "mail", "领基地": "base"}.get(task, task)
+        arg = f"{task} {when.strip()}"
+        valid = 0 < len(arg) <= 24
     else:
         valid = bool(action) and not arg
     if not valid:
-        return {"message": HELP, "menu": "main"}
-    return await request_lucima((platform, bot, user, event), action, arg)
+        return {"message": f"{HELP}\n\n{GROUP_HELP}" if group else HELP, "menu": "main"}
+    actor = (platform, bot, user, event)
+    return await request_lucima((*actor, group) if group else actor, action, arg)
 
 
 def render_qr(url: str) -> bytes:
@@ -127,11 +158,12 @@ async def send_receipt(bot, event, receipt: dict, image_segment) -> None:
         pass
 
 
-async def watch_receipt(bot, event, actor: tuple[str, str, str, str], job: str, image_segment) -> None:
-    deadline = asyncio.get_running_loop().time() + 420
+async def watch_receipt(bot, event, actor: Actor, job: str, image_segment, *, long_job=False) -> None:
+    horizon = LONG_QUEUE_TTL + TASK_TIMEOUT + 30 if long_job else 420
+    deadline = asyncio.get_running_loop().time() + horizon
     try:
         while asyncio.get_running_loop().time() < deadline:
-            await asyncio.sleep(3)
+            await asyncio.sleep(10 if long_job else 3)
             result = await call_service(f"/璐茜玛 回执 {job}", *actor)
             if receipt := result.get("receipt"):
                 await send_receipt(bot, event, receipt, image_segment)
@@ -139,22 +171,22 @@ async def watch_receipt(bot, event, actor: tuple[str, str, str, str], job: str, 
             if not result.get("pending") and "暂不可用" not in result.get("message", ""):
                 return
     except Exception:
-        # A later private /回执 command can retrieve the same result.
+        # A later /回执 in the same conversation can retrieve the result.
         return
 
 
-async def send_menu(bot, event, actor: tuple[str, str, str, str], message: str, rows: list) -> None:
+async def send_menu(bot, event, actor: Actor, message: str, rows: list) -> None:
     if rows and actor[0] == "qq_official":
         from adapters.qq_official import QQOfficialSender
 
-        sender = QQOfficialSender(bot, event, False)
+        sender = QQOfficialSender(bot, event, is_group=len(actor) == 5)
         await sender.send_keyboard(OutKeyboard(message, rows, label="lucima"))
         await sender.flush()
     else:
         await bot.send(event, message)
 
 
-async def watch_login(bot, event, actor: tuple[str, str, str, str], notice: str) -> None:
+async def watch_login(bot, event, actor: Actor, notice: str) -> None:
     deadline = asyncio.get_running_loop().time() + TICKET_TTL + LOGIN_TIMEOUT + 15
     try:
         while asyncio.get_running_loop().time() < deadline:
@@ -172,7 +204,7 @@ async def watch_login(bot, event, actor: tuple[str, str, str, str], notice: str)
         return
 
 
-async def reply(bot, event, result: dict, image_segment, actor: tuple[str, str, str, str]) -> None:
+async def reply(bot, event, result: dict, image_segment, actor: Actor) -> None:
     url = result.get("login_url")
     if isinstance(url, str) and url.startswith("https://"):
         qr_sent = False
@@ -182,6 +214,9 @@ async def reply(bot, event, result: dict, image_segment, actor: tuple[str, str, 
         except Exception:
             pass
         instructions = "请在 5 分钟内扫码，并回到本私聊核对。登录后在这里查看大厅。"
+        if len(actor) == 5:
+            instructions = ("请发起人在 5 分钟内扫码，回到本群 @ 机器人发送自己网页显示的核对命令。"
+                            "账号密码只在网页填写，登录结果会显示在本群。")
         delivered = qr_sent
         try:
             await bot.send(event, instructions + "也可打开：\n" + url)
@@ -205,34 +240,37 @@ async def reply(bot, event, result: dict, image_segment, actor: tuple[str, str, 
         card = approval_card(message, ticket)
         message, rows = card.markdown, card.rows
     if job := result.get("job"):
-        rows = [[Btn("任务状态", "/璐茜玛 状态"), Btn("查看回执", "/璐茜玛 回执")]]
+        rows = [[Btn("任务状态", "/璐茜玛 状态"), Btn("查看回执", f"/璐茜玛 回执 {job}")]]
     await send_menu(bot, event, actor, message, rows)
     if job and len(WATCHERS) < 12:
-        watcher = asyncio.create_task(watch_receipt(bot, event, actor, job, image_segment))
+        watcher = asyncio.create_task(watch_receipt(bot, event, actor, job, image_segment,
+                                                   long_job=result.get("long_job") is True))
         WATCHERS.add(watcher)
         watcher.add_done_callback(WATCHERS.discard)
 
 
 @matcher.handle()
 async def handle_onebot(bot: OneBot, event: PrivateMessageEvent | OneBotGroup):
-    if isinstance(event, OneBotGroup):
-        if event.is_tome() or any(seg.type == "at" and seg.data.get("qq") == str(bot.self_id) for seg in event.message):
-            await bot.send(event, "请在私聊使用 /璐茜玛，账号和密码只填写在登录网页。")
-        return
     if str(event.user_id) == str(bot.self_id):
         return
     actor = ("onebot", str(bot.self_id), str(event.user_id), str(event.message_id))
+    if isinstance(event, OneBotGroup):
+        at_bot = any(seg.type == "at" and seg.data.get("qq") == str(bot.self_id) for seg in event.message)
+        if not event.is_tome() and not at_bot:
+            return
+        actor = (*actor, str(event.group_id))
     result = await call_service(command_text(event), *actor)
     await reply(bot, event, result, OneBotSegment.image, actor)
 
 
 @matcher.handle()
 async def handle_official(bot: OfficialBot, event: C2CMessageCreateEvent | GroupMessageCreateEvent):
-    if isinstance(event, GroupMessageCreateEvent):
-        await bot.send(event, "请在私聊使用 /璐茜玛，账号和密码只填写在登录网页。")
-        return
-    user = event.author.user_openid
+    user = event.get_user_id()
     if user and str(user) != str(bot.self_id) and not getattr(event.author, "bot", False):
         actor = ("qq_official", str(bot.self_id), str(user), str(event.id))
+        if isinstance(event, GroupMessageCreateEvent):
+            if not event.is_tome() or not event.group_openid:
+                return
+            actor = (*actor, event.group_openid)
         result = await call_service(command_text(event), *actor)
         await reply(bot, event, result, OfficialSegment.file_image, actor)
