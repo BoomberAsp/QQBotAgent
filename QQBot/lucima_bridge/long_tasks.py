@@ -7,9 +7,22 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 
-LONG_NAMES = {"activity": "活动推进", "abyss": "虚构深渊", "buy_batch": "批量购买",
+STAGE_QUERY = re.compile(
+    r"(?:hunt(?: (?:[火木水暗光]|Hunt(?:Fire|Earth|Ice|Dark|Light)_[0-9]{1,3}))?"
+    r"|elf(?: (?:[火木水暗光]|Elf(?:Fire|Earth|Ice|Dark|Light)_[0-9]{1,3}))?)"
+)
+ACTIVITY_SWEEP_QUERY = re.compile(r"activity_sweep(?: BH[0-9]{1,5}(?:_[0-9]{1,3}_[0-9]{1,3})?)?")
+ILLUSION_SWEEP_ORDER = re.compile(r"([1-9][0-9]{0,2})(?: ([1-9][0-9]{0,3}))?")
+BATTLE_IDS = {"activity": re.compile(r"BH[0-9]{1,5}"), "abyss": re.compile(r"MysteriousRealm_[0-9]{1,2}")}
+SWEEP_TASKS = {"sweep_hunt": "hunt", "sweep_elf": "elf", "sweep_activity": "activity"}
+SWEEP_IDS = {"hunt": re.compile(r"Hunt(?:Fire|Earth|Ice|Dark|Light)_[0-9]{1,3}"),
+             "elf": re.compile(r"Elf(?:Fire|Earth|Ice|Dark|Light)_[0-9]{1,3}"),
+             "activity": re.compile(r"BH[0-9]{1,5}_[0-9]{1,3}_[0-9]{1,3}")}
+SWEEP_ORDER = re.compile(r"([A-Za-z0-9_]{1,32}) ([A-Za-z0-9_-]{1,24}) ([1-9][0-9]?) ([0-9]{1,4})")
+LONG_NAMES = {"activity": "活动推进", "abyss": "虚构深渊挑战", "buy_batch": "批量购买",
               "refresh_secret_paid": "刷新秘密商店", "refresh_star_source": "刷新星源商店",
-              "buy_shop_equipment": "购买命中装备"}
+              "buy_shop_equipment": "购买命中装备",
+              "sweep_hunt": "讨伐扫荡", "sweep_elf": "元素扫荡", "sweep_activity": "活动扫荡"}
 SCHEDULE_TASKS = {
     "signin": "签到", "mail": "领邮件", "base": "领基地", "friend_support": "助战好友",
     "send_meal": "每日体力", "reactor": "动力转换", "potion": "成长药剂", "starforce": "升星水晶",
@@ -35,17 +48,23 @@ def schedule_arguments(arg):
 
 def preview(action, arg):
     parts = arg.split()
+    if action in SWEEP_TASKS and (match := SWEEP_ORDER.fullmatch(arg)):
+        scene, team, count, budget = match.groups()
+        if SWEEP_IDS[SWEEP_TASKS[action]].fullmatch(scene):
+            stop = "超出上限、体力不足或活动结束时停止。" if action == "sweep_activity" else "超出上限或体力不足时停止。"
+            return (f"以队伍 {team} 正常扫荡 {scene}，最多 {int(count)} 次，体力上限 {int(budget)}。\n"
+                    f"按关卡表标价逐轮核对实际扣费，不消耗快速战斗券。{stop}")
     if action == "activity" and len(parts) == 4:
         family, team, count, energy = parts
-        if (re.fullmatch(r"BH[0-9]{1,5}", family) and re.fullmatch(r"[A-Za-z0-9_-]{1,24}", team)
+        if (BATTLE_IDS[action].fullmatch(family) and re.fullmatch(r"[A-Za-z0-9_-]{1,24}", team)
                 and re.fullmatch(r"[1-3]", count) and re.fullmatch(r"[0-9]{1,3}", energy)):
-            return f"以队伍 {team} 推进活动 {family}，最多 {count} 关，体力预算 {energy}。"
+            return f"以队伍 {team} 推进活动 {family}，最多 {count} 关，体力上限 {int(energy)}。\n超出预算、体力不足或活动结束时停止。"
     if action == "abyss" and len(parts) == 3:
         scene, *teams = parts
-        if re.fullmatch(r"MysteriousRealm_[0-9]{1,2}", scene) and all(
+        if BATTLE_IDS[action].fullmatch(scene) and all(
                 re.fullmatch(r"(?:[A-Za-z0-9_]{1,24}|-)(?:,(?:[A-Za-z0-9_]{1,24}|-)){0,3}", team)
                 and any(role != "-" for role in team.split(",")) for team in teams):
-            return f"挑战虚构深渊 {scene} 一次。\n上半 {teams[0]}\n下半 {teams[1]}\n禁止使用魂力和自动进入下一层。"
+            return f"挑战虚构深渊 {scene} 一次。\n上半 {teams[0]}\n下半 {teams[1]}\n体力上限 0。仅挑战本层，魂力消耗上限 0。"
     if action == "buy_batch" and 1 <= len(parts) <= 5:
         rows, totals = {}, {}
         for part in parts:
