@@ -95,7 +95,7 @@ def plan_query(query, *, history=(), names=(), relation_names=(), explicit=False
     relation_entities = pair if len(pair) == 2 and pair_query and intent in ('story', 'analysis') else []
     domain_cue = bool(re.search(r'剧情|主线|开拓任务|原文|台词|语音|星穹铁道|角色身世', text))
     retrieve = intent not in ('gameplay', 'social') and bool(explicit or domain_cue or entities or followup)
-    if text.startswith('/') or len(text.strip()) < 3:
+    if text.startswith('/') or (len(text.strip()) < 3 and not (explicit and len(text.strip()) >= 2)):
         retrieve = False
     historical = re.search(r'当时|那时|之前|之初|刚到|第.{1,5}章|\d+\.\d+版本|截至|结束时', text)
     time_kind = ('historical' if historical else 'latest' if re.search(r'现在|目前|最新|如今|现状', text)

@@ -36,6 +36,12 @@ class HsrStoryKB:
             if self.meta.get('game') != 'hsr' or self.meta.get('lang') != 'zh-CN' or self.meta.get('build_id') != manifest['build_id']:
                 raise ValueError('HSR identity mismatch')
             self.entities = sorted({r[0].removesuffix('/语音') for r in db.execute('SELECT title FROM unit') if len(r[0])>=2}, key=len, reverse=True)
+            self.person_names = {
+                row[0] for row in db.execute("SELECT DISTINCT speaker_raw FROM block WHERE speaker_raw IS NOT NULL")
+                if 2 <= len(row[0]) <= 20 and not re.search(r'[{}#<>]|未知|？？|角色#', row[0])
+            }
+            self.person_names.update(('来古士', '铸王', '焚风'))
+            self.entities = sorted(set(self.entities) | self.person_names, key=lambda name: (-len(name), name))
             self.relation_names = {
                 title.removesuffix('/语音') for title, in db.execute(
                     "SELECT title FROM unit WHERE work IN ('rogue_aeon','voice')")
@@ -233,6 +239,12 @@ class HsrStoryKB:
         result['cards'] = matching_cards(plan)
         query = plan['query']
         relation = plan['relation_entities']
+        people = [name for name in plan['entities'] if name in self.person_names]
+        introduction = query
+        for name in people:
+            introduction = introduction.replace(name, ' ')
+        introduction = re.sub(r'请问|请|介绍一下|介绍|说说|讲讲|关于|是谁|是什么人|的背景故事|的背景|的故事|的身世|这个人|这个角色|一下|吧|[\s，。？?！!「」《》]', '', introduction)
+        person_intro = people[0] if len(people) == 1 and not introduction and plan['intent'] == 'story' else None
         result['catalogue'] = self.catalogue_lookup(query, plan)
         cleaned = self.keywords(query)
         for phrase in ('现在怎么样了','怎么样了','后来呢','现在','目前','最新','如今','现状','后来','当时','之前','之后',
@@ -264,6 +276,10 @@ class HsrStoryKB:
         if re.search(r'对白|台词|结局|现在|目前|最新|后来|之前|之后', query):
             names = []
         with self.connection() as db:
+            if person_intro:
+                person_terms = tokens(person_intro)
+                matches = ['body_terms : (' + ' AND '.join('"' + term + '"' for term in person_terms) + ')']
+                names = []
             quote_rows = self.mission_quote_candidates(db, query) if not relation else []
             candidates = (self.relation_candidates(db, relation, native_columns) if relation else
                           {row['chunk_id']: dict(row, candidate_rank=rank, mission_quote=True)
@@ -284,13 +300,23 @@ class HsrStoryKB:
                 s.title AS scene_title,b.branch_id,b.condition_raw,b.ord,b.speaker_raw,b.knowledge_scope,b.kind'''+native_columns+'''
                 FROM chunk_fts JOIN chunk c ON c.id=chunk_fts.rowid JOIN unit u ON u.unit_id=c.unit_id
                 JOIN scene s ON s.scene_id=c.scene_id JOIN block b ON b.block_id=c.block_id
-                WHERE chunk_fts MATCH ? AND c.structure_status='verified' '''+volume_filter+'''
-                ORDER BY bm25(chunk_fts,3.0,1.0),c.chunk_id LIMIT ?''', parameters).fetchall()
+                WHERE chunk_fts MATCH ? AND c.structure_status='verified' '''+volume_filter+(
+                    " AND b.kind IN ('game_dialogue','game_narration','readable_text','voice_text') "
+                    " AND instr(c.text,?)>0 " if person_intro else '')+'''
+                ORDER BY bm25(chunk_fts,3.0,1.0),c.chunk_id LIMIT ?''',
+                    parameters[:-1] + ([person_intro] if person_intro else []) + parameters[-1:]).fetchall()
                 for row in rows:
                     if row['chunk_id'] not in candidates:
                         candidates[row['chunk_id']] = dict(row, candidate_rank=len(candidates))
             scored = []
             for hit in candidates.values():
+                if person_intro:
+                    if hit['work'] == 'voice' and re.search(r'普攻|战技|终结技|秘技|受击|战斗|倒下|回合|编队', hit['scene_title']):
+                        continue
+                    identity = bool(re.search(r'名为|绝灭大君|令使|身份|本名|原名|来自|曾经|过去|身世', hit['text']))
+                    score = 3 + identity + min(len(hit['text']), 180) / 180
+                    scored.append((score, hit))
+                    continue
                 if 'relation_score' in hit:
                     scored.append((hit['relation_score'], hit))
                     continue
