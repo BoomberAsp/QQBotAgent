@@ -4,6 +4,7 @@ import json
 import re
 import sqlite3
 from pathlib import Path
+from .hsr_events import ORDINAL, event_cues, event_question
 from .hsr_policy import policy, temporal_context, matching_cards, answer_contract
 from .hsr_perspective import MODES, annotate, instructions, query_plan, relevant_chunks
 
@@ -180,8 +181,93 @@ class HsrStoryKB:
         return rows
 
     def query_plan(self, query, *, explicit=False, history=(), perspective=None):
-        return query_plan(query, perspective, names=self.entities, relation_names=self.relation_names,
+        plan = query_plan(query, perspective, names=self.entities, relation_names=self.relation_names,
                           explicit=explicit, history=history)
+        if plan['retrieve'] and (event := event_question(plan, self.person_names)):
+            plan['event_question'] = event
+        return plan
+
+    def event_candidates(self, db, event, native_columns):
+        terms = event['terms']
+        subject = event['subject']
+        qualifier = event['qualifier']
+        aliases = policy().get('aliases', {})
+        contexts = tuple(dict.fromkeys(
+            term for name in event['context'] for term in (name, *aliases.get(name, ()))
+        ))
+        groups = [group for group in (terms, qualifier) if group]
+        expression = 'body_terms : (' + ' AND '.join(
+            '(' + ' OR '.join('"' + ' '.join(tokens(term)) + '"' for term in group) + ')'
+            for group in groups
+        ) + ')'
+        chapter_column = 'n.chapter_id' if self.has_catalogue else 'NULL AS chapter_id'
+        mission_join = ' LEFT JOIN mission_node n ON n.unit_id=c.unit_id AND n.in_raid=0' if self.has_catalogue else ''
+        select = '''SELECT c.chunk_id,c.text,c.unit_id,c.scene_id,u.title,u.work,
+            s.title AS scene_title,b.branch_id,b.condition_raw,b.ord,b.speaker_raw,b.knowledge_scope,b.kind,
+            ''' + chapter_column + native_columns + '''
+            FROM chunk_fts JOIN chunk c ON c.id=chunk_fts.rowid JOIN unit u ON u.unit_id=c.unit_id
+            JOIN scene s ON s.scene_id=c.scene_id JOIN block b ON b.block_id=c.block_id''' + mission_join + '''
+            WHERE chunk_fts MATCH ? AND c.structure_status='verified'
+            AND b.kind IN ('game_dialogue','game_narration','readable_text','voice_text')
+        '''
+        anchored = '(b.speaker_raw=? OR instr(c.text,?)>0)'
+        order = ' ORDER BY bm25(chunk_fts,0,1),c.id LIMIT 96'
+        first = db.execute(select + ' AND ' + anchored + order, (expression, subject, subject)).fetchall()
+        candidates = {}
+        seen_ordinals = set()
+
+        def add(rows, expanded=False):
+            for row in rows:
+                text = row['text']
+                if row['chunk_id'] in candidates or not all(any(term in text for term in group) for group in groups):
+                    continue
+                if row['work'] == 'voice' and re.search(
+                        r'普攻|战技|终结技|秘技|受击|战斗|倒下|回合|编队', row['scene_title']):
+                    continue
+                counts, forecast, review, cause = event_cues(text, terms)
+                context_found = any(name in text or name in row['title'] for name in contexts)
+                if contexts and event['mode'] == 'cause' and not context_found:
+                    placeholders = ' OR '.join('instr(nb.text,?)>0' for _ in contexts)
+                    context_found = bool(db.execute('''SELECT 1 FROM block nb
+                        WHERE nb.unit_id=? AND nb.scene_id=? AND nb.ord BETWEEN ? AND ?
+                        AND nb.branch_id IS ? AND (''' + placeholders + ') LIMIT 1',
+                        (row['unit_id'], row['scene_id'], (row['ord'] or 0)-2, (row['ord'] or 0)+2,
+                         row['branch_id'], *contexts)).fetchone())
+                    if not context_found:
+                        continue
+                if expanded and event['mode'] == 'count' and not (counts or review):
+                    continue
+                labels = [label for condition, label in ((counts, '次数或序号'), (forecast, '预告或后续计划用语'),
+                          (review, '回顾用语'), (cause, '原因或动机用语')) if condition]
+                score = 2 if row['work'] in ('main', 'continuance', 'companion') else 0
+                score += 2 * (row['speaker_raw'] == subject) + 2 * (subject in text)
+                score += 3 * context_found
+                if event['mode'] == 'count':
+                    ordinals = {value for value in ORDINAL.findall(text) if value[1:] in counts}
+                    score += 6 * bool(counts) + 2 * bool(ordinals)
+                    score += 2 * bool(counts and forecast) + 2 * bool(counts and review)
+                    if expanded and ordinals - seen_ordinals:
+                        score += 3
+                else:
+                    score += 6 * cause + review
+                score += 2 * expanded
+                candidates[row['chunk_id']] = dict(row, event_score=score, event_labels=labels,
+                                                    candidate_rank=len(candidates))
+
+        add(first)
+        ranked = sorted(candidates.values(), key=lambda row: -row['event_score'])
+        for row in ranked[:4]:
+            seen_ordinals.update(ORDINAL.findall(row['text']))
+        chapters = tuple(dict.fromkeys(row['chapter_id'] for row in ranked[:4] if row['chapter_id'] is not None))[:2]
+        if chapters:
+            slots = ','.join('?' for _ in chapters)
+            second = db.execute(select + f''' AND n.chapter_id IN ({slots}) AND NOT {anchored}
+                AND EXISTS (SELECT 1 FROM block nb WHERE nb.unit_id=c.unit_id AND nb.scene_id=c.scene_id
+                    AND nb.ord BETWEEN b.ord-2 AND b.ord+2 AND nb.branch_id IS b.branch_id
+                    AND (nb.speaker_raw=? OR instr(nb.text,?)>0))''' + order,
+                (expression, *chapters, subject, subject, subject, subject)).fetchall()
+            add(second, expanded=True)
+        return candidates
 
     def relation_candidates(self, db, entities, native_columns):
         aliases = policy().get('aliases', {})
@@ -260,20 +346,23 @@ class HsrStoryKB:
         result['cards'] = matching_cards(plan)
         query = plan['query']
         relation = plan['relation_entities']
+        event = plan.get('event_question')
+        if event:
+            result['cards'] = []
         people = [name for name in plan['entities'] if name in self.person_names]
         introduction = query
         for name in people:
             introduction = introduction.replace(name, ' ')
         introduction = re.sub(r'请问|请|介绍一下|介绍|说说|讲讲|关于|是谁|是什么人|的背景故事|的背景|的故事|的身世|这个人|这个角色|一下|吧|[\s，。？?！!「」《》]', '', introduction)
         person_intro = people[0] if len(people) == 1 and not introduction and plan['intent'] == 'story' else None
-        result['catalogue'] = self.catalogue_lookup(query, plan)
+        result['catalogue'] = [] if event else self.catalogue_lookup(query, plan)
         cleaned = self.keywords(query)
         for phrase in ('现在怎么样了','怎么样了','后来呢','现在','目前','最新','如今','现状','后来','当时','之前','之后',
                        '开拓任务','主线','剧情','为什么','为何','发生了什么','怎么了','原文','台词','请问','？','?'):
             cleaned = cleaned.replace(phrase, ' ')
         terms = tokens(cleaned)
         requested_topics = [topic for topic in self.topics if topic in cleaned]
-        if not terms or len(terms)>64:
+        if not event and (not terms or len(terms)>64):
             result['status'] = 'catalogue_evidence' if result['catalogue'] else 'insufficient_evidence'
             return result
         match = ' AND '.join('"'+term+'"' for term in terms)
@@ -306,6 +395,8 @@ class HsrStoryKB:
                 names = []
             reviewed = relevant_chunks(query, perspective) if plan.get('character_context') else ()
             candidates = self.relation_candidates(db, relation, native_columns) if relation else {}
+            if event:
+                candidates.update(self.event_candidates(db, event, native_columns))
             if reviewed:
                 placeholders = ','.join('?' for _ in reviewed)
                 for row in db.execute('''SELECT c.chunk_id,c.text,c.unit_id,c.scene_id,u.title,u.work,
@@ -318,13 +409,13 @@ class HsrStoryKB:
                     if scope:
                         candidates[row['chunk_id']] = dict(row, candidate_rank=reviewed.index(row['chunk_id']),
                                                            perspective_match=True)
-            quote_rows = self.mission_quote_candidates(db, query) if not relation else []
+            quote_rows = self.mission_quote_candidates(db, query) if not relation and not event else []
             voice_request = perspective and plan['intent'] == 'quote' and bool(requested_topics or '语音' in query)
             if perspective and plan['intent'] == 'quote' and not quote_rows:
                 quote_rows = self.voice_quote_candidates(db, query, plan['entities'], requested_topics, native_columns)
             candidates.update({row['chunk_id']: dict(row, candidate_rank=rank, mission_quote=True)
                                for rank, row in enumerate(quote_rows)})
-            for title in (() if quote_rows or reviewed or voice_request or relation else names):
+            for title in (() if quote_rows or reviewed or voice_request or relation or event else names):
                 rows = db.execute('''SELECT c.chunk_id,c.text,c.unit_id,c.scene_id,u.title,u.work,
                     s.title AS scene_title,b.branch_id,b.condition_raw,b.ord,b.speaker_raw,b.knowledge_scope,
                     b.kind,b.metadata AS block_metadata,b.provenance
@@ -334,7 +425,7 @@ class HsrStoryKB:
                     ORDER BY (b.ord=1),b.ord,c.chunk_id LIMIT 24''', (title,))
                 for row in rows:
                     candidates[row['chunk_id']] = dict(row, candidate_rank=len(candidates), exact_reference=True)
-            for expression in (() if quote_rows or reviewed or relation else dict.fromkeys(matches)):
+            for expression in (() if quote_rows or reviewed or relation or event else dict.fromkeys(matches)):
                 parameters=[expression]+([volume[0]] if volume_filter else [])+[40]
                 rows = db.execute('''SELECT c.chunk_id,c.text,c.unit_id,c.scene_id,u.title,u.work,
                 s.title AS scene_title,b.branch_id,b.condition_raw,b.ord,b.speaker_raw,b.knowledge_scope,b.kind'''+native_columns+'''
@@ -350,6 +441,9 @@ class HsrStoryKB:
                         candidates[row['chunk_id']] = dict(row, candidate_rank=len(candidates))
             scored = []
             for hit in candidates.values():
+                if 'event_score' in hit:
+                    scored.append((hit['event_score'], hit))
+                    continue
                 if hit.get('perspective_match'):
                     scored.append((6, hit))
                     continue
@@ -404,7 +498,11 @@ class HsrStoryKB:
             scored.sort(key=lambda pair: (-pair[0], pair[1]['candidate_rank']))
             hits=[]
             seen_text = set()
+            event_scenes = set()
             for score, hit in scored:
+                scene = (hit['scene_id'], hit['branch_id'])
+                if 'event_score' in hit and scene in event_scenes:
+                    continue
                 ancestry=[]; branch=hit['branch_id']; seen=set()
                 while branch:
                     if branch in seen or len(seen)>=64:
@@ -448,7 +546,7 @@ class HsrStoryKB:
                         WHERE c.unit_id=? AND c.scene_id=? AND b.branch_id IS ? AND c.structure_status='verified'
                         AND b.ord BETWEEN ? AND ?
                         ORDER BY b.ord,c.id LIMIT 40''',(hit['unit_id'],hit['scene_id'],hit['branch_id'],hit['ord']-1,hit['ord']+2)).fetchall()
-                    if perspective:
+                    if perspective or event:
                         nearby = [row for row in nearby if row['chunk_id'] == hit['chunk_id'] or
                                   (row['kind'] != 'choice' and json.loads(row['block_metadata']).get('choice_paths')
                                    == hit.get('choice_paths'))]
@@ -462,6 +560,8 @@ class HsrStoryKB:
                 if key in seen_text:
                     continue
                 seen_text.add(key)
+                if 'event_score' in hit:
+                    event_scenes.add(scene)
                 hit['relevance'] = round(score, 3)
                 hit['build_id']=self.meta['build_id']
                 hits.append(hit)
@@ -473,6 +573,8 @@ class HsrStoryKB:
         # Latest/historical claims need curated timeline evidence, not lexical relevance.
         state_words = r'现在|目前|最新|现状|后来|当时|之前|之后|结局'
         state_question = bool(re.search(state_words if relation else state_words + '|怎么样', query))
+        if event and hits:
+            state_question = False
         if perspective and (plan['intent'] == 'quote' or plan.get('character_context')):
             state_question = False
         result['status'] = ('dated_evidence_only' if result['cards'] else
@@ -500,6 +602,8 @@ def render(hits, budget=1800, *, perspective=False, quote=False, character_conte
             label+='\n上下文证据：'+', '.join(hit['evidence_chunks'])
         if hit['speaker_raw']:
             label+=' / 说话人：'+hit['speaker_raw']
+        if hit.get('event_labels'):
+            label += '\n措辞线索：' + '、'.join(hit['event_labels'])
         if hit.get('reference_role'):
             label += '\n客户端配置：' + hit['reference_role']
         if hit.get('kind') == 'choice':
@@ -542,6 +646,15 @@ def render_result(result, *, persona='', budget=1800):
                '零命中、任务结构未恢复或公告核验过期，均不能据此断言数据库未更新、没有某版本内容，'
                '也不能宣称库内最新剧情止于旧状态卡。可说“本次未取得可引用的任务结构或对白证据”。\n')
     header += f"检索状态：{result['status']}；目标时间：{plan['time']}。\n"
+    if event := plan.get('event_question'):
+        if event['mode'] == 'count':
+            header += ('按剧情节点区分预告次数、已确认发生次数与角色对事件的解释。'
+                       '预告和回顾可能指向同一次，同一事件只计一次。仅有预告时，明确所报数字是预告。'
+                       '逐次对应有缺口时，说明已确认范围和缺失环节，保留说话者及出处。\n')
+        else:
+            header += ('区分角色自述的动机、他人的解释和基于情节的推断。'
+                       '说明哪些片段支持因果关系，时间先后本身不证明因果。'
+                       '核对行动者、事件和地点，证据缺少其中一环时说明范围。\n')
     temporal_question = result['status'] in ('timeline_gap', 'dated_evidence_only') or (
         result['status']=='catalogue_evidence' and bool(re.search(r'现在|目前|最新|现状|怎么样|后来|当时|之前|之后|结局', plan['query'])))
     if perspective and (plan['intent'] == 'quote' or plan.get('character_context')):
