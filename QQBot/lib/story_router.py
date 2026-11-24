@@ -8,6 +8,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 from .hsr_events import event_query_mode
+from .hsr_identity import identity_query_hint
 
 from .hsr_story import HsrStoryKB, render_result
 from .hsr_perspective import profile, query_plan
@@ -167,11 +168,14 @@ def tool_search(query='',limit=4,scope=None):
             request_plan = current_query_plan.get()
             perspective = character_perspective(scope)
             # Preserve the user's time constraint even when a tool call abbreviates it.
-            if request_plan and request_plan['query'] != query and event_query_mode(request_plan['query']):
+            if (request_plan and request_plan['query'] != query
+                    and (event_query_mode(request_plan['query']) or identity_query_hint(request_plan['query']))):
                 original_plan = reader.query_plan(request_plan['query'], perspective=perspective)
-                if original_plan.get('event_question'):
+                question_type = next((key for key in ('event_question', 'identity_question')
+                                      if original_plan.get(key)), None)
+                if question_type:
                     tool_plan = reader.query_plan(query, explicit=True, perspective=perspective)
-                    if tool_plan['intent'] in ('story', 'analysis') and not tool_plan.get('event_question'):
+                    if tool_plan['intent'] in ('story', 'analysis') and not tool_plan.get(question_type):
                         query = original_plan['query']
             if request_plan and request_plan['retrieve']:
                 tool_plan = reader.query_plan(query, explicit=True, perspective=perspective)

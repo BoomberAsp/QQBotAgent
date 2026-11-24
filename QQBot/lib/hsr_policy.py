@@ -14,10 +14,13 @@ def policy():
         data = json.loads(CONFIG.read_text(encoding='utf-8'))
         if not isinstance(data, dict) or data.get('schema') != 1:
             return {}
-        if not isinstance(data.get('aliases'), dict) or not all(
-                isinstance(k,str) and isinstance(v,list) and all(isinstance(a,str) and len(a)>=2 for a in v)
-                for k,v in data['aliases'].items()):
-            return {}
+        for field in ('aliases', 'identity_aliases', 'identity_organizations'):
+            names = data.get(field, {} if field != 'aliases' else None)
+            if not isinstance(names, dict) or not all(
+                    isinstance(name, str) and bool(name) and isinstance(variants, list)
+                    and all(isinstance(alias, str) and len(alias) >= 2 for alias in variants)
+                    for name, variants in names.items()):
+                return {}
         contextual = data.get('contextual_aliases', {})
         if not isinstance(contextual, dict) or not all(
                 isinstance(alias, str) and len(alias) >= 2 and isinstance(name, str) and name in data['aliases']
