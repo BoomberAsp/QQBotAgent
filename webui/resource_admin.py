@@ -139,15 +139,35 @@ def approve_image(digest):
 
 
 def media_policy(payload):
-    hosts=payload.get('image_hosts',[]);pages=payload.get('page_hosts',[])
-    if not isinstance(hosts,list) or not isinstance(pages,list) or len(hosts)>100 or len(pages)>100:raise ValueError('域名列表无效')
-    if any(not isinstance(h,str) or not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?',h) for h in hosts+pages):raise ValueError('请使用小写精确域名，不含协议、路径或通配符')
-    quiet=payload.get('proactive_quiet','22:00-08:00')
-    if not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d',quiet):raise ValueError('安静时段格式错误')
-    if type(payload.get('proactive_private_stickers',False)) is not bool:raise ValueError('主动贴图开关必须为布尔值')
-    with edit_registry() as (data,root):
-        data.update(image_hosts=hosts,page_hosts=pages,proactive_quiet=quiet,proactive_private_stickers=payload.get('proactive_private_stickers',False))
-    return {'ok':True}
+    from lib.media_download import valid_domain
+
+    if not isinstance(payload, dict):
+        raise ValueError("媒体策略格式无效")
+    if "image_hosts" in payload or "page_hosts" in payload:
+        raise ValueError("已改用域名黑名单，请刷新面板后再保存")
+    patch = {}
+    for key in ("blocked_image_hosts", "blocked_page_hosts"):
+        if key not in payload:
+            continue
+        domains = payload[key]
+        if not isinstance(domains, list) or len(domains) > 100:
+            raise ValueError("域名列表最多 100 项")
+        if not all(valid_domain(host) for host in domains):
+            raise ValueError("请填写小写域名，不含协议、路径或通配符")
+        patch[key] = list(dict.fromkeys(domains))
+    if "proactive_quiet" in payload:
+        quiet = payload["proactive_quiet"]
+        if not isinstance(quiet, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d", quiet):
+            raise ValueError("安静时段格式错误")
+        patch["proactive_quiet"] = quiet
+    if "proactive_private_stickers" in payload:
+        enabled = payload["proactive_private_stickers"]
+        if type(enabled) is not bool:
+            raise ValueError("主动贴图开关必须为布尔值")
+        patch["proactive_private_stickers"] = enabled
+    with edit_registry() as (data, _):
+        data.update(patch)
+    return {"ok": True}
 
 
 def delivery_records():
