@@ -19,14 +19,14 @@ if(reviewButton)reviewButton.onclick=async()=>{const list=document.getElementByI
 </script>
 
 
-<div class="card"><h3>图片来源与主动贴图策略</h3><p>每行填写一个精确域名。来源网页填在网页域，图片直链和 CDN 填在图片域。白名单允许检索或抓取，实际发图还需审核。</p>
-<label>图片直链和 CDN 域<textarea id="image-hosts" rows="3"></textarea></label><label>允许作为来源的网页域<textarea id="page-hosts" rows="3"></textarea></label>
+<div class="card"><h3>图片来源与主动贴图策略</h3><p>每行填写一个要屏蔽的域名，同时屏蔽其子域。网页和图片直链分别校验。留空时可访问符合条件的公网 HTTPS 来源，实际发图仍需审核。</p>
+<label>图片直链和 CDN 黑名单<textarea id="image-hosts" rows="3"></textarea></label><label>来源网页黑名单<textarea id="page-hosts" rows="3"></textarea></label>
 <label><input type="checkbox" id="proactive-stickers">启用官方私聊每日主动贴图（复用现有调度、概率及配额）</label>
 <label>安静时段（服务器时间）<input id="proactive-quiet" value="22:00-08:00"></label><button class="btn" id="save-media-policy">保存策略</button><pre id="policy-status" role="status"></pre></div>
 <div class="card"><h3>最近媒体投递</h3><button class="btn" id="load-deliveries">刷新记录</button><pre id="deliveries" style="max-height:350px;overflow:auto"></pre></div>
 <script>
-(async()=>{const r=await fetch('/api/resources');if(!r.ok)return;const d=await r.json();document.getElementById('image-hosts').value=(d.image_hosts||[]).join('\n');document.getElementById('page-hosts').value=(d.page_hosts||[]).join('\n');document.getElementById('proactive-stickers').checked=!!d.proactive_private_stickers;document.getElementById('proactive-quiet').value=d.proactive_quiet||'22:00-08:00';})().catch(()=>{});
-document.getElementById('save-media-policy').onclick=async()=>{const status=document.getElementById('policy-status');try{const lines=id=>document.getElementById(id).value.split(/\s+/).filter(Boolean);const r=await fetch('/api/resources/media-policy',{method:'POST',headers:{'Content-Type':'application/json','X-Resource-Admin':'1'},body:JSON.stringify({image_hosts:lines('image-hosts'),page_hosts:lines('page-hosts'),proactive_private_stickers:document.getElementById('proactive-stickers').checked,proactive_quiet:document.getElementById('proactive-quiet').value})});const d=await r.json();status.textContent=r.ok?'策略已保存':d.detail;}catch(e){status.textContent=e.message;}};
+(async()=>{const r=await fetch('/api/resources');if(!r.ok)return;const d=await r.json();document.getElementById('image-hosts').value=(d.blocked_image_hosts||[]).join('\n');document.getElementById('page-hosts').value=(d.blocked_page_hosts||[]).join('\n');document.getElementById('proactive-stickers').checked=!!d.proactive_private_stickers;document.getElementById('proactive-quiet').value=d.proactive_quiet||'22:00-08:00';})().catch(()=>{});
+document.getElementById('save-media-policy').onclick=async()=>{const status=document.getElementById('policy-status');try{const lines=id=>document.getElementById(id).value.split(/\s+/).filter(Boolean);const r=await fetch('/api/resources/media-policy',{method:'POST',headers:{'Content-Type':'application/json','X-Resource-Admin':'1'},body:JSON.stringify({blocked_image_hosts:lines('image-hosts'),blocked_page_hosts:lines('page-hosts'),proactive_private_stickers:document.getElementById('proactive-stickers').checked,proactive_quiet:document.getElementById('proactive-quiet').value})});const d=await r.json();status.textContent=r.ok?'策略已保存':d.detail;}catch(e){status.textContent=e.message;}};
 document.getElementById('load-deliveries').onclick=async()=>{const r=await fetch('/api/resources/deliveries');document.getElementById('deliveries').textContent=r.ok?JSON.stringify(await r.json(),null,2):'加载失败';};
 </script>
 
@@ -42,7 +42,7 @@ document.getElementById('load-deliveries').onclick=async()=>{const r=await fetch
 </div>
 <div class="card">
   <h3>互联网图集订阅</h3>
-  <p>支持白名单内的静态网页和 JSON 图集。机器人每 6 小时检查一次，每次最多采集 6 张到审核队列。</p>
+  <p>支持符合域名策略的静态网页和 JSON 图集。机器人每 6 小时检查一次，每次最多采集 6 张到审核队列。</p>
   <form id="intake-source-form">
     <label>人格 ID <input name="persona" list="persona-list" required maxlength="80" placeholder="rubi"></label>
     <label>来源页 <input name="url" type="url" required maxlength="2048" placeholder="https://"></label>

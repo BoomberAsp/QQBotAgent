@@ -7402,8 +7402,9 @@ _tool_registry.register("group_media",_group_media,"群已发布图片/表情包
 from .media_tools import discover_images, fetch_image, search_images, send_sticker
 _tool_registry.register(
     "search_images", search_images,
-    "按关键词搜索互联网图片，返回白名单内的图片候选和来源链接。可直接向用户分享来源。"
-    "用户要求实际发图时，选择候选ID后用fetch_image检查审核并尝试发送。",
+    "按关键词搜索互联网图片，返回黑名单之外的图片直链候选及来源页，直链优先。"
+    "用户要求贴图时优先用 candidate_id 调用 fetch_image。直链失败可换一个候选，进入审核时如实告知。"
+    "只有 source_url 时先用 discover_images；若页面只有脚本或没有候选，换一个来源。不要把 source_url 当作图片直链。",
     {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}},
      "required": ["query"]},
 )
@@ -7412,5 +7413,5 @@ _tool_registry.register("send_sticker", send_sticker,
     "空参数列目录；显式ID不替换；只有用户明确要求重发才设置repeat。",
     {"type":"object","properties":{"sticker_id":{"type":"string"},"mood":{"type":"string"},
                                    "use":{"type":"string"},"repeat":{"type":"boolean"}}})
-_tool_registry.register("fetch_image",fetch_image,"抓取已批准域的HTTPS图片直链或当前会话候选ID。新图需审核，不可声称排队图片已发送。",{"type":"object","properties":{"url":{"type":"string"},"candidate_id":{"type":"string"}}})
-_tool_registry.register("discover_images",discover_images,"从已批准的静态网页发现至多6张候选，不自动发送。让用户选择候选后再fetch_image。",{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]})
+_tool_registry.register("fetch_image",fetch_image,"用当前会话候选 ID 或公网 HTTPS 图片直链取图。新图需审核，只在平台确认后才能说已发送。",{"type":"object","properties":{"url":{"type":"string"},"candidate_id":{"type":"string"}}})
+_tool_registry.register("discover_images",discover_images,"从公网静态网页提取至多 6 张未被黑名单拦截的图片候选。脚本页没有候选时，改用其他来源或直链。",{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]})

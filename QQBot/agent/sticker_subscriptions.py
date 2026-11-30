@@ -12,7 +12,7 @@ from lib.media_download import Candidates, MediaError, download, read_source_pag
 from lib.sticker_usage import parse_uses
 from . import media_ledger as ledger, sticker_intake
 from .group_resources import edit_registry, registry
-from .media_tools import approved_url
+from .media_tools import eligible_url
 
 log = logging.getLogger(__name__)
 _INTERVAL = 6 * 3600
@@ -41,9 +41,9 @@ def save_source(payload):
             raise ValueError("订阅字段无效或过长")
         record[key] = value.strip()
     with edit_registry() as (data, _):
-        validate_url(url, set(data.get("page_hosts", [])))
+        validate_url(url, set(data.get("blocked_page_hosts", [])))
         if record["image_prefix"]:
-            validate_url(record["image_prefix"], set(data.get("image_hosts", [])))
+            validate_url(record["image_prefix"], set(data.get("blocked_image_hosts", [])))
         sources = data.setdefault("sticker_subscriptions", {})
         if ident not in sources and len(sources) >= _MAX_SOURCES:
             raise ValueError("订阅最多 12 个")
@@ -122,13 +122,13 @@ async def sync_source(ident, *, force=False):
     if not claim:
         return {"ok": False, "message": "订阅正在同步或尚未到下次同步时间"}
 
-    pages = set(data.get("page_hosts", []))
-    hosts = set(data.get("image_hosts", []))
+    pages = set(data.get("blocked_page_hosts", []))
+    hosts = set(data.get("blocked_image_hosts", []))
 
     def active():
         current, _ = registry()
         return (current.get("sticker_subscriptions", {}).get(ident) == record
-                and set(current.get("page_hosts", [])) == pages and set(current.get("image_hosts", [])) == hosts)
+                and set(current.get("blocked_page_hosts", [])) == pages and set(current.get("blocked_image_hosts", [])) == hosts)
 
     try:
         raw, mime, page = await read_source_page(record["url"], pages)
@@ -136,7 +136,7 @@ async def sync_source(ident, *, force=False):
         prefix_host = urlsplit(prefix).hostname if prefix else None
 
         def accept(url):
-            return bool(approved_url(url, hosts)) and (
+            return bool(eligible_url(url, hosts)) and (
                 not prefix or url.startswith(prefix) and urlsplit(url).hostname == prefix_host
             )
 
@@ -167,7 +167,7 @@ async def sync_source(ident, *, force=False):
         await asyncio.to_thread(_outcome, ident, claim, message)
         return {"ok": True, "message": message, "imported": imported}
     except (OSError, MediaError, ValueError, TimeoutError):
-        message = "来源不可读取，请检查域名白名单、来源页或 robots 规则。"
+        message = "来源不可读取，请检查域名黑名单、来源页或 robots 规则。"
         await asyncio.to_thread(_outcome, ident, claim, message)
         return {"ok": False, "message": message}
 

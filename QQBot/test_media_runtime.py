@@ -11,7 +11,7 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
  async def asyncSetUp(self):
   self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name)
   self.reg=self.root/'registry.json'
-  self.data={'media':[],'image_hosts':['images.example'],'review_policy':'v1'}
+  self.data={'media':[],'image_hosts':['legacy.example'],'review_policy':'v1'}
   self.save()
   p=patch.dict(os.environ,MEDIA_DATA_ROOT=str(self.root/'runtime'),PERSONA_RESOURCE_REGISTRY=str(self.reg));p.start();self.addCleanup(p.stop)
   self.run=GroupRun('hero','',[],'',set(),lambda:True,scope='g',actor='a',event='e')
@@ -41,9 +41,15 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
   manager=GroupFeatureManager(str(self.root/'features'));manager.set_feature('g','image',False)
   self.assertTrue({'send_sticker','search_images','fetch_image','discover_images','group_media'}<=manager.get_disabled_tools('g'))
  async def test_url_constraints(self):
-  for url in ['http://images.example/a','https://u:p@images.example/a','https://images.example:444/a','https://images.example.evil/a']:
-   with self.assertRaises(ValueError):validate_url(url,{'images.example'})
-  self.assertEqual(validate_url('https://images.example/a',{'images.example'}),'images.example')
+  blocked = {"blocked.example"}
+  for url in ("http://images.example/a", "https://u:p@images.example/a", "https://images.example:444/a",
+              "https://blocked.example/a", "https://sub.blocked.example./a",
+              "https://127.1/a", "https://2130706433/a", "https://[::ffff:127.0.0.1]/a",
+              "https://224.0.0.1/a", "https://localhost/a"):
+   with self.subTest(url=url), self.assertRaises(MediaError):
+    validate_url(url, blocked)
+  self.assertEqual(validate_url("https://images.example/a", blocked), "images.example")
+  self.assertEqual(validate_url("https://notblocked.example/a", blocked), "notblocked.example")
  async def test_dns_rejects_private_mixed_and_mapped(self):
   loop=asyncio.get_running_loop()
   for ip in ['127.0.0.1','10.0.0.1','169.254.169.254','::ffff:127.0.0.1']:
@@ -71,20 +77,28 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
   with ledger.db() as c:c.execute('UPDATE candidates SET expires=0')
   self.assertEqual(ledger.candidate_url('g',token),'')
  async def test_discovery_never_sends_and_denied_robots(self):
-  self.data['page_hosts']=['images.example'];self.save()
-  with patch('lib.media_download.download',AsyncMock(return_value=(b'User-agent: *\nDisallow: /','text/plain','https://images.example/robots.txt'))):
-   self.assertIn('不允许',await media.discover_images('https://images.example/page'))
+  with patch('lib.media_download.download', AsyncMock(return_value=(
+      b'User-agent: *\nDisallow: /', 'text/plain', 'https://images.example/robots.txt'
+  ))), patch.object(media, "logger") as log:
+   result = await media.discover_images("https://images.example/page")
+  self.assertIn("无法获取", result)
+  self.assertIn("robots denied", str(log.info.call_args_list))
   self.assertFalse(self.run.media)
- async def test_keyword_search_returns_only_approved_sources_and_scoped_candidates(self):
-  self.data['page_hosts']=['pages.example'];self.save()
-  results=[
-   {'title':'合法图片','url':'https://pages.example/post','img_src':'https://images.example/art.png'},
-   {'title':'只有页面','url':'https://pages.example/other','img_src':'https://outside.example/art.png'},
-   {'title':'不在白名单域','url':'https://pages.example.evil/post','img_src':'https://images.example.evil/art.png'},
+ async def test_search_prioritizes_direct_images_and_registers_only_scoped_candidates(self):
+  self.data["blocked_page_hosts"] = ["blocked-pages.example"]
+  self.data["blocked_image_hosts"] = ["outside.example"]
+  self.save()
+  results = [
+   {"title": "只有页面", "url": "https://pages.example/other", "img_src": "https://cdn.outside.example/art.png"},
+   {"title": "全部拦截", "url": "https://blocked-pages.example/post", "img_src": "https://outside.example/art.png"},
+   {"title": "合法图片", "url": "https://pages.example/post", "img_src": "https://images.example/art.png"},
   ]
-  with patch.object(media,'_image_search_results',return_value=results), patch.object(media,'deliver',AsyncMock()) as deliver:
-   out=json.loads(await media.search_images('露比 插画'))
-  self.assertEqual([x['title'] for x in out],['合法图片','只有页面'])
+  with patch.object(media, "_image_search_results", return_value=results), patch.object(media, "deliver", AsyncMock()) as deliver, patch.object(media, "logger") as log:
+   self.assertEqual(json.loads(await media.search_images("不应记录的私聊关键字", limit=1))[0]["title"], "合法图片")
+   out = json.loads(await media.search_images("不应记录的私聊关键字"))
+  self.assertEqual([x["title"] for x in out], ["合法图片", "只有页面"])
+  self.assertIn("direct_candidates", str(log.info.call_args_list))
+  self.assertNotIn("不应记录的私聊关键字", str(log.info.call_args_list))
   self.assertEqual(out[0]['source_url'],'https://pages.example/post')
   self.assertEqual(ledger.candidate_url('g',out[0]['candidate_id']),'https://images.example/art.png')
   self.assertEqual(ledger.candidate_url('other',out[0]['candidate_id']),'')
@@ -92,13 +106,37 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
 
  async def test_page_and_image_domains_are_independent(self):
   from lib.media_download import MediaHTTPError
-  self.data['page_hosts']=['pages.example'];self.save()
+  self.data["blocked_page_hosts"] = ["images.example"]
+  self.data["blocked_image_hosts"] = ["outside.example"]
+  self.save()
   page=b'<img src="https://outside.example/a.png">'*7+b'<img src="https://images.example/allowed.png">'
   download=AsyncMock(side_effect=[MediaHTTPError(404),(page,'text/html','https://pages.example/post')])
   with patch('lib.media_download.download',download):
    out=json.loads(await media.discover_images('https://pages.example/post'))
   self.assertEqual(out[0]['url'],'https://images.example/allowed.png')
-  self.assertEqual(download.await_args_list[0].args[1],{'pages.example'})
+  self.assertEqual(download.await_args_list[0].args[1], {"images.example"})
+
+ async def test_discover_logs_script_page_before_domain_filter_and_does_not_create_candidate(self):
+  page = "https://huaban.com/pins/example?private-token=secret"
+  with patch("lib.media_download.read_source_page", AsyncMock(return_value=(
+      b"<script>location.replace('/welcome')</script>", "text/html", page
+  ))), patch.object(media, "logger") as log:
+   result = await media.discover_images(page)
+  report = str(log.info.call_args_list)
+  self.assertIn("脚本页", result)
+  self.assertIn("script_only_page", report)
+  self.assertIn('"detected": 0', report)
+  self.assertNotIn("private-token", report)
+  with ledger.db() as conn:
+   self.assertEqual(conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0], 0)
+
+ async def test_fetch_page_as_image_stops_before_review(self):
+  page = "https://example.org/post"
+  with patch("lib.media_download.download", AsyncMock(return_value=(b"<html>", "text/html", page))), patch.object(media, "logger") as log:
+   result = await media.fetch_image(page)
+  self.assertIn("地址返回的是网页", result)
+  self.assertIn("page_used_as_image", str(log.info.call_args_list))
+  self.assertFalse((ledger.root() / "images").exists())
 
  async def test_fetch_review_cache_then_approval(self):
   self.sticker();raw=(self.root/'s.png').read_bytes()
@@ -107,8 +145,9 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
    result=await media.fetch_image('https://images.example/a');self.assertIn('人工审核',result);self.assertFalse(self.run.media)
    digest=result.split('：')[-1];self.data['approved_hashes']={digest:'v1'};self.save()
    self.assertIn('排队',await media.fetch_image('https://images.example/a'));self.assertEqual(download.await_count,1)
-   self.data['image_hosts']=[];self.save()
-   self.assertIn('来源域未批准',await media.fetch_image('https://images.example/a'))
+   self.data["blocked_image_hosts"] = ["images.example"]
+   self.save()
+   self.assertIn("图片黑名单", await media.fetch_image("https://images.example/a"))
    self.assertEqual(download.await_count,1)
  async def test_decode_invalid_and_mime(self):
   self.sticker();raw=(self.root/'s.png').read_bytes()
@@ -133,21 +172,27 @@ class PackTests(unittest.TestCase):
    with self.assertRaises(ValueError):publish(path,reg)
 
 class TransportTests(unittest.IsolatedAsyncioTestCase):
- async def test_redirect_to_loopback_never_requested(self):
+ async def test_redirect_to_loopback_or_blocked_subdomain_never_requested(self):
   from lib.media_download import download
   class Response:
-   status=302;headers={'Location':'https://127.0.0.1/private'}
+   status = 302
    async def __aenter__(self):return self
    async def __aexit__(self,*args):pass
-  class Session:
-   calls=[]
-   async def __aenter__(self):return self
-   async def __aexit__(self,*args):pass
-   def get(self,url,**kwargs):self.calls.append(url);return Response()
-  session=Session()
-  with patch('aiohttp.ClientSession',return_value=session),patch('aiohttp.TCPConnector'):
-   with self.assertRaises(MediaError):await download('https://images.example/a',{'images.example','127.0.0.1'})
-  self.assertEqual(session.calls,['https://images.example/a'])
+  for target in ("https://127.0.0.1/private", "https://cdn.blocked.example/asset"):
+   calls, reports = [], []
+   response = Response()
+   response.headers = {"Location": target}
+   class Session:
+    async def __aenter__(self):return self
+    async def __aexit__(self,*args):pass
+    def get(self,url,**kwargs):calls.append(url);return response
+   with self.subTest(target=target), patch("aiohttp.ClientSession", return_value=Session()), patch("aiohttp.TCPConnector"):
+    with self.assertRaises(MediaError):
+     await download("https://images.example/a", {"blocked.example"},
+                    report=lambda stage, **details: reports.append((stage, details)))
+    self.assertEqual(calls, ["https://images.example/a"])
+    self.assertEqual([stage for stage, _ in reports], ["http_response", "url_rejected"])
+    self.assertEqual(reports[1][1]["hop"], 1)
  async def test_stream_limit_without_length(self):
   from lib.media_download import download
   class Content:
@@ -161,6 +206,6 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
    async def __aexit__(self,*args):pass
    def get(self,*a,**k):return Response()
   with patch('aiohttp.ClientSession',return_value=Session()),patch('aiohttp.TCPConnector'):
-   with self.assertRaises(MediaError):await download('https://images.example/a',{'images.example'},10)
+   with self.assertRaises(MediaError):await download('https://images.example/a', max_bytes=10)
 
 if __name__=='__main__':unittest.main()

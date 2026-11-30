@@ -34,7 +34,7 @@ class StickerIntakeTests(unittest.IsolatedAsyncioTestCase):
         self.store = GroupStore(root / "groups")
         self.registry_path = root / "registry.json"
         self.registry_path.write_text(json.dumps({
-            "media": [], "page_hosts": ["pages.example"], "image_hosts": ["images.example"],
+            "media": [], "blocked_page_hosts": ["outside.example"], "blocked_image_hosts": ["outside.example"],
         }))
         env = patch.dict("os.environ", {
             "MEDIA_DATA_ROOT": str(root / "ledger"), "PERSONA_RESOURCE_REGISTRY": str(self.registry_path),
@@ -188,7 +188,7 @@ class StickerIntakeTests(unittest.IsolatedAsyncioTestCase):
             result = await sticker_subscriptions.sync_source(source["id"])
             self.assertEqual(result["imported"], 1)
             self.assertFalse((await sticker_subscriptions.sync_source(source["id"]))["ok"])
-        downloaded.assert_awaited_once_with(approved, {"images.example"}, sticker_intake.CANDIDATE_BYTES)
+        downloaded.assert_awaited_once_with(approved, {"outside.example"}, sticker_intake.CANDIDATE_BYTES)
         item, = sticker_intake.pending()
         self.assertEqual((item["scope"], item["uses"]), ("", ["celebrate"]))
         self.assertEqual(sticker_intake.review([{"id": item["id"]}], approve=True)[0]["status"], "missing_rights")
