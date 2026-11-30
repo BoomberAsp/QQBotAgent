@@ -1,0 +1,127 @@
+{
+  "_note": "模型广场内置目录（百炼 token plan 常见模型家族）。模型 ID 为预置示例，可能随套餐/平台更名——请在「模型管理」Tab 修正或增删；面板修改写入 data/plaza_models.json（overrides/added/hidden），不会改动本文件。",
+  "models": [
+    {
+      "id": "qwen3.7-plus",
+      "category": "text",
+      "label": "通义千问3.7-Plus",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": false, "streaming": true, "reasoning": false},
+      "defaults": {"max_tokens": 2048, "temperature": 0.7},
+      "notes": "通用文本生成"
+    },
+    {
+      "id": "qwen3.7-max",
+      "category": "text",
+      "label": "通义千问3.7-Max",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": false, "streaming": true, "reasoning": false},
+      "defaults": {"max_tokens": 2048, "temperature": 0.7},
+      "notes": "旗舰文本生成"
+    },
+    {
+      "id": "deepseek-r1",
+      "category": "reasoning",
+      "label": "DeepSeek-R1",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": false, "streaming": true, "reasoning": true},
+      "defaults": {"max_tokens": 4096, "temperature": 0.6},
+      "notes": "推理模型，输出 reasoning_content 思维链"
+    },
+    {
+      "id": "qwq-plus",
+      "category": "reasoning",
+      "label": "QwQ-Plus",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": false, "streaming": true, "reasoning": true},
+      "defaults": {"max_tokens": 4096, "temperature": 0.6},
+      "notes": "千问推理模型"
+    },
+    {
+      "id": "qwen3.5-vl-plus",
+      "category": "vision",
+      "label": "通义千问3.5-VL-Plus",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": true, "streaming": true, "reasoning": false},
+      "defaults": {"max_tokens": 2048, "temperature": 0.7},
+      "notes": "视觉理解，对话 Tab 可附图"
+    },
+    {
+      "id": "decision-model-preview",
+      "category": "decision",
+      "label": "决策模型 Preview",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": false, "streaming": true, "reasoning": false},
+      "defaults": {"max_tokens": 64, "temperature": 0.0},
+      "notes": "RL 训练、无思维链、直接输出简短判断；默认 max_tokens=64"
+    },
+    {
+      "id": "qwen-image-3.0",
+      "category": "image",
+      "label": "千问图像生成3.0",
+      "endpoint_kind": "dashscope-image",
+      "api_base": "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
+      "capabilities": {"reference_image": true},
+      "defaults": {},
+      "notes": "同步端点；附参考图即图像编辑。按张计费"
+    },
+    {
+      "id": "wan2.5-t2v-preview",
+      "category": "video",
+      "label": "万相2.5 文生视频",
+      "endpoint_kind": "dashscope-video-async",
+      "api_base": "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
+      "capabilities": {"i2v": false},
+      "defaults": {"resolution": "720P", "duration": 5},
+      "notes": "异步任务（提交→轮询→下载），按秒计费，最贵"
+    },
+    {
+      "id": "wan2.5-i2v-preview",
+      "category": "video",
+      "label": "万相2.5 图生视频",
+      "endpoint_kind": "dashscope-video-async",
+      "api_base": "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
+      "capabilities": {"i2v": true},
+      "defaults": {"resolution": "720P", "duration": 5},
+      "notes": "首帧图驱动；异步任务，按秒计费"
+    },
+    {
+      "id": "qwen3-asr-flash",
+      "category": "asr",
+      "label": "千问3 语音识别 Flash",
+      "endpoint_kind": "dashscope-asr",
+      "api_base": "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
+      "capabilities": {},
+      "defaults": {},
+      "notes": "音频 dataURI 走 multimodal-generation；paraformer 文件转写需公网 URL，面板不适用"
+    },
+    {
+      "id": "qwen-audio-3.1-tts-plus",
+      "category": "tts",
+      "label": "千问音频3.1 TTS Plus",
+      "endpoint_kind": "dashscope-tts",
+      "api_base": "https://dashscope.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer",
+      "capabilities": {},
+      "defaults": {"format": "mp3", "sample_rate": 22050},
+      "voices": ["longanhuan_v3.6", "longxiaochun_v3.6", "longxiaoxia_v3.6", "longanrou_v3.6"],
+      "notes": "按字符计费（≤600字）；音色 ID 不能跨模型混用"
+    },
+    {
+      "id": "cosyvoice-v2",
+      "category": "tts",
+      "label": "CosyVoice v2",
+      "endpoint_kind": "dashscope-tts",
+      "api_base": "https://dashscope.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer",
+      "capabilities": {},
+      "defaults": {"format": "mp3", "sample_rate": 22050},
+      "voices": ["longxiaochun_v2", "longcheng_v2", "longhua_v2"],
+      "notes": "音色为 v2 系列，与 qwen-tts 的 v3.6 系列不通用"
+    }
+  ]
+}

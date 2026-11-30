@@ -26,7 +26,7 @@
 - **璐茜玛（Lucima）星陨账号工具** — `/璐茜玛`（别名 `/璐西玛` `/露西玛` `/lucima`）命令族在智能体之前拦截（priority=0，零 token）：扫码绑定（二维码 5 分钟 + 网页 8 位核对码，密码只在网页填写；临时授权 15 分钟，「记住登录」Fernet 加密保存 30 天）、九宫格大厅（每会话最多 5 个账号槽）、签到/领邮件/领基地/兑换、进阶任务（派遣/成就/佣兵团/免费招募/装备筛选）、长任务（活动推进/虚构深渊/批量购买/秘密商店与星源商店刷新，命中装备按档确认购买）与每日托管（北京时间定时，14 类任务）；任务完成回传文字 + PNG 回执（短任务 1 小时 / 长任务 24 小时内可取回）。自然语言经 5 个智能体工具（`lucima_manual` / `lucima_rewards` / `lucima_account` / `lucima_query` / `lucima_long`）**只准备待确认卡、不直接执行**，由发起人在原会话 5 分钟内点按钮或发编号命令确认；群聊按成员隔离、回执发回原群。独立桥接进程 `python -m lucima_bridge`（127.0.0.1:8092，全站单执行槽 + 5 条队列），`LUCIMA_INTERNAL_TOKEN` 未配置时整族静默关闭。部署与完整命令见 [LUCIMA.md](LUCIMA.md)
 - **公开站人格试聊** — `bot.oneweblog.cn/try/` 访客自带 DeepSeek / OpenAI 的模型 ID 与 API Key，先「测试连接」（复用面板的最小真实探测 + 对话响应校验）再与 4 个内置人格（助手 Roxy / 角色 Roxy / 露比 / 大黑塔）纯文字试聊；验证票据 HMAC 签名 30 分钟有效，密钥与对话只留在当前页面、服务端按请求转发（可能按服务商规则计费）；无工具/记忆/QQ 能力。独立进程 `public_try.py`（127.0.0.1:8093），nginx 限流 10 次/分钟
 - **用户系统** — 三层记忆引擎（SHORT / MEDIUM / LONG，`TieredMemory`）+ LLM 驱动用户画像提取（含确定性事实过滤 `fact_filter`）
-- **Web 管理面板** — FastAPI 后台（`webui/`）：进程管理、配置热编辑（提示词/人格/.env/模型结构化表单+API 可用性探测）、记忆/画像编辑（与 bot 内存缓存 mtime 一致性校验）、**角色管理（用户自创角色的 card.md / meta.json 分区编辑 + 静态体检 + 版本回滚 + 立绘上传 + 注入预览）**、Wiki 别名管理（详情列表合并解包数据中 wiki 未收录的新角色，待补录含官方名占用冲突一键拆分）、Token 用量看板、反馈处理、更新记录/公告编辑与双渠道群发、**邮件管理（用户信箱只读查看 + 勾选发送系统邮件 + 信件撤回，经文件队列由 bot 执行回写状态）**、Playground
+- **Web 管理面板** — FastAPI 后台（`webui/`）：进程管理、配置热编辑（提示词/人格/.env/模型结构化表单+API 可用性探测）、记忆/画像编辑（与 bot 内存缓存 mtime 一致性校验）、**角色管理（用户自创角色的 card.md / meta.json 分区编辑 + 静态体检 + 版本回滚 + 立绘上传 + 注入预览）**、Wiki 别名管理（详情列表合并解包数据中 wiki 未收录的新角色，待补录含官方名占用冲突一键拆分）、Token 用量看板、反馈处理、更新记录/公告编辑与双渠道群发、**邮件管理（用户信箱只读查看 + 勾选发送系统邮件 + 信件撤回，经文件队列由 bot 执行回写状态）**、Playground、**模型广场**（百炼 token plan 全模型直连测试：文本/推理/视觉/决策对话 SSE 流式 + 图像/视频生成 + 语音识别/合成，临时 API key 内存槽 + 零成本校验，内置模型目录可面板增删改，详见 [docs/model-plaza.md](docs/model-plaza.md)）
 - **更新记录与公告** — 结构化更新日志（版本/日期/分类变更条目），用户经 `/更新日志 [d]`、`/update record [d]` 或自然语言查询；管理员在面板编辑**更新记录**与**自由公告**，并可双渠道群发（OneBot 群 + QQ 官方群，图片卡片/markdown 呈现，官方群按登记表预检、退群自动标记）；更新内容自动同步到公开使用站点 `bot.oneweblog.cn`（使用说明+演示+人格试聊+Lucima 使用手册）
 - **游戏工具** — 抽卡模拟（Wiki 自动爬取卡池数据）、团战截图测速（OCR 解析战斗截图，轻量/全量两种模式）、乱速概率计算、角色/羁绊查询（面板/技能/倍率）、兑换码查询（X 官方推文自动更新 + 面板手动维护）
 - **地图服务** — 地址↔坐标转换、实时天气、POI搜索、路线规划（高德地图）
@@ -320,6 +320,7 @@ QQBotAgent/
 │   ├── model_probe.py          #   模型 API 可用性探测（最小真实调用 + 分级判定）
 │   ├── data_reader.py          #   记忆/画像/会话/Wiki 别名/兑换码/更新记录 数据读写
 │   ├── log_viewer.py / audit.py / hardware_monitor.py / playground.py / napcat_login.py
+│   ├── model_plaza.py          #   模型广场（/api/plaza/*：目录 CRUD / 会话 key / 对话 SSE / 图像 / 视频 job / ASR / TTS）
 │   ├── official_status.py      #   QQ 官方路由状态（只读 official_status.json，mtime 判新鲜度）
 │   ├── config.py               #   面板配置（从 QQBot/.env 读 USER_DATA_ROOT 等）
 │   ├── templates/ static/      #   24 个页面模板与静态资源
