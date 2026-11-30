@@ -1,0 +1,283 @@
+"""Private image search from the normal turn entry point with local transports."""
+import asyncio
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import ExitStack
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from PIL import Image
+
+from agent import group_runtime, image_job_store as store, image_jobs, media_ledger
+from agent.context import _turn_sender
+from agent.group_state import GroupStore, scope_for
+from agent.inbound import InboundMessage
+
+
+class ImageJobTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        tmp = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.groups = GroupStore(tmp / "groups")
+        registry = tmp / "registry.json"
+        registry.write_text('{"review_policy":"v1"}')
+        env = {key: str(tmp / key.lower()) for key in
+               ("USER_DATA_ROOT", "CHARACTERS_DIR", "BONDS_DIR", "MAILBOX_DIR", "MEMORY_DIR", "ASSETS_DIR")}
+        env.update(MEDIA_DATA_ROOT=str(tmp / "media"), PERSONA_RESOURCE_REGISTRY=str(registry))
+        self.stack.enter_context(patch.dict(os.environ, env))
+        from agent import turn
+        self.turn = turn
+
+        def identity(view):
+            return {"canonical": view.user_id, "identity": view.user_id, "revision": 0}
+
+        self.stack.enter_context(patch.multiple(group_runtime,
+            manage_identity=AsyncMock(return_value=False),
+            get_store=lambda: SimpleNamespace(identity=identity, resolve=lambda _: {"revision": 0})))
+        self.stack.enter_context(patch.object(turn, "_special_sessions", SimpleNamespace(get_active=lambda _: None)))
+        self.stack.enter_context(patch.object(turn, "get_character_registry", return_value=SimpleNamespace(
+            resolve_effective_personality=lambda *_: "rubi")))
+        self.model_turn = self.stack.enter_context(patch.object(turn, "handle_agent_turn", AsyncMock()))
+        self.receipt = self.stack.enter_context(patch.object(turn, "_send_receipt_kb", AsyncMock()))
+
+        self.sender = SimpleNamespace(supports_keyboard=True, send_media_confirmed=AsyncMock(return_value="sent"))
+        token = _turn_sender.set(self.sender)
+        self.stack.callback(_turn_sender.reset, token)
+
+        async def search(query, *, delivery_scope, **kwargs):
+            out = []
+            for index in range(3):
+                url = f"https://example.com/{index}.png"
+                out.append({"candidate_id": media_ledger.candidate(delivery_scope[0], url)})
+            return json.dumps(out)
+
+        async def download(url, blocked, **kwargs):
+            index = int(Path(url).stem)
+            if index == 1:
+                raise OSError("source did not serve image")
+            image = Image.new("RGB", (10, 5), ("red" if index == 0 else "blue"))
+            raw = io.BytesIO()
+            image.save(raw, format="PNG")
+            return raw.getvalue(), "image/png", url
+
+        self.stack.enter_context(patch.object(image_jobs.media, "_search_images", side_effect=search))
+        self.stack.enter_context(patch.object(image_jobs, "download", side_effect=download))
+        self.stack.enter_context(patch.object(image_jobs.multimodal_client, "is_available", return_value=True))
+        self.judge = self.stack.enter_context(patch.object(image_jobs.multimodal_client,
+            "analyze_image", AsyncMock(return_value='{"decision":"pass","reason":"符合主题"}')))
+
+    async def send(self, text, event, user="alice", platform="qq_official"):
+        await self.turn.run_agent_turn(InboundMessage(
+            user_id=user, platform=platform, self_id="bot", message_id=event, text=text))
+
+    async def test_partial_success_sends_one_collage_and_records_platform_ack(self):
+        self.assertIsNone(image_jobs.request_for(InboundMessage(
+            user_id="alice", platform="qq_official", self_id="bot", message_id="photo",
+            text="帮我查这张图的出处", attachment_kinds=("image",))))
+        from adapters.qq_official import QQOfficialSender
+        from nonebot.adapters.qq import Bot
+
+        class LocalC2C:
+            send_to_c2c = Bot.send_to_c2c
+            _prepare_message = staticmethod(Bot._prepare_message)
+            _extract_send_message = staticmethod(Bot._extract_send_message)
+            _extract_qq_media = staticmethod(Bot._extract_qq_media)
+
+            def __init__(self):
+                self.post_c2c_messages = AsyncMock()
+                self.post_c2c_files = AsyncMock(return_value=SimpleNamespace(file_info="uploaded-file"))
+
+            async def send(self, event, message):
+                return await self.send_to_c2c("alice", message, msg_id=event.id)
+
+        transport = LocalC2C()
+        official = QQOfficialSender(transport, SimpleNamespace(id="search"), False)
+        try:
+            token = _turn_sender.set(official)
+            await self.send("找三张长城照片", "search")
+        finally:
+            _turn_sender.reset(token)
+        transport.post_c2c_files.assert_awaited_once()
+        transport.post_c2c_messages.assert_awaited_once()
+        sent = transport.post_c2c_messages.await_args.kwargs
+        self.assertEqual((sent["msg_id"], sent["msg_type"], sent["media"].file_info),
+                         ("search", 7, "uploaded-file"))
+        self.receipt.assert_not_awaited()
+        self.assertEqual(self.judge.await_count, 2)
+        data = transport.post_c2c_files.await_args.kwargs["file_data"]
+        with Image.open(io.BytesIO(data)) as picture:
+            self.assertEqual(picture.format, "JPEG")
+            self.assertGreater(picture.getpixel((370, 370))[0], 220)
+            self.assertGreater(picture.getpixel((1100, 370))[2], 220)
+        job, = store.audit()
+        self.assertEqual(job["state"], "sent")
+        self.assertEqual([item["state"] for item in job["items"]], ["pass", "download_failed", "pass"])
+        self.assertEqual([item["delivery"] for item in job["items"]], ["sent", "", "sent"])
+        with media_ledger.db() as conn:
+            self.assertEqual(conn.execute("SELECT event,status FROM tickets").fetchall(), [("search", "sent")])
+        await self.send("刚才的图呢？", "status")
+        text = self.receipt.await_args.args[0]
+        self.assertIn("2 张图已经发", text)
+        self.assertIn("1 张取图失败", text)
+        await self.send("/找图", "reverse")
+        self.model_turn.assert_awaited_once()
+
+    async def test_timeout_buttons_fresh_event_scope_and_no_retry_after_uncertain(self):
+        finish = asyncio.Event()
+
+        async def wait_for_review(*_, **__):
+            await finish.wait()
+            return '{"decision":"pass","reason":"符合主题"}'
+
+        self.judge.side_effect = wait_for_review
+        self.sender.send_media_confirmed.return_value = "uncertain"
+        with patch.object(image_jobs, "WAIT_SECONDS", 0):
+            await self.send("你能帮我搜索三张长城的图片并发给我吗？", "slow-request")
+        rows = self.receipt.await_args.args[1]
+        status_cmd, send_cmd = (btn.data for btn in rows[0])
+        self.assertTrue(status_cmd.startswith("/图片进度 "))
+        self.assertTrue(send_cmd.startswith("/发送已通过 "))
+        self.sender.send_media_confirmed.assert_not_awaited()
+        finish.set()
+        await asyncio.gather(*image_jobs._tasks)
+        self.sender.send_media_confirmed.assert_not_awaited()
+        await self.send(send_cmd, "other-event", user="bob")
+        self.assertIn("没找到", self.receipt.await_args.args[0])
+        await self.send(status_cmd, "status-click")
+        self.assertIn("现在可以发", self.receipt.await_args.args[0])
+        self.sender.send_media_confirmed.assert_not_awaited()
+        await self.send(send_cmd, "send-click")
+        await self.send(send_cmd, "send-click-again")
+        self.sender.send_media_confirmed.assert_awaited_once()
+        self.assertIn("QQ 没有确认", self.receipt.await_args.args[0])
+        with media_ledger.db() as conn:
+            self.assertEqual(conn.execute("SELECT event,status FROM tickets").fetchall(), [("send-click", "uncertain")])
+
+    async def test_manual_fallback_is_scoped_and_single_image_stays_png(self):
+        self.judge.return_value = 'invalid JSON'
+        await self.send("/搜图 长城", "search")
+        job, = store.audit()
+        self.assertEqual(job["state"], "no_images")
+        self.sender.send_media_confirmed.assert_not_awaited()
+        self.assertEqual(job["items"][0]["state"], "uncertain")
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from webui.resource_routes import router
+
+        app = FastAPI()
+        app.include_router(router)
+        route = "/api/resources/image-jobs"
+        with TestClient(app) as client:
+            self.assertEqual(client.get(route).json()[0]["id"], job["id"])
+            url = f"{route}/{job['id']}/0"
+            self.assertEqual(client.get(url).headers["content-type"], "image/png")
+            self.assertEqual(client.post(url).status_code, 403)
+            self.assertEqual(client.post(url, headers={"X-Resource-Admin": "1"}).json(), {"state": "ready"})
+        self.sender.send_media_confirmed.assert_not_awaited()
+        await self.send("/发送已通过", "fresh")
+        out = self.sender.send_media_confirmed.await_args.args[0]
+        with Image.open(out.path) as picture:
+            self.assertEqual(picture.format, "PNG")
+            self.assertEqual(picture.size, (10, 5))
+
+    async def test_onebot_single_message_multiple_segments(self):
+        from adapters.onebot import OneBotSender
+
+        mock_matcher = SimpleNamespace(send=AsyncMock())
+        sender = OneBotSender(mock_matcher)
+        token = _turn_sender.set(sender)
+        try:
+            await self.send("/搜图 3 长城", "onebot", platform="onebot")
+        finally:
+            _turn_sender.reset(token)
+        mock_matcher.send.assert_awaited_once()
+        message = mock_matcher.send.await_args.args[0]
+        self.assertEqual([part.type for part in message], ["image", "image"])
+        self.assertEqual(store.audit()[0]["state"], "sent")
+
+
+    async def group_send(self, sender, text, event, user="1234", group="group", platform="qq_official",
+                         *, mentioned=True, reply_to_bot=False, other_mentions=()):
+        inbound = InboundMessage(
+            user_id=user, platform=platform, self_id="bot", message_id=event, text=text,
+            group_id=group, is_group=True, mentioned=mentioned, reply_to_bot=reply_to_bot,
+            other_mentions=other_mentions)
+        with patch.object(group_runtime, "get_store", return_value=self.groups):
+            await group_runtime.run_group_turn(inbound, sender)
+        return scope_for(inbound)
+
+    async def test_group_search_uses_new_passive_reply_and_scoped_progress(self):
+        sender = SimpleNamespace(supports_keyboard=True,
+            send_group_keyboard=AsyncMock(return_value="sent"),
+            send_group_reply_text=AsyncMock(return_value="sent"),
+            send_group_reply_image=AsyncMock(return_value="sent"))
+        with patch.object(image_jobs, "WAIT_SECONDS", 0):
+            scope = await self.group_send(sender, "/搜图 3 长城", "from-group")
+        forwarded = sender.send_group_keyboard.await_args
+        self.assertEqual(forwarded.kwargs["mention_user"], "1234")
+        status_button, send_button = forwarded.args[1][0]
+        self.assertTrue(status_button.reply)
+        self.assertTrue(send_button.reply)
+        sender.send_group_reply_image.assert_not_awaited()
+        await asyncio.gather(*image_jobs._tasks)
+        sender.send_group_reply_image.assert_not_awaited()
+
+        await self.group_send(sender, status_button.data, "other-member", user="5678")
+        self.assertIn("没找到", sender.send_group_reply_text.await_args.args[0])
+        await self.group_send(sender, send_button.data, "other-group", group="different")
+        self.assertIn("没找到", sender.send_group_reply_text.await_args.args[0])
+        await self.send(send_button.data, "private", user="1234")
+        self.assertIn("没找到", self.receipt.await_args.args[0])
+        sender.send_group_reply_image.assert_not_awaited()
+        await self.group_send(sender, send_button.data, "fresh", mentioned=False, reply_to_bot=True)
+        sender.send_group_reply_image.assert_awaited_once()
+        self.assertIsNone(sender.send_group_reply_image.await_args.kwargs["mention_user"])
+        await self.group_send(sender, send_button.data, "repeated")
+        sender.send_group_reply_image.assert_awaited_once()
+        with media_ledger.db() as conn:
+            self.assertEqual(conn.execute("SELECT scope,event,status FROM tickets").fetchall(),
+                             [(scope, "fresh", "sent")])
+        job, = store.audit()
+        self.assertEqual(job["channel"], "group")
+        self.assertEqual(job["state"], "sent")
+
+    async def test_group_image_disabled_or_addressed_elsewhere_does_not_search(self):
+        sender = SimpleNamespace(supports_keyboard=False, send_group_reply_text=AsyncMock(return_value="sent"))
+        await self.group_send(sender, "<@other> 找三张长城照片", "other",
+                              mentioned=False, other_mentions=("别的成员",))
+        sender.send_group_reply_text.assert_not_awaited()
+        scope = scope_for(InboundMessage(user_id="1234", self_id="bot", platform="qq_official",
+                                         group_id="group", is_group=True))
+        self.groups.configure(scope, features={"image": False})
+        await self.group_send(sender, "<@bot> /搜图 3 长城", "disabled")
+        self.assertIn("图片功能已关闭", sender.send_group_reply_text.await_args.args[0])
+        self.assertEqual(store.audit(), [])
+
+    async def test_group_reset_invalidates_pending_image_job(self):
+        sender = SimpleNamespace(supports_keyboard=False,
+            send_group_reply_text=AsyncMock(return_value="sent"),
+            send_group_reply_image=AsyncMock(return_value="sent"))
+        with patch.object(image_jobs, "WAIT_SECONDS", 0):
+            scope = await self.group_send(sender, "/搜图 3 长城", "before-reset")
+        job, = store.audit()
+        self.groups.reset(scope)
+        await asyncio.gather(*image_jobs._tasks)
+        self.assertEqual(store.audit()[0]["state"], "interrupted")
+        await self.group_send(sender, f"/发送已通过 {job['id']}", "after-reset")
+        self.assertIn("没找到", sender.send_group_reply_text.await_args.args[0])
+        sender.send_group_reply_image.assert_not_awaited()
+
+    async def test_onebot_group_batch_mentions_the_authenticated_member_once(self):
+        from adapters.onebot import OneBotSender
+
+        matcher = SimpleNamespace(send=AsyncMock())
+        await self.group_send(OneBotSender(matcher), "找三张长城照片", "onebot-group", platform="onebot")
+        matcher.send.assert_awaited_once()
+        message = matcher.send.await_args.args[0]
+        self.assertEqual([part.type for part in message], ["at", "text", "image", "image"])
+        self.assertEqual(message[0].data["qq"], "1234")

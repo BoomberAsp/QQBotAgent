@@ -85,6 +85,27 @@ async def preview(persona:str,sid:str):
     return FileResponse(path,headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
 
 
+@router.get("/image-jobs")
+async def image_jobs(response: Response):
+    from agent import image_job_store
+    response.headers["Cache-Control"] = "no-store"
+    return await call(image_job_store.audit)
+
+
+@router.get("/image-jobs/{ident}/{index}")
+async def image_job_preview(ident: str, index: int):
+    from agent import image_job_store
+    return FileResponse(await call(image_job_store.preview, ident, index), media_type="image/png",
+                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.post("/image-jobs/{ident}/{index}")
+async def image_job_approve(ident: str, index: int, request: Request):
+    from agent.image_jobs import approve
+    await body(request)
+    return await call(approve, ident, index)
+
+
 @router.get('/reviews')
 async def reviews():return await call(service.review_queue)
 

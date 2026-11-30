@@ -19,6 +19,14 @@ if(reviewButton)reviewButton.onclick=async()=>{const list=document.getElementByI
 </script>
 
 
+<div class="card">
+  <h3>自动搜图记录</h3>
+  <p>查看最近 24 小时的取图、视觉判定和投递记录。人工通过后，发起成员可在原会话发送「发送已通过」指令。</p>
+  <button class="btn" id="image-jobs-refresh">刷新记录</button>
+  <div id="image-jobs-list" aria-live="polite"></div>
+</div>
+<script src="/static/image_jobs.js" defer></script>
+
 <div class="card"><h3>图片来源与主动贴图策略</h3><p>每行填写一个要屏蔽的域名，同时屏蔽其子域。网页和图片直链分别校验。留空时可访问符合条件的公网 HTTPS 来源，实际发图仍需审核。</p>
 <label>图片直链和 CDN 黑名单<textarea id="image-hosts" rows="3"></textarea></label><label>来源网页黑名单<textarea id="page-hosts" rows="3"></textarea></label>
 <label><input type="checkbox" id="proactive-stickers">启用官方私聊每日主动贴图（复用现有调度、概率及配额）</label>
