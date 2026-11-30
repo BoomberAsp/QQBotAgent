@@ -191,6 +191,8 @@ async def generate_image(
     negative_prompt: str = "",
     size: str = "",
     timeout: Optional[float] = None,
+    section_override: Optional[dict] = None,
+    error_sink: Optional[dict] = None,
 ) -> Optional[str]:
     """Generate one image; download it to out_path; return the path or None.
 
@@ -198,14 +200,23 @@ async def generate_image(
     {"image": data_uri}）——角色参考立绘的面部一致性通路（§7.4）。
     失败（未配置/超时/审核拒绝/下载失败）一律返回 None，不抛异常。
     超时/网络/5xx 重试一次；4xx（审核、参数错）不重试。
+
+    section_override（模型广场）：显式提供 {api_key, api_base, model, …}
+    时跳过配置现读，用调用方的会话凭证/目录模型；error_sink 非 None 时
+    失败原因写入 sink["message"]（UI 需要可读错误，bot 调用方不受影响）。
     """
-    section = _load_section("IMAGE_GEN_MODEL")
-    if not _configured(section):
-        _log("image generation not configured (IMAGE_GEN_MODEL)")
+    def _fail(msg: str) -> None:
+        _log(msg)
+        if error_sink is not None:
+            error_sink["message"] = msg
         return None
+
+    section = section_override or _load_section("IMAGE_GEN_MODEL")
+    if not _configured(section):
+        return _fail("image generation not configured (IMAGE_GEN_MODEL)")
     prompt = (prompt or "").strip()
     if not prompt:
-        return None
+        return _fail("prompt 为空")
     if timeout is None:
         timeout = float(section.get("timeout", 60))
     max_retries = int(section.get("max_retries", 1))
@@ -250,30 +261,26 @@ async def generate_image(
                     continue
                 if resp.status_code >= 400:
                     # 4xx = 审核拒绝/参数错/配额——不重试（重试只会重复计费）
-                    _log(f"image gen rejected HTTP {resp.status_code}: "
-                         f"{resp.text[:200]}")
-                    return None
+                    return _fail(f"image gen rejected HTTP {resp.status_code}: "
+                                 f"{resp.text[:200]}")
                 result = resp.json()
                 _record_usage(section, result, "image_gen", {"kind": "image"})
                 image_url = _extract_image_url(result)
                 if not image_url:
-                    _log(f"image gen returned no url: "
-                         f"{json.dumps(result, ensure_ascii=False)[:300]}")
-                    return None
+                    return _fail("image gen returned no url: "
+                                 f"{json.dumps(result, ensure_ascii=False)[:300]}")
                 if await _atomic_download(image_url, out_path, timeout=60.0,
                                           max_bytes=_MAX_IMAGE_BYTES):
                     return out_path
-                return None
+                return _fail("图像下载失败（超时/超限/网络）")
             except (httpx.TimeoutException, httpx.NetworkError) as e:
                 if attempt < max_retries:
                     _log(f"image gen {type(e).__name__}; retrying once")
                     await asyncio.sleep(1.0)
                     continue
-                _log(f"image gen failed after retry: {type(e).__name__}: {e}")
-                return None
+                return _fail(f"image gen failed after retry: {type(e).__name__}: {e}")
             except Exception as e:  # noqa: BLE001
-                _log(f"image gen error: {type(e).__name__}: {e}")
-                return None
+                return _fail(f"image gen error: {type(e).__name__}: {e}")
     return None
 
 
@@ -306,24 +313,33 @@ async def generate_speech(
     out_path: str,
     max_chars: int = 300,
     timeout: Optional[float] = None,
+    section_override: Optional[dict] = None,
+    error_sink: Optional[dict] = None,
 ) -> Optional[str]:
     """Synthesize speech; download the 24h-expiring url; return path or None.
 
     text 截断到 max_chars（plus 按字符计费——调用方另可配置更紧的
     media_tts_max_chars）。voice 必须是当前模型支持的音色 ID（系统音色
     或复刻 voice_id；不能跨模型混用）。
+
+    section_override / error_sink 语义同 generate_image（模型广场注入
+    会话凭证/目录模型，失败原因写 sink["message"]）。
     """
-    section = _load_section("TTS_MODEL")
-    if not _configured(section):
-        _log("tts not configured (TTS_MODEL)")
+    def _fail(msg: str) -> None:
+        _log(msg)
+        if error_sink is not None:
+            error_sink["message"] = msg
         return None
+
+    section = section_override or _load_section("TTS_MODEL")
+    if not _configured(section):
+        return _fail("tts not configured (TTS_MODEL)")
     text = (text or "").strip()
     if not text:
-        return None
+        return _fail("文本为空")
     voice = (voice or section.get("default_voice") or "").strip()
     if not voice:
-        _log("tts voice missing (no voice arg, no default_voice configured)")
-        return None
+        return _fail("tts voice missing (no voice arg, no default_voice configured)")
     limit = min(int(max_chars or 300), _TTS_HARD_CHAR_LIMIT)
     text = text[:limit]
     if timeout is None:
@@ -357,32 +373,28 @@ async def generate_speech(
                     await asyncio.sleep(1.0)
                     continue
                 if resp.status_code >= 400:
-                    _log(f"tts rejected HTTP {resp.status_code}: "
-                         f"{resp.text[:200]}")
-                    return None
+                    return _fail(f"tts rejected HTTP {resp.status_code}: "
+                                 f"{resp.text[:200]}")
                 result = resp.json()
                 _record_usage(section, result, "tts", {"kind": "voice"})
                 audio_url = ((result or {}).get("output", {})
                              .get("audio", {}).get("url", ""))
                 if not audio_url:
-                    _log(f"tts returned no audio url: "
-                         f"{json.dumps(result, ensure_ascii=False)[:300]}")
-                    return None
+                    return _fail("tts returned no audio url: "
+                                 f"{json.dumps(result, ensure_ascii=False)[:300]}")
                 # url 24h 过期 —— 立即下载落盘，只存本地路径
                 if await _atomic_download(audio_url, out_path, timeout=60.0,
                                           max_bytes=_MAX_AUDIO_BYTES):
                     return out_path
-                return None
+                return _fail("音频下载失败（超时/超限/网络）")
             except (httpx.TimeoutException, httpx.NetworkError) as e:
                 if attempt < max_retries:
                     _log(f"tts {type(e).__name__}; retrying once")
                     await asyncio.sleep(1.0)
                     continue
-                _log(f"tts failed after retry: {type(e).__name__}: {e}")
-                return None
+                return _fail(f"tts failed after retry: {type(e).__name__}: {e}")
             except Exception as e:  # noqa: BLE001
-                _log(f"tts error: {type(e).__name__}: {e}")
-                return None
+                return _fail(f"tts error: {type(e).__name__}: {e}")
     return None
 
 

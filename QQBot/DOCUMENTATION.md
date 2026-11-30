@@ -17,7 +17,7 @@
 - **特殊会话**: 每用户持久化会话（按角色：管理员 10 / 会员 3 / 普通 1），快照+增量存储，读时分层截断适配模型窗口，`/压缩会话` 可将早期历史浓缩为摘要（保留最近 10 条原文）；**人格绑定在会话上**（`metadata.persona_key`），切换会话自动切换人格（解析链：剧情钉住 > 会话绑定 > 个人设置 > 群默认 > 全局默认）
 - **用户工作区**: 每用户独立文件空间，配额管理（2GB/500MB/100MB），跨会话隔离，80% 预警 + 超限清理协议
 - **三层记忆引擎**: `TieredMemory`（SHORT/MEDIUM/LONG），LLM judge 归类 + 频次晋升/年龄降级状态机；LONG 支持索引注入与 `recall_memory` 召回
-- **Web 管理面板**: FastAPI 独立服务（`webui/`，102 个 API + 18 个页面），进程管理、配置热编辑、记忆/画像/别名管理、**角色管理**（用户自创角色卡的浏览/编辑/体检/版本回滚/立绘）、Token 看板、反馈处理、更新记录/公告编辑与双渠道群发、**邮件管理**（信箱只读 + 系统邮件/撤回队列）、Playground、官方路由状态卡
+- **Web 管理面板**: FastAPI 独立服务（`webui/`，102 个 API + 18 个页面），进程管理、配置热编辑、记忆/画像/别名管理、**角色管理**（用户自创角色卡的浏览/编辑/体检/版本回滚/立绘）、Token 看板、反馈处理、更新记录/公告编辑与双渠道群发、**邮件管理**（信箱只读 + 系统邮件/撤回队列）、Playground、**模型广场**（百炼全模型直连：对话 SSE/图像/视频/ASR/TTS + 临时 key 校验 + 可编辑模型目录）、官方路由状态卡
 - **更新记录与公告**: 结构化更新日志（版本/日期/分类变更条目）+ 自由公告（标题/正文/markdown），用户经 `/更新日志 [d]`、`/update record [d]` 或自然语言查询，管理员在面板编辑并**双渠道群发**（OneBot 群 + QQ 官方群，可按渠道勾选或全选）；QQ 端以图片卡片/markdown 呈现，并同步脱敏快照到公开站点 `bot.oneweblog.cn`
 - **璐茜玛（Lucima）星陨账号工具**: `/璐茜玛` 命令族（priority=0 插件拦截，零 token）+ 独立桥接进程（`lucima_bridge/`，127.0.0.1:8092）：扫码绑定（网页核对码 + Fernet 加密凭证）、九宫格大厅（5 账号槽）、日常/进阶任务、长任务（活动/深渊/批购/商店刷新/付体力扫荡）与每日托管、PNG 回执；自然语言经 5 个提案工具只准备确认卡、发起人原会话确认后才执行（见 §2.18 与根目录 `LUCIMA.md`）
 - **公开站人格试聊**: `bot.oneweblog.cn/try/` 访客自带 DeepSeek/OpenAI 密钥与 4 个内置人格纯文字试聊（`public_try.py` 独立进程，探测复用面板 `model_probe`，HMAC 票据 30 分钟；见「公开使用站点与人格试聊」节）
@@ -53,6 +53,7 @@ QQBotAgent/
 │   ├── model_probe.py          #   模型 API 可用性探测（最小真实调用 + 分级判定）
 │   ├── data_reader.py          #   记忆/画像/会话/Wiki 别名/兑换码/更新记录/公告群发/邮件管理 数据读写
 │   ├── log_viewer.py / audit.py / hardware_monitor.py / playground.py / napcat_login.py
+│   ├── model_plaza.py          #   模型广场（/api/plaza/*：目录 CRUD / 会话 key / 对话 SSE / 图像 / 视频 job / ASR / TTS）
 │   ├── official_status.py      #   QQ 官方路由状态（只读 official_status.json，mtime 判新鲜度）
 │   ├── config.py               #   面板配置（从 QQBot/.env 读 USER_DATA_ROOT 等）
 │   ├── templates/ static/      #   21 个页面模板与静态资源
@@ -754,7 +755,7 @@ turn.py / 入口插件
 | 地图天气 | `geocode`、`reverse_geocode`、`get_weather`、`search_poi`、`plan_route` |
 | 游戏 | `gacha_pull`、`play_gacha_animation`、`calculate_speed`、`compare_speed_probability`、`parse_battle_screenshots`、`character_detail`、`bond_detail`、`redeem_code` |
 | 文本 | `explain_code`、`translate_text` |
-| 图片获取 | `fetch_image`（批准域 HTTPS 直链，新图需人工审核）、`discover_images`（批准静态网页候选发现）、`find_image_source`（找图反查续查，默认从 allowed 中剔除、仅用户已同意反查的回合下发） |
+| 图片获取 | `fetch_image`（用 HTTPS 图片直链或候选编号取图，自动审核并按批次投递）、`discover_images`（批准静态网页候选发现）、`find_image_source`（找图反查续查，默认从 allowed 中剔除、仅用户已同意反查的回合下发） |
 | 记忆编排 | `begin_task`、`finalize_subtask`、`recall_memory`、`story_search` |
 | 会员（vip） | `web_fetch`、`download_repo`、`get_system_load`、`execute_code` |
 | 管理员（admin） | `shell_exec` |
@@ -1796,6 +1797,7 @@ WebUI「配置热管理 → 模型」提供 5 段结构化表单（REASONING/FLA
 | `/stickers` 人格表情包 | 按人格浏览/审核/发布表情包与投递记录（`resource_routes.py` 路由） |
 | `/config` 配置热管理 | 提示词 `*.md`、人格、`.env`、模型（结构化表单 + API 探测，§11.6） |
 | `/playground` Playground | 面板内直接对话调试（进程内构造 client，无需 nonebot driver） |
+| `/model-plaza` 模型广场 | 百炼 token plan 全模型直连测试（`model_plaza.py` 路由）：对话 Tab（文本/推理/视觉/决策，SSE 流式 + reasoning 折叠 + 附图）、图像生成（参考图编辑）、视频生成（DashScope 异步任务 + 2s 轮询）、语音识别（ffmpeg 16kHz WAV + dataURI）、语音合成（音色池）、模型管理（内置目录 + added/overrides/hidden 自定义）。临时 API key 仅存面板内存（掩码显示、零成本校验、可从 models_settings.json 预填），不写回 bot 配置。详见 `docs/model-plaza.md` |
 | `/wiki` Wiki 缓存 | 角色/羁绊数据浏览（详情列表**合并解包 gamedata 中 wiki 未收录的新角色**，`解包` 徽标只读视图：立绘/星阶/技能/卡面文案）、**别名字典编辑**（`character_dic.json` / `bonds_search_dic.json`）、待补录（wiki + 解包双来源；**官方名被旧分组占用**时置顶冲突项，可一键「拆分为新组」） |
 | `/changelog` 更新日志与公告 | 编辑**更新记录**（版本/日期/分类变更条目，`changelog.json`）与**自由公告**（标题/正文/markdown，`announcements.json`），按渠道勾选**双渠道群发**（OneBot 群 + 官方群） |
 | `/mail` 邮件管理 | 用户信箱只读查看（列表 = 信箱建档 ∪ c2c 联系人登记表，openid 脱敏 W4）、勾选发送**系统邮件**（text/markdown）、**撤回**信件；经 `data/mail_admin/` 文件队列由 bot 执行并回写状态（§16.2/§16.4） |

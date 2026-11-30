@@ -5,6 +5,9 @@ import json
 import re
 import time
 from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from loguru import logger
@@ -71,6 +74,89 @@ def request_for(view, text=None):
     return None
 
 
+@dataclass
+class FetchSelection:
+    candidates: dict[str, dict[str, str]] = field(default_factory=dict)
+    count: int | None = None
+
+    def request(self, text):
+        return "fetch", text.strip(), self.count or min(4, len(self.candidates))
+
+    def finalize_answer(self, answer):
+        return "已选出候选图片，接下来自动检查。" if self.candidates else answer
+
+
+current_selection: ContextVar[FetchSelection | None] = ContextVar("image_fetch_selection", default=None)
+
+
+@contextmanager
+def collect_candidates():
+    """Share one selection across all model tool calls for this incoming event."""
+    selection = FetchSelection()
+    token = current_selection.set(selection)
+    try:
+        yield selection
+    finally:
+        current_selection.reset(token)
+
+
+async def fetch_image(url="", candidate_id="", candidate_ids=None, count=None):
+    """Select images for this reply's automatic review and delivery."""
+    selection = current_selection.get()
+    if selection is None:
+        return "[Error] 当前没有可发送图片的聊天回合。"
+    if not isinstance(url, str) or not isinstance(candidate_id, str):
+        return "[Error] 图片地址或候选编号格式错误。"
+    if candidate_ids is None:
+        candidate_ids = []
+    if not isinstance(candidate_ids, list) or len(candidate_ids) > MAX_CANDIDATES or any(
+        not isinstance(token, str) or not token for token in candidate_ids
+    ):
+        return "[Error] 请提供至多 6 个有效的候选编号。"
+    if count is not None and (type(count) is not int or not 1 <= count <= 4):
+        return "[Error] 发送张数必须在 1 到 4 之间。"
+    try:
+        scope, _, _, _, valid = media.context()
+    except (ValueError, KeyError):
+        return "[Error] 当前缺少可验证的图片会话。"
+    if not valid():
+        return "[Error] 当前图片会话已失效。"
+
+    tokens = [candidate_id] + candidate_ids if candidate_id else candidate_ids
+    urls = [(ledger.candidate_url(scope, token), token) for token in tokens]
+    if url and not tokens:
+        urls.append((url, ""))
+    if not urls:
+        return "[Error] 请提供当前会话的候选编号或公网 HTTPS 图片直链。"
+    policy, _ = media.registry()
+    blocked = policy.get("blocked_image_hosts", [])
+    rejected = 0
+    accepted = 0
+    for image_url, token in urls:
+        if len(selection.candidates) >= MAX_CANDIDATES:
+            break
+        try:
+            validate_url(image_url, blocked)
+        except ValueError:
+            rejected += 1
+            continue
+        if image_url not in selection.candidates:
+            selection.candidates[image_url] = {"candidate_id": token or ledger.candidate(scope, image_url)}
+        accepted += 1
+    if not accepted:
+        if len(selection.candidates) >= MAX_CANDIDATES:
+            return "本轮候选已收满，交给自动检查，投递状态以系统回执为准。"
+        return "[Error] 候选无效、已过期、属于其他会话，或图片地址不符合 HTTPS / 图片黑名单规则。"
+    if count is not None:
+        selection.count = count
+    elif candidate_ids and selection.count is None:
+        selection.count = 1
+    result = f"已收集 {len(selection.candidates)} 个候选，本轮结束后自动检查；以系统回执确认投递。"
+    if rejected:
+        result += f" 有 {rejected} 个候选不可用。"
+    return result
+
+
 def _entries(raw):
     try:
         values = json.loads(raw)
@@ -126,6 +212,8 @@ async def _prepare(job, candidate, index, media_scope, seen, report):
     url = ledger.candidate_url(media_scope, candidate["candidate_id"])
     if not url:
         return item | {"reason": "候选图片已失效"}
+    if not item["source_host"]:
+        item["source_host"] = _host(url)
     policy, _ = media.registry()
     try:
         async with media._download_slots:
@@ -137,6 +225,7 @@ async def _prepare(job, candidate, index, media_scope, seen, report):
                     source = ""
             raw, mime, final = await download(url, policy.get("blocked_image_hosts", []), report=report)
             if mime not in _IMAGE_MIME_TYPES:
+                report("unsupported_image_mime", index=index, mime=mime)
                 return item | {"reason": "来源没有返回可用的图片格式"}
             data = await asyncio.to_thread(media.normalize, raw, mime)
             digest = hashlib.sha256(data).hexdigest()
@@ -153,7 +242,7 @@ async def _prepare(job, candidate, index, media_scope, seen, report):
     return item
 
 
-async def _process(job, delivery_scope):
+async def _process(job, delivery_scope, selected=()):
     media_scope, _, _, _, valid = delivery_scope
     ident = job["id"]
     report = media._diagnostic("image_job")
@@ -161,7 +250,10 @@ async def _process(job, delivery_scope):
     items = job["items"]
     try:
         async with asyncio.timeout(JOB_TIMEOUT):
-            candidates, pages = await _candidates(job["query"], delivery_scope)
+            if selected:
+                candidates, pages = list(selected), iter(())
+            else:
+                candidates, pages = await _candidates(job["query"], delivery_scope)
             seen = set()
             offset = 0
             while offset < MAX_CANDIDATES and valid():
@@ -349,7 +441,7 @@ def _receipt(job, keyboard, step="", *, group=False):
     return text, [rows] if rows else []
 
 
-async def handle_private_turn(view, scope, sender, receipt, request):
+async def handle_private_turn(view, scope, sender, receipt, request, *, selected=()):
     try:
         delivery_scope = media.context()
     except (ValueError, KeyError):
@@ -364,19 +456,22 @@ async def handle_private_turn(view, scope, sender, receipt, request):
 
     scoped = json.dumps([media_scope, scope], ensure_ascii=False)
     await handle_turn(view, scoped, (media_scope, actor, json.loads(scope)[2], event, valid),
-                      send_batch, receipt, request, keyboard=sender.supports_keyboard)
+                      send_batch, receipt, request, keyboard=sender.supports_keyboard, selected=selected)
 
 
-async def handle_turn(view, scoped, delivery_scope, send_batch, receipt, request, *, keyboard):
+async def handle_turn(view, scoped, delivery_scope, send_batch, receipt, request, *, keyboard, selected=()):
     from lib.token_ledger import set_usage_context
 
     action, arg, wanted = request
-    _, _, _, event, valid = delivery_scope
+    media_scope, _, _, event, valid = delivery_scope
     if not valid():
         await receipt("当前会话已变更，请重新发一次。", [])
         return
-    if action == "search":
-        if not arg:
+    if action in ("search", "fetch"):
+        if action == "fetch" and not ledger.attempt(media_scope):
+            await receipt("图片处理额度已用完，可以稍后再试。", [])
+            return
+        if action == "search" and not arg:
             await receipt("发 /搜图 关键词，或告诉我想找几张，比如“找三张长城照片”。", [])
             return
         try:
@@ -386,7 +481,7 @@ async def handle_turn(view, scoped, delivery_scope, send_batch, receipt, request
         job, created = store.create(scoped, event, arg[:180], wanted)
         if created:
             set_usage_context(view.user_id, view.group_id, "group" if view.is_group else "private")
-            task = asyncio.create_task(_process(job, delivery_scope))
+            task = asyncio.create_task(_process(job, delivery_scope, selected=selected))
             _tasks.add(task)
             task.add_done_callback(_tasks.discard)
             await asyncio.wait({task}, timeout=WAIT_SECONDS)

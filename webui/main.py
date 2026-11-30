@@ -83,6 +83,7 @@ PAGES = [
     ("/stickers", "人格表情包"),
     ("/config", "配置热管理"),
     ("/playground", "Playground"),
+    ("/model-plaza", "模型广场"),
     ("/wiki", "Wiki 缓存"),
     ("/redeem", "兑换码管理"),
     ("/changelog", "更新日志与公告"),
@@ -94,7 +95,7 @@ _IMPLEMENTED = {"/", "/processes", "/logs", "/terminal",
                 "/tokens", "/audit", "/feedback", "/sessions",
                 "/tasks", "/workspace", "/config", "/memory", "/wiki",
                 "/playground", "/redeem", "/changelog", "/characters",
-                "/mail", "/knowledge", "/stickers", "/groups"}
+                "/mail", "/knowledge", "/stickers", "/groups", "/model-plaza"}
 
 _PUBLIC_PREFIXES = ("/static/", "/api/auth/")
 _PUBLIC_PATHS = {"/login", "/favicon.ico"}
@@ -1730,3 +1731,6 @@ app.include_router(resource_router)
 
 from .group_admin import router as group_admin_router
 app.include_router(group_admin_router)
+
+from .model_plaza import router as model_plaza_router
+app.include_router(model_plaza_router)

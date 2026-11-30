@@ -130,25 +130,21 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
   with ledger.db() as conn:
    self.assertEqual(conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0], 0)
 
- async def test_fetch_page_as_image_stops_before_review(self):
-  page = "https://example.org/post"
-  with patch("lib.media_download.download", AsyncMock(return_value=(b"<html>", "text/html", page))), patch.object(media, "logger") as log:
-   result = await media.fetch_image(page)
-  self.assertIn("地址返回的是网页", result)
-  self.assertIn("page_used_as_image", str(log.info.call_args_list))
-  self.assertFalse((ledger.root() / "images").exists())
+ async def test_fetch_tool_rejects_foreign_candidates_and_blocked_direct_urls(self):
+  from agent import image_jobs
 
- async def test_fetch_review_cache_then_approval(self):
-  self.sticker();raw=(self.root/'s.png').read_bytes()
-  download=AsyncMock(return_value=(raw,'image/png','https://images.example/a'))
-  with patch('lib.media_download.download',download):
-   result=await media.fetch_image('https://images.example/a');self.assertIn('人工审核',result);self.assertFalse(self.run.media)
-   digest=result.split('：')[-1];self.data['approved_hashes']={digest:'v1'};self.save()
-   self.assertIn('排队',await media.fetch_image('https://images.example/a'));self.assertEqual(download.await_count,1)
-   self.data["blocked_image_hosts"] = ["images.example"]
-   self.save()
-   self.assertIn("图片黑名单", await media.fetch_image("https://images.example/a"))
-   self.assertEqual(download.await_count,1)
+  owned = ledger.candidate(self.run.scope, "https://images.example/a")
+  foreign = ledger.candidate("other-scope", "https://images.example/b")
+  self.data["blocked_image_hosts"] = ["blocked.example"]
+  self.save()
+  with image_jobs.collect_candidates() as selection:
+   self.assertIn("图片黑名单", await image_jobs.fetch_image("https://blocked.example/a"))
+   self.assertIn("属于其他会话", await image_jobs.fetch_image(candidate_id=foreign))
+   self.assertFalse(selection.candidates)
+   self.assertIn("自动检查", await image_jobs.fetch_image(candidate_id=owned))
+   self.assertEqual(list(selection.candidates), ["https://images.example/a"])
+  self.assertIn("没有可发送图片的聊天回合", await image_jobs.fetch_image(candidate_id=owned))
+
  async def test_decode_invalid_and_mime(self):
   self.sticker();raw=(self.root/'s.png').read_bytes()
   with self.assertRaises(ValueError):await asyncio.to_thread(media.normalize,b'not image')

@@ -8,7 +8,7 @@ import unittest
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from PIL import Image
 
@@ -32,6 +32,8 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         self.stack.enter_context(patch.dict(os.environ, env))
         from agent import turn
         self.turn = turn
+        self.real_private_turn = turn.handle_agent_turn
+        self.tmp = tmp
 
         def identity(view):
             return {"canonical": view.user_id, "identity": view.user_id, "revision": 0}
@@ -281,3 +283,100 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         message = matcher.send.await_args.args[0]
         self.assertEqual([part.type for part in message], ["at", "text", "image", "image"])
         self.assertEqual(message[0].data["qq"], "1234")
+
+
+    async def test_private_tool_fallback_uses_automatic_review_and_system_receipt(self):
+        from agent import survey_flow
+
+        request = "帮我去pixiv上找张好看的大黑塔的图"
+        self.assertIsNone(image_jobs.request_for(InboundMessage(
+            user_id="alice", platform="qq_official", self_id="bot", message_id="pixiv", text=request)))
+        registry = SimpleNamespace(resolve_effective_personality=lambda *_: "assistant",
+                                   get_mode=lambda _: "unified", get_short_name=lambda _: "Roxy")
+        llm = SimpleNamespace(flash_client=SimpleNamespace(), classify_complexity=AsyncMock(return_value="simple"))
+
+        streamer = SimpleNamespace(broken=False, answer_opened=False,
+            finish_progress=AsyncMock(), open_answer=AsyncMock(), close=AsyncMock())
+        self.sender.supports_stream = True
+        self.sender.open_stream = AsyncMock(return_value=streamer)
+
+        async def model(*_, allowed_tools, finalize_answer, content_callback, **kwargs):
+            self.assertIn("fetch_image", allowed_tools)
+            result = await self.turn._tool_registry.execute("fetch_image", {"url": "https://example.com/0.png"})
+            self.assertIn("自动检查", result)
+            await content_callback("审核通过后会自动发出来")
+            return finalize_answer("审核通过后会自动发出来")
+
+        self.model_turn.side_effect = self.real_private_turn
+        final_text = AsyncMock()
+        self.stack.enter_context(patch.object(survey_flow, "try_handle", AsyncMock(return_value=False)))
+        self.stack.enter_context(patch.multiple(self.turn,
+            get_character_registry=lambda: registry,
+            _model_router=llm, _story_persona_allowed=lambda _: False,
+            _workspace_manager=SimpleNamespace(ensure_dirs=MagicMock(), get_workspace=lambda _: str(self.tmp)),
+            _session_manager=SimpleNamespace(message_count=lambda _: 0),
+            _handle_cleanup_flow=AsyncMock(return_value=False), _quota_warning=lambda _: "",
+            _any_vision_client=lambda: False, _build_render_context=lambda _: "可流式回复",
+            _safe_send=AsyncMock(return_value=True), _send_response=final_text,
+            agent=SimpleNamespace(run=model),
+        ))
+
+        with patch.object(image_jobs, "WAIT_SECONDS", 0):
+            await self.send(request, "pixiv")
+        final_text.assert_not_awaited()
+        streamer.open_answer.assert_not_awaited()
+        streamer.close.assert_awaited_once()
+        self.sender.send_media_confirmed.assert_not_awaited()
+        receipt, rows = self.receipt.await_args.args
+        self.assertNotIn("审核通过后会自动发", receipt)
+        self.assertEqual([btn.label for btn in rows[0]], ["查进度", "发送已通过"])
+        await asyncio.gather(*image_jobs._tasks)
+        self.judge.assert_awaited_once()
+        await self.send(rows[0][1].data, "send-approved")
+        self.sender.send_media_confirmed.assert_awaited_once()
+        self.assertEqual(store.audit()[0]["state"], "sent")
+        self.assertFalse((media_ledger.root() / "images").exists())
+
+    async def test_group_tool_fallback_batches_legacy_and_multi_candidate_calls(self):
+        from adapters.onebot import OneBotSender
+
+        async def model(*_, allowed_tools, **kwargs):
+            self.assertIn("fetch_image", allowed_tools)
+            scope = image_jobs.media.context()[0]
+            first = media_ledger.candidate(scope, "https://example.com/0.png")
+            others = [media_ledger.candidate(scope, f"https://example.com/{i}.png") for i in (1, 2)]
+            await self.turn._tool_registry.execute("fetch_image", {"candidate_id": first})
+            await self.turn._tool_registry.execute("fetch_image", {"candidate_ids": others, "count": 2})
+            return "审核通过后会自动发出来"
+
+        matcher = SimpleNamespace(send=AsyncMock())
+        with patch.object(self.turn.agent, "run", side_effect=model):
+            await self.group_send(OneBotSender(matcher), "帮我去图库里挑两张好看的图",
+                                  "group-tool-fallback", platform="onebot")
+        matcher.send.assert_awaited_once()
+        message = matcher.send.await_args.args[0]
+        self.assertEqual([part.type for part in message], ["at", "text", "image", "image"])
+        job, = store.audit()
+        self.assertEqual(job["state"], "sent")
+        self.assertEqual([item["state"] for item in job["items"]], ["pass", "download_failed", "pass"])
+        self.assertFalse((media_ledger.root() / "images").exists())
+
+
+    async def test_tool_selected_html_does_not_enter_visual_review(self):
+        sender = SimpleNamespace(supports_keyboard=False,
+            send_group_reply_text=AsyncMock(return_value="sent"),
+            send_group_reply_image=AsyncMock(return_value="sent"))
+        page = "https://example.com/post"
+
+        async def model(*_, **kwargs):
+            await self.turn._tool_registry.execute("fetch_image", {"url": page})
+            return "候选已选好"
+
+        with (patch.object(self.turn.agent, "run", side_effect=model),
+              patch.object(image_jobs, "download", AsyncMock(return_value=(b"<html>", "text/html", page)))):
+            await self.group_send(sender, "帮我看看这个链接能不能发图", "html-candidate")
+        self.judge.assert_not_awaited()
+        sender.send_group_reply_image.assert_not_awaited()
+        job, = store.audit()
+        self.assertEqual(job["state"], "no_images")
+        self.assertEqual(job["items"][0]["state"], "download_failed")
