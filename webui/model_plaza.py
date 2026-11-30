@@ -47,8 +47,19 @@ CHAT_CATEGORIES = {"text", "reasoning", "vision", "decision"}
 ENDPOINT_KINDS = ("openai-chat", "dashscope-image", "dashscope-video-async",
                   "dashscope-asr", "dashscope-tts")
 
-DASHSCOPE_CHAT_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-DASHSCOPE_TASK_URL = "https://dashscope.aliyuncs.com/api/v1/tasks/"
+# token plan 华北2北京专属域名（OpenAI 兼容）；目录缺 chat 模型时的兜底探测基址。
+DEFAULT_CHAT_BASE = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+
+
+def _task_url(api_base: str, task_id: str) -> str:
+    """视频异步任务轮询 URL —— 从模型 api_base 取 scheme+host，拼 /api/v1/tasks/{id}。
+
+    兼容 dashscope.aliyuncs.com 与 {WorkspaceId}.cn-beijing.maas.aliyuncs.com 专属域名，
+    不再写死主机（token plan 的任务查询必须落在同一专属域名上）。
+    """
+    from urllib.parse import urlsplit
+    parts = urlsplit(api_base)
+    return f"{parts.scheme}://{parts.netloc}/api/v1/tasks/{task_id}"
 
 CHAT_TIMEOUT = 180.0
 CHAT_MAX_MESSAGES = 40
@@ -427,7 +438,7 @@ async def _probe_key(key: str) -> dict:
     chat = [m for m in models if m.get("endpoint_kind") == "openai-chat"]
     pick = next((m for m in chat if m.get("category") == "text"), None) or \
         (chat[0] if chat else None)
-    base = pick["api_base"] if pick else DASHSCOPE_CHAT_BASE
+    base = pick["api_base"] if pick else DEFAULT_CHAT_BASE
     model = pick["id"] if pick else "qwen3.7-plus"
     return await model_probe.probe_model(
         key, base, model, endpoint_kind="openai-chat",
@@ -469,13 +480,14 @@ async def key_from_config():
     for sec in ("MULTIMODAL_MODEL", "FLASH_MODEL", "AUDIO_MODEL", "OCR_MODEL",
                 "REASONING_MODEL", "IMAGE_GEN_MODEL", "TTS_MODEL"):
         block = data.get(sec) if isinstance(data, dict) else None
+        host = str(block.get("api_base", "")) if isinstance(block, dict) else ""
         if isinstance(block, dict) and block.get("api_key") and \
-                "dashscope.aliyuncs.com" in str(block.get("api_base", "")):
+                ("dashscope.aliyuncs.com" in host or ".maas.aliyuncs.com" in host):
             key = str(block["api_key"]).strip()
             _KEY["value"] = key
             _KEY["source"] = f"config:{sec}"
             return {"ok": True, "masked": _mask(key), "source": _KEY["source"]}
-    return _err("models_settings.json 中没有已配置的 DashScope key")
+    return _err("models_settings.json 中没有已配置的 DashScope/百炼 MaaS key")
 
 
 # ── 对话（SSE 流式）───────────────────────────────────────────────
@@ -828,7 +840,7 @@ async def _run_video(jid: str, entry: dict, api_key: str, prompt: str,
                     raise RuntimeError(f"视频生成超时（>{VIDEO_DEADLINE / 60:.0f}分钟）")
                 await asyncio.sleep(VIDEO_POLL_INTERVAL)
                 r = await client.get(
-                    DASHSCOPE_TASK_URL + task_id,
+                    _task_url(entry["api_base"], task_id),
                     headers={"Authorization": f"Bearer {api_key}"}, timeout=30.0)
                 if r.status_code >= 400:
                     raise RuntimeError(f"任务查询失败 (HTTP {r.status_code}): "
