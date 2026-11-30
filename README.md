@@ -694,7 +694,7 @@ class ContinuousSessionManager:
 
 **文本工具（public）**：`explain_code`、`translate_text`
 
-**图片获取（public）**：`fetch_image`（批准域 HTTPS 直链抓图，新图需人工审核）、`discover_images`（批准静态网页发现候选）、`find_image_source`（找图反查续查：首查/水印检索/同图核验，仅在用户已同意反查的回合下发）
+**图片获取（public）**：`fetch_image`（用 HTTPS 图片直链或候选编号取图，自动审核并按批次投递）、`discover_images`（批准静态网页发现候选）、`find_image_source`（找图反查续查：首查/水印检索/同图核验，仅在用户已同意反查的回合下发）
 
 **会员工具（vip，4 个）**：`web_fetch`、`download_repo`、`get_system_load`、`execute_code`
 

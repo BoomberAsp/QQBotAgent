@@ -754,7 +754,7 @@ turn.py / 入口插件
 | 地图天气 | `geocode`、`reverse_geocode`、`get_weather`、`search_poi`、`plan_route` |
 | 游戏 | `gacha_pull`、`play_gacha_animation`、`calculate_speed`、`compare_speed_probability`、`parse_battle_screenshots`、`character_detail`、`bond_detail`、`redeem_code` |
 | 文本 | `explain_code`、`translate_text` |
-| 图片获取 | `fetch_image`（批准域 HTTPS 直链，新图需人工审核）、`discover_images`（批准静态网页候选发现）、`find_image_source`（找图反查续查，默认从 allowed 中剔除、仅用户已同意反查的回合下发） |
+| 图片获取 | `fetch_image`（用 HTTPS 图片直链或候选编号取图，自动审核并按批次投递）、`discover_images`（批准静态网页候选发现）、`find_image_source`（找图反查续查，默认从 allowed 中剔除、仅用户已同意反查的回合下发） |
 | 记忆编排 | `begin_task`、`finalize_subtask`、`recall_memory`、`story_search` |
 | 会员（vip） | `web_fetch`、`download_repo`、`get_system_load`、`execute_code` |
 | 管理员（admin） | `shell_exec` |

@@ -2536,6 +2536,15 @@ def _stream_delivery(kind: str) -> None:
         pass
 
 
+async def _run_private_image_job(view, scope, sender, request, *, selected=()):
+    from . import image_jobs
+
+    async def receipt(text, rows):
+        await _send_receipt_kb(text, rows, sender=sender, label="image_job")
+
+    await image_jobs.handle_private_turn(view, scope, sender, receipt, request, selected=selected)
+
+
 async def run_agent_turn(view: InboundMessage):
     """Run one agent turn under the per-user busy guard."""
     if view.is_group:
@@ -2575,11 +2584,8 @@ async def run_agent_turn(view: InboundMessage):
         sender = _turn_sender.get() or default_sender
         image_request = image_jobs.request_for(view)
         if image_request and sender is not None:
-            async def image_receipt(text, rows):
-                await _send_receipt_kb(text, rows, sender=sender, label="image_job")
-
-            return await image_jobs.handle_private_turn(view, scope, sender, image_receipt, image_request)
-        with lucima_private_turn(view, sender):
+            return await _run_private_image_job(view, scope, sender, image_request)
+        with lucima_private_turn(view, sender), image_jobs.collect_candidates():
             return await handle_agent_turn(view)
     finally:
         _user_busy.discard(user_id)
@@ -3186,7 +3192,12 @@ async def handle_agent_turn(view: InboundMessage):
             client = None  # Use default client for special commands
 
         # Run the agent loop with timeout
+        from .image_jobs import current_selection
+        selection = current_selection.get()
+
         async def _progress(msg: str):
+            if selection and selection.candidates:
+                return
             if streamer is not None and not streamer.broken:
                 if streamer.answer_opened:
                     # Multi-round edge: the answer stream is already open
@@ -3206,7 +3217,7 @@ async def handle_agent_turn(view: InboundMessage):
         # buffered md+kb path. open_answer failure sets streamer.broken,
         # which silences every later delta (answer ships buffered).
         async def _content_delta(delta: str):
-            if streamer is None or streamer.broken:
+            if (selection and selection.candidates) or streamer is None or streamer.broken:
                 return
             if not streamer.answer_opened:
                 if _turn_keyboard.get():
@@ -3359,6 +3370,9 @@ async def handle_agent_turn(view: InboundMessage):
                     f"持久化这段对话。\n\n{augmented_message}"
                 )
 
+        finalize_answer = selection.finalize_answer if selection else None
+        if image_search_authorized:
+            finalize_answer = image_search.finalize_answer
         try:
             _survey_token = _current_survey_context.set(
                 _survey_prompt_hint(view))
@@ -3383,7 +3397,7 @@ async def handle_agent_turn(view: InboundMessage):
                     # route on the non-streaming LLM call, byte-identical).
                     content_callback=(_content_delta
                                       if streamer is not None and not image_search_authorized else None),
-                    finalize_answer=image_search.finalize_answer if image_search_authorized else None,
+                    finalize_answer=finalize_answer,
                 ),
                 timeout=300.0,
             )
@@ -3394,6 +3408,13 @@ async def handle_agent_turn(view: InboundMessage):
             _current_survey_view.reset(_survey_view_token)
             image_source_tools.current.reset(image_search_token)
             _current_sender.reset(token)
+
+        if selection and selection.candidates and _sdr is not None:
+            if streamer is not None:
+                await streamer.close()
+            await _run_private_image_job(view, current_scope.get(), _sdr, selection.request(view.text),
+                                         selected=tuple(selection.candidates.values()))
+            return
 
         # ── Revoicing layer (Bond-System-Design.md §3.3) ──
         # Only the split persona's *task plane* output needs re-voicing: the
@@ -7407,11 +7428,12 @@ except ValueError:
 from .group_resources import group_media as _group_media
 _tool_registry.register("group_media",_group_media,"群已发布图片/表情包：空ID列出可用资源，指定ID排队发送。",{"type":"object","properties":{"asset_id":{"type":"string"}}})
 
-from .media_tools import discover_images, fetch_image, search_images, send_sticker
+from .image_jobs import fetch_image
+from .media_tools import discover_images, search_images, send_sticker
 _tool_registry.register(
     "search_images", search_images,
     "按关键词搜索互联网图片，返回黑名单之外的图片直链候选及来源页，直链优先。"
-    "用户要求贴图时优先用 candidate_id 调用 fetch_image。直链失败可换一个候选，进入审核时如实告知。"
+    "用户明确请求发图时，把符合来源和主题的候选编号传给 fetch_image，由系统自动检查、发送或返回进度。"
     "只有 source_url 时先用 discover_images；若页面只有脚本或没有候选，换一个来源。不要把 source_url 当作图片直链。",
     {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}},
      "required": ["query"]},
@@ -7421,5 +7443,16 @@ _tool_registry.register("send_sticker", send_sticker,
     "空参数列目录；显式ID不替换；只有用户明确要求重发才设置repeat。",
     {"type":"object","properties":{"sticker_id":{"type":"string"},"mood":{"type":"string"},
                                    "use":{"type":"string"},"repeat":{"type":"boolean"}}})
-_tool_registry.register("fetch_image",fetch_image,"用当前会话候选 ID 或公网 HTTPS 图片直链取图。新图需审核，只在平台确认后才能说已发送。",{"type":"object","properties":{"url":{"type":"string"},"candidate_id":{"type":"string"}}})
+_tool_registry.register(
+    "fetch_image", fetch_image,
+    "用户明确要求发送网络图片时使用。传入当前会话的 candidate_id、按优先顺序排列的 candidate_ids，"
+    "或公网 HTTPS 图片直链 url。count 指定要发几张，用户没指定时填 1。"
+    "工具收集候选，系统会在本轮结束后自动检查并负责投递、进度及失败回执。",
+    {"type": "object", "properties": {
+        "url": {"type": "string"},
+        "candidate_id": {"type": "string"},
+        "candidate_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 6},
+        "count": {"type": "integer", "minimum": 1, "maximum": 4},
+    }},
+)
 _tool_registry.register("discover_images",discover_images,"从公网静态网页提取至多 6 张未被黑名单拦截的图片候选。脚本页没有候选时，改用其他来源或直链。",{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]})

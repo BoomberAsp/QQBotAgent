@@ -318,7 +318,7 @@ async def extract_self_fact(store, view, identity, generation, client):
         pass
 
 
-async def handle_group_image_request(view, sender, store, scope, state, ident, persona, request):
+async def handle_group_image_request(view, sender, store, scope, state, ident, persona, request, *, selected=()):
     from . import image_jobs
 
     config = state["config"]
@@ -367,12 +367,13 @@ async def handle_group_image_request(view, sender, store, scope, state, ident, p
     job_scope = json.dumps([scope, state["generation"], persona, ident["identity"], ident["revision"]],
                            ensure_ascii=False)
     delivery_scope = (scope, ident["canonical"], persona, view.message_id, valid)
-    await image_jobs.handle_turn(view, job_scope, delivery_scope, send_batch, receipt, request, keyboard=keyboard)
+    await image_jobs.handle_turn(view, job_scope, delivery_scope, send_batch, receipt, request,
+                                 keyboard=keyboard, selected=selected)
 
 
 async def run_group_turn(view, sender=None):
     from tools import image_source_followup, image_source_tools
-    from . import turn, context as ctx
+    from . import turn, context as ctx, image_jobs
     from .group_commands import command_text, without_mention_prefix
     from .character_registry import get_character_registry
     sender = sender or ctx._turn_sender.get() or turn.default_sender
@@ -466,8 +467,7 @@ async def run_group_turn(view, sender=None):
             if not pm.is_builtin(persona):
                 persona = "assistant"
             if reason == "direct":
-                from .image_jobs import request_for
-                request = request_for(view, command_text(view.text) or without_mention_prefix(view.text))
+                request = image_jobs.request_for(view, command_text(view.text) or without_mention_prefix(view.text))
                 if request:
                     await handle_group_image_request(view, sender, store, scope, state, ident, persona, request)
                     return
@@ -640,7 +640,8 @@ async def run_group_turn(view, sender=None):
                     if valid():
                         image_source_followup.remember_turn(view, image_scope, image_search)
                     image_source_tools.current.reset(token)
-            with lucima_group_turn(view, sender, direct=reason == "direct", valid=valid) as lucima:
+            with (lucima_group_turn(view, sender, direct=reason == "direct", valid=valid) as lucima,
+                  image_jobs.collect_candidates() as selection):
                 task = asyncio.create_task(execute())
             _jobs[scope]=(identity_for(view),task)
             try:
@@ -686,6 +687,10 @@ async def run_group_turn(view, sender=None):
                     # Record the exchange without feeding the confirmation ID back to the model.
                     summary = "已发送璐茜玛待确认卡。" if card else lucima.reply
                     store.commit(scope, generation, view.message_id, member_tag(view), message, summary)
+                return
+            if selection.candidates:
+                await handle_group_image_request(view, sender, store, scope, state, ident, persona,
+                                                 selection.request(question), selected=tuple(selection.candidates.values()))
                 return
             question = image_search.question if image_search else ""
             answer, had_receipt = strip_media_receipts(answer if isinstance(answer, str) else "")
