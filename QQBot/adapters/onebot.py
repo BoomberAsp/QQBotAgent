@@ -33,7 +33,7 @@ from pathlib import Path
 import httpx
 
 from nonebot.adapters.onebot.v11 import (
-    ActionFailed, Bot, GroupMessageEvent, MessageEvent, MessageSegment,
+    ActionFailed, Bot, GroupMessageEvent, Message, MessageEvent, MessageSegment,
 )
 
 from agent.context import _current_user_workspace
@@ -94,7 +94,7 @@ class OneBotSender:
             return "failed"
         return await self._send_group_reply(segment, mention_user)
 
-    async def _send_group_reply(self, segment: MessageSegment, mention_user: str | None) -> str:
+    async def _send_group_reply(self, segment: Message | MessageSegment, mention_user: str | None) -> str:
         try:
             message = (MessageSegment.at(int(mention_user)) + MessageSegment.text(" ") + segment
                        if mention_user else segment)
@@ -107,6 +107,13 @@ class OneBotSender:
             return "failed"
         except Exception:
             return "uncertain"
+
+    async def send_images_confirmed(self, images: list[OutImage], *, mention_user: str | None = None) -> str:
+        try:
+            message = Message([MessageSegment.image(Path(img.path)) for img in images])
+        except (TypeError, ValueError, OSError):
+            return "failed"
+        return await self._send_group_reply(message, mention_user)
 
     async def send_image(self, img: OutImage) -> None:
         if img.path:

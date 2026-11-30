@@ -209,13 +209,17 @@ def _image_search_results(query, *, report=None):
 
 async def search_images(query="", limit=4):
     """Find direct image candidates before source-only pages."""
+    return await _search_images(query, limit)
+
+
+async def _search_images(query, limit, *, delivery_scope=None):
     report = _diagnostic("search_images")
     query = query.strip()[:300]
     if not query:
         return _finish(report, "missing_query", "请提供图片搜索关键词。")
     async with _download_slots:
         try:
-            scope, _, _, _, valid = context()
+            scope, _, _, _, valid = delivery_scope or context()
             data, _ = registry()
             pages = set(data.get("blocked_page_hosts", []))
             images = set(data.get("blocked_image_hosts", []))
@@ -268,16 +272,20 @@ async def search_images(query="", limit=4):
 
 
 async def discover_images(url=""):
+    return await _discover_scoped_images(url)
+
+
+async def _discover_scoped_images(url, *, delivery_scope=None):
     async with _download_slots:
-        return await _discover_images(url)
+        return await _discover_images(url, delivery_scope=delivery_scope)
 
 
-async def _discover_images(url=""):
+async def _discover_images(url="", *, delivery_scope=None):
     from lib.media_download import Candidates, read_source_page, validate_url
 
     report = _diagnostic("discover_images")
     try:
-        scope, _, _, _, valid = context()
+        scope, _, _, _, valid = delivery_scope or context()
         data, _ = registry()
         pages = set(data.get("blocked_page_hosts", []))
         images = set(data.get("blocked_image_hosts", []))

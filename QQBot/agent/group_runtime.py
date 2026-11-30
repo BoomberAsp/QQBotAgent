@@ -318,10 +318,62 @@ async def extract_self_fact(store, view, identity, generation, client):
         pass
 
 
+async def handle_group_image_request(view, sender, store, scope, state, ident, persona, request):
+    from . import image_jobs
+
+    config = state["config"]
+    explicit = view.explicit_mention
+    if explicit is None:
+        explicit = view.mentioned and not view.reply_to_bot
+    mention_user = view.user_id if explicit else None
+    keyboard = bool(getattr(sender, "supports_keyboard", False) and hasattr(sender, "send_group_keyboard"))
+
+    def valid():
+        current = store.group(scope)
+        return (current["generation"] == state["generation"]
+                and current["config"]["status"] == "active"
+                and current["config"]["features"].get("image", True)
+                and store.resolve(ident["identity"])["revision"] == ident["revision"])
+
+    async def record_send(event, send, *args, **kwargs):
+        ticket = store.delivery(scope, event, "queued")
+        status = "uncertain"
+        try:
+            status = await send(*args, **kwargs)
+            return status
+        finally:
+            store.delivery(scope, event, status, ticket)
+
+    async def receipt(text, rows):
+        if view.platform == "qq_official" and time.time() - view.received_at > 270:
+            return
+        if keyboard and rows:
+            await record_send(view.message_id, sender.send_group_keyboard, text, rows, text,
+                              mention_user=mention_user)
+        elif hasattr(sender, "send_group_reply_text"):
+            await record_send(view.message_id, sender.send_group_reply_text, text, mention_user=mention_user)
+        else:
+            await record_send(view.message_id, send_text, sender, text)
+
+    async def send_batch(images):
+        event = view.message_id + ":media"
+        if view.platform == "qq_official":
+            return await record_send(event, sender.send_group_reply_image, images[0], mention_user=mention_user)
+        return await record_send(event, sender.send_images_confirmed, images, mention_user=mention_user)
+
+    if not config["features"].get("image", True):
+        await receipt("本群图片功能已关闭。", [])
+        return
+    job_scope = json.dumps([scope, state["generation"], persona, ident["identity"], ident["revision"]],
+                           ensure_ascii=False)
+    delivery_scope = (scope, ident["canonical"], persona, view.message_id, valid)
+    await image_jobs.handle_turn(view, job_scope, delivery_scope, send_batch, receipt, request, keyboard=keyboard)
+
+
 async def run_group_turn(view, sender=None):
     from tools import image_source_followup, image_source_tools
     from . import turn, context as ctx
-    from .group_commands import without_mention_prefix
+    from .group_commands import command_text, without_mention_prefix
     from .character_registry import get_character_registry
     sender = sender or ctx._turn_sender.get() or turn.default_sender
     store = get_store()
@@ -413,6 +465,12 @@ async def run_group_turn(view, sender=None):
             persona = state["config"]["persona"]
             if not pm.is_builtin(persona):
                 persona = "assistant"
+            if reason == "direct":
+                from .image_jobs import request_for
+                request = request_for(view, command_text(view.text) or without_mention_prefix(view.text))
+                if request:
+                    await handle_group_image_request(view, sender, store, scope, state, ident, persona, request)
+                    return
             persona_text = pm.load(persona) or ""
             allowed = set(turn._perm_manager.get_allowed_tools(turn._perm_manager.get_role(view.user_id))) & GROUP_TOOLS
             allowed.update({"delegate_task","story_search","group_media","send_sticker","search_images","fetch_image","discover_images"})

@@ -1,0 +1,79 @@
+(() => {
+    const refresh = document.getElementById("image-jobs-refresh");
+    const list = document.getElementById("image-jobs-list");
+    const labels = {
+        working: "处理中", ready: "可发送", no_images: "没有可发送的图片", interrupted: "已中断",
+        sending: "发送中", sent: "平台已确认", send_failed: "投递未完成", uncertain: "判定不确定",
+        queued: "待取图", download_failed: "取图失败", reviewing: "视觉判定中", pass: "通过",
+        skip: "已跳过", duplicate: "重复图片", not_processed: "未继续处理", ineligible: "处理规则已变化",
+    };
+
+    function render(job) {
+        const card = document.createElement("details");
+        const summary = document.createElement("summary");
+        const status = job.state === "uncertain" ? "投递结果未确认" : labels[job.state];
+        summary.textContent = [job.channel === "group" ? "群聊" : "私聊", job.query, status, job.id].join(" · ");
+        card.append(summary);
+        const items = document.createElement("ul");
+        card.append(items);
+        const canReview = ["ready", "no_images", "send_failed"].includes(job.state) &&
+            job.items.filter(item => item.state === "pass").length < job.wanted;
+
+        for (const item of job.items) {
+            const entry = document.createElement("li");
+            const description = document.createElement("p");
+            description.textContent = [labels[item.state], item.delivery === 'uncertain' ? '投递结果未确认' : labels[item.delivery],
+                item.source_host, item.reason]
+                .filter(Boolean).join(" · ");
+            entry.append(description);
+            if (item.preview) {
+                const url = "/api/resources/image-jobs/" + encodeURIComponent(job.id) + "/" + item.index;
+                const image = document.createElement("img");
+                image.src = url;
+                image.loading = "lazy";
+                image.alt = "候选图片";
+                image.style.cssText = "max-width:240px;max-height:240px";
+                entry.append(image);
+                if (canReview && item.state === "uncertain") {
+                    const approve = document.createElement("button");
+                    approve.className = "btn";
+                    approve.textContent = "人工通过";
+                    approve.onclick = async () => {
+                        if (!window.confirm("确认图片内容适合发送，且你已核实使用权限？")) return;
+                        approve.disabled = true;
+                        try {
+                            const response = await fetch(url, {
+                                method: "POST", headers: {"X-Resource-Admin": "1"},
+                            });
+                            if (!response.ok) throw new Error("复核失败，记录可能已更新");
+                            await load();
+                        } catch (error) {
+                            approve.disabled = false;
+                            approve.textContent = error.message;
+                        }
+                    };
+                    entry.append(approve);
+                }
+            }
+            items.append(entry);
+        }
+        return card;
+    }
+
+    async function load() {
+        refresh.disabled = true;
+        try {
+            const response = await fetch("/api/resources/image-jobs", {cache: "no-store"});
+            if (!response.ok) throw new Error("加载失败");
+            const jobs = await response.json();
+            list.replaceChildren(...jobs.map(render));
+            if (!jobs.length) list.textContent = "暂无搜图记录";
+        } catch (error) {
+            list.textContent = error.message;
+        } finally {
+            refresh.disabled = false;
+        }
+    }
+
+    refresh.onclick = load;
+})();

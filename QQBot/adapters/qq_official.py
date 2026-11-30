@@ -805,9 +805,11 @@ class QQOfficialSender:
     async def send_group_markdown(self,text,plain=None):
         return await self.send_group_keyboard(text,[],plain)
 
-    async def send_group_keyboard(self,text,rows,plain=None):
+    async def send_group_keyboard(self,text,rows,plain=None,*,mention_user=None):
         if not self._is_group:return "dropped"
         plain=plain or text
+        if mention_user and re.fullmatch(r"[A-Za-z0-9_-]+", mention_user):
+            text = f'<qqbot-at-user id="{mention_user}" /> {text}'
         candidates=[]
         if rows and self.supports_keyboard:
             validate_buttons(rows)

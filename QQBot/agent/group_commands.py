@@ -16,7 +16,13 @@ class GroupCommand:
     usage:str=''
     aliases:tuple=()
 
-COMMANDS=(
+IMAGE_JOB_COMMANDS = (
+    GroupCommand('/搜图', 'any', '[张数] 关键词，搜索并发送图片'),
+    GroupCommand('/图片进度', 'any', '[编号]，查询自己的搜图进度'),
+    GroupCommand('/发送已通过', 'any', '[编号]，发送自己的搜图结果'),
+)
+
+COMMANDS=(*IMAGE_JOB_COMMANDS,
  GroupCommand('/抽卡','any','[卡池] [UP角色]，单抽',('/单抽',)),
  GroupCommand('/十连抽','any','[卡池] [UP角色]'),
  GroupCommand('/乱速','any','[速度1 速度2]',('/luansu',)),
@@ -143,6 +149,8 @@ async def dispatch(view,sender,role,store):
     cmd,rest,alias=parse(MANUAL_COMMAND if is_manual_command(text) else text)
     if cmd is None:
         await GroupReply('未知命令',['发送 /群帮助 查看本群可用命令。']).send(sender);return True
+    if cmd in IMAGE_JOB_COMMANDS:
+        return False  # Handled inside the scoped group turn.
     if survey_flow.is_survey_command(cmd.name):
         # Defence in depth for registered survey commands: never let them
         # fall through to the generic service.patch() branch.

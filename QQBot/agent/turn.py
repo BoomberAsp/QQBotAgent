@@ -2569,9 +2569,17 @@ async def run_agent_turn(view: InboundMessage):
         return
     _user_busy.add(user_id)
     try:
+        from . import image_jobs
         from .lucima_tools import lucima_private_turn
 
-        with lucima_private_turn(view, _turn_sender.get() or default_sender):
+        sender = _turn_sender.get() or default_sender
+        image_request = image_jobs.request_for(view)
+        if image_request and sender is not None:
+            async def image_receipt(text, rows):
+                await _send_receipt_kb(text, rows, sender=sender, label="image_job")
+
+            return await image_jobs.handle_private_turn(view, scope, sender, image_receipt, image_request)
+        with lucima_private_turn(view, sender):
             return await handle_agent_turn(view)
     finally:
         _user_busy.discard(user_id)
