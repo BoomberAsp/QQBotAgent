@@ -41,7 +41,7 @@ class WebAuthorizationTests(unittest.TestCase):
         }))
         self.worker = AsyncMock(return_value={"status": "ok", "auth": AUTH})
         self.enterContext(patch("lucima_bridge.web.Worker", return_value=self.worker))
-        self.client = self.enterContext(TestClient(app, base_url=ORIGIN))
+        self.client = self.enterContext(TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 50000)))
 
     def command(self, action, user="owner", arg="", event="1", platform="onebot", *, proposal=False, group=None):
         path = "/internal/propose" if proposal else "/internal/command"
@@ -128,6 +128,26 @@ class WebAuthorizationTests(unittest.TestCase):
         self.assertEqual(expired.status_code, 410)
         self.assertIn("已过期", expired.json()["message"])
         self.assertEqual(self.client.get("/api/session").status_code, 410)
+        self.worker.assert_not_awaited()
+
+    def test_trial_invites_work_with_existing_bridge_token_without_exposing_it(self):
+        from lucima_bridge.trial_access import admin_credential
+
+        self.enterContext(patch.dict(os.environ, {"LUCIMA_TRIAL_ADMIN_TOKEN": ""}))
+        path = "/internal/trial/invites"
+        raw = {"Authorization": "Bearer " + TOKEN}
+        self.assertEqual(self.client.get(path, headers=raw).status_code, 403)
+        admin = {"Authorization": "Bearer " + admin_credential("", TOKEN)}
+        created = self.client.post(path, headers=admin, json={"note": "derived credential test"})
+        self.assertEqual(created.status_code, 200)
+        self.assertEqual(created.headers["cache-control"], "no-store")
+        record = created.json()
+        self.assertEqual(len(record["key"]), 32)
+        self.assertNotIn(record["key"], self.client.get(path, headers=admin).text)
+        remote = TestClient(app, base_url=ORIGIN, client=("192.0.2.1", 50000))
+        self.assertEqual(remote.get(path, headers=admin).status_code, 403)
+        self.assertEqual(self.client.delete(path + "/" + record["id"], headers=admin).status_code, 200)
+        self.assertIn("login_url", self.command("login"))
         self.worker.assert_not_awaited()
 
     def test_trial_invites_bind_one_qq_scope_and_revoke_only_web_jobs(self):
