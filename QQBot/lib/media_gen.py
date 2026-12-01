@@ -188,6 +188,7 @@ async def generate_image(
     *,
     out_path: str,
     reference_image_path: Optional[str] = None,
+    require_reference: bool = False,
     negative_prompt: str = "",
     size: str = "",
     timeout: Optional[float] = None,
@@ -198,6 +199,7 @@ async def generate_image(
 
     reference_image_path 存在时走图像编辑（同端点，content 里附
     {"image": data_uri}）——角色参考立绘的面部一致性通路（§7.4）。
+    require_reference 为 True 时，参考图缺失或不可读取即返回 None。
     失败（未配置/超时/审核拒绝/下载失败）一律返回 None，不抛异常。
     超时/网络/5xx 重试一次；4xx（审核、参数错）不重试。
 
@@ -227,9 +229,13 @@ async def generate_image(
             with open(reference_image_path, "rb") as f:
                 encoded = base64.b64encode(f.read()).decode("utf-8")
             mime = mimetypes.guess_type(reference_image_path)[0] or "image/png"
-            content.append({"image": f"data:{mime};base64,{encoded}"})
+            if encoded or not require_reference:
+                content.append({"image": f"data:{mime};base64,{encoded}"})
         except OSError as e:
-            _log(f"cannot read reference image ({e}); falling back to T2I")
+            if not require_reference:
+                _log(f"cannot read reference image ({e}); falling back to T2I")
+    if require_reference and not content:
+        return _fail("参考图无法读取，请重新上传")
     content.append({"text": prompt[:4000]})
 
     parameters: Dict[str, Any] = {"watermark": False}

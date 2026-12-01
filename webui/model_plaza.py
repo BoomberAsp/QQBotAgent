@@ -76,6 +76,15 @@ VIDEO_MAX_BYTES = 100 * 1024 * 1024
 VIDEO_MAX_RUNNING = 3
 ASR_TIMEOUT = 120.0
 
+_VIDEO_MEDIA_TYPES = {
+    "wan3.0-video": "first_frame",
+    "wan3.0-video-prime": "first_frame",
+    "happyhorse-1.0-i2v": "first_frame",
+    "happyhorse-1.1-i2v": "first_frame",
+    "happyhorse-1.1-r2v": "reference_image",
+}
+_QWEN_AUDIO_ASR_MODELS = {"qwen-audio-3.0-asr-flash", "qwen-audio-3.1-asr-flash"}
+
 MAX_IMAGE_UPLOAD = 8 * 1024 * 1024
 MAX_AUDIO_UPLOAD = 10 * 1024 * 1024
 RETENTION_SEC = 3600
@@ -624,9 +633,9 @@ async def chat(payload: ChatPayload):
             if p is None or p.suffix.lower() not in _IMAGE_EXTS:
                 return _err(f"图片上传不存在或类型不符: {uid}")
             paths.append(str(p))
-        parts = build_image_parts(paths)
-        if not parts:
-            return _err("图片编码失败（损坏/超限）")
+        parts = await asyncio.to_thread(build_image_parts, paths)
+        if len(parts) != len(paths):
+            return _err("部分图片无法解码或超限，请检查后重新上传")
         cleaned[-1]["content"] = [{"type": "text", "text": cleaned[-1]["content"]},
                                   *parts]
 
@@ -731,6 +740,7 @@ async def image(payload: ImagePayload):
     path = await media_gen.generate_image(
         prompt[:4000], out_path=out_path,
         reference_image_path=str(ref) if ref else None,
+        require_reference=ref is not None,
         negative_prompt=payload.negative_prompt, size=payload.size,
         timeout=IMAGE_TIMEOUT,
         section_override={"api_key": key, "api_base": entry["api_base"],
@@ -819,11 +829,17 @@ async def _run_video(jid: str, entry: dict, api_key: str, prompt: str,
                    "Content-Type": "application/json",
                    "X-DashScope-Async": "enable"}
         input_: dict = {"prompt": prompt}
+        image_field = "none"
         if img_data_uri:
-            input_["img_url"] = img_data_uri
+            media_type = _VIDEO_MEDIA_TYPES.get(entry["id"])
+            if media_type:
+                input_["media"] = [{"type": media_type, "url": img_data_uri}]
+                image_field = f"media:{media_type}"
+            else:
+                input_["img_url"] = img_data_uri
+                image_field = "img_url"
         body = {"model": entry["id"], "input": input_, "parameters": parameters}
-        logger.info("plaza video request model=%s img_url=%s",
-                    entry["id"], "yes" if img_data_uri else "no")
+        logger.info("plaza video request model=%s image=%s", entry["id"], image_field)
         async with _video_sem():
             async with httpx.AsyncClient() as client:
                 resp = await client.post(entry["api_base"], headers=headers,
@@ -890,27 +906,27 @@ async def video(payload: VideoPayload):
     running = sum(1 for j in _VIDEO_JOBS.values() if j.get("state") == "running")
     if running >= VIDEO_MAX_RUNNING:
         return _err(f"已有 {running} 个视频任务在跑，请等待完成")
-    # i2v=接受首帧图（可选，t2v+i2v 双模如 wan3.0-video）；i2v_required=首帧图必需（纯 i2v）
+    # i2v 表示接受视频素材图，i2v_required 表示必需。
     caps = entry.get("capabilities", {})
+    media_type = _VIDEO_MEDIA_TYPES.get(entry["id"])
+    image_label = "参考图" if media_type == "reference_image" else "首帧图"
     img_data_uri = ""
     frame_kb = 0
     if payload.first_frame_upload_id:
         if not caps.get("i2v"):
-            return _err(f"模型 {entry['id']} 不支持首帧图（非 i2v）")
+            return _err(f"模型 {entry['id']} 不支持{image_label}")
         p = _upload_path(payload.first_frame_upload_id)
         if p is None or p.suffix.lower() not in _IMAGE_EXTS:
-            return _err("首帧图上传不存在或类型不符")
-        # 与视觉输入同款归一化：降采样 ≤1568px、重编码 JPEG/PNG、base64 限长。
-        # 直接塞原图 base64 会让真实照片（数 MB / 超分辨率）超出视频 API 限制，
-        # 导致首帧实际上无法进入有效调用；归一化失败（损坏/超限）显式报错。
+            return _err(f"{image_label}上传不存在或类型不符")
+        # 复用视觉输入的归一化，解码失败时直接报错。
         from lib.image_parts import build_image_part
         part = await asyncio.to_thread(build_image_part, str(p))
         if not part:
-            return _err("首帧图无法解码或超限（损坏/过大），请换一张图片")
+            return _err(f"{image_label}无法解码或超限（损坏/过大），请换一张图片")
         img_data_uri = part["image_url"]["url"]
         frame_kb = max(1, round(len(img_data_uri) * 3 / 4 / 1024))
     elif caps.get("i2v_required"):
-        return _err("该模型是图生视频（i2v），必须上传首帧图")
+        return _err(f"该模型必须上传{image_label}")
     defaults = entry.get("defaults") or {}
     parameters = {}
     resolution = payload.resolution or defaults.get("resolution")
@@ -990,12 +1006,24 @@ async def asr(request: Request, model_id: str = "", filename: str = "",
         audio_bytes = await asyncio.to_thread(Path(wav).read_bytes)
         data_uri = "data:audio/wav;base64," + \
             base64.b64encode(audio_bytes).decode("utf-8")
-        body = {"model": entry["id"],
-                "input": {"messages": [{"role": "user", "content": [
-                    {"text": (prompt or "").strip() or
-                     "请逐字转录这段音频，只输出转录文本，不要解释。"},
-                    {"audio": data_uri}]}]},
-                "parameters": {"max_tokens": 2048}}
+        model_id = entry["id"]
+        qwen_audio_asr = model_id in _QWEN_AUDIO_ASR_MODELS
+        context = prompt.strip()
+        if qwen_audio_asr:
+            messages = []
+            if context:
+                messages.append({"role": "user", "content": [
+                    {"type": "input_text", "text": context[:400]}]})
+            messages.append({"role": "user", "content": [
+                {"type": "input_audio", "input_audio": {"data": data_uri}}]})
+            parameters = {"format": "wav", "sample_rate": "16000"}
+        else:
+            messages = [{"role": "user", "content": [
+                {"text": context or "请逐字转录这段音频，只输出转录文本，不要解释。"},
+                {"audio": data_uri}]}]
+            parameters = {"max_tokens": 2048}
+        body = {"model": model_id, "input": {"messages": messages},
+                "parameters": parameters}
         async with httpx.AsyncClient() as client:
             resp = await client.post(
                 entry["api_base"],
@@ -1006,13 +1034,16 @@ async def asr(request: Request, model_id: str = "", filename: str = "",
             return _err(f"ASR 请求被拒绝 (HTTP {resp.status_code}): "
                         f"{resp.text[:200]}")
         result = resp.json()
-        content = ((result.get("output") or {}).get("choices") or [{}])[0] \
-            .get("message", {}).get("content", "")
-        if isinstance(content, list):
-            transcript = "".join(b.get("text", "") for b in content
-                                 if isinstance(b, dict))
+        output = result.get("output") or {}
+        if qwen_audio_asr:
+            transcript = output.get("text") or (output.get("sentence") or {}).get("text") or ""
         else:
-            transcript = str(content or "")
+            content = (output.get("choices") or [{}])[0].get("message", {}).get("content", "")
+            if isinstance(content, list):
+                transcript = "".join(b.get("text", "") for b in content
+                                     if isinstance(b, dict))
+            else:
+                transcript = str(content or "")
         if not transcript.strip():
             return _err("ASR 响应为空: "
                         f"{json.dumps(result, ensure_ascii=False)[:200]}")

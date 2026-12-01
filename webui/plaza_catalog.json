@@ -167,9 +167,9 @@
       "label": "万相2.7 图像生成",
       "endpoint_kind": "dashscope-image",
       "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
-      "capabilities": {"reference_image": false},
+      "capabilities": {"reference_image": true},
       "defaults": {},
-      "notes": "文生图；参考图能力以实际 API 为准。按张计费"
+      "notes": "支持文生图和参考图编辑。按张计费"
     },
     {
       "id": "wan2.7-image-pro",
@@ -177,9 +177,9 @@
       "label": "万相2.7 图像生成 Pro",
       "endpoint_kind": "dashscope-image",
       "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
-      "capabilities": {"reference_image": false},
+      "capabilities": {"reference_image": true},
       "defaults": {},
-      "notes": "文生图 Pro；参考图能力以实际 API 为准。按张计费"
+      "notes": "支持文生图和参考图编辑。按张计费"
     },
     {
       "id": "wan3.0-video",
@@ -209,7 +209,7 @@
       "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
       "capabilities": {"i2v": true, "i2v_required": true},
       "defaults": {"resolution": "720P", "duration": 5},
-      "notes": "首帧图驱动（input.img_url），首帧必需；异步任务，按秒计费"
+      "notes": "首帧图驱动，首帧必需；异步任务，按秒计费"
     },
     {
       "id": "happyhorse-1.1-r2v",
@@ -219,7 +219,7 @@
       "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
       "capabilities": {"i2v": true, "i2v_required": true},
       "defaults": {"resolution": "720P", "duration": 5},
-      "notes": "参考图驱动主体一致性，参考图必需；当前按首帧图(input.img_url)提交，参考图字段名以实际 API 为准，如报错请在面板调整或反馈"
+      "notes": "参考图驱动主体一致性，参考图必需；异步任务，按秒计费"
     },
     {
       "id": "qwen-audio-3.0-asr-flash",

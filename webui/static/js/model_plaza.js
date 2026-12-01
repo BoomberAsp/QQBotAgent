@@ -12,7 +12,9 @@
   let history = [];          // [{role, content, reasoning?, meta?}]
   let current = null;        // streaming assistant turn
   let chatUploads = [];      // [{upload_id, name}]
-  let imgRef = null, vidFrame = null;
+  let chatUploadBatch = null;
+  const imgRef = { id: '', pending: null };
+  const vidFrame = { id: '', pending: null };
   let editing = null;        // model id | '__new__' | null
   let chatBusy = false;
 
@@ -111,20 +113,31 @@
     const vision = !!(m && m.capabilities && m.capabilities.vision);
     $('pz-chat-img').disabled = !vision;
     $('pz-chat-img').title = vision ? '' : '当前模型不支持视觉输入';
-    if (!vision && chatUploads.length) { chatUploads = []; renderChatUploads(); }
+    if (!vision) {
+      chatUploadBatch = null;
+      if (chatUploads.length) { chatUploads = []; renderChatUploads(); }
+    }
+  }
+
+  function videoImageLabel(modelId) {
+    return modelId === 'happyhorse-1.1-r2v' ? '参考图' : '首帧图';
   }
 
   function applyVideoDefaults() {
     const m = findModel($('pz-vid-model').value);
     const caps = (m && m.capabilities) || {};
-    const supports = !!caps.i2v;          // 接受首帧图（可选或必需）
-    const required = !!caps.i2v_required; // 纯 i2v：首帧必需
+    const supports = !!caps.i2v;
+    const label = videoImageLabel(m && m.id);
     $('pz-vid-frame').disabled = !supports;
-    $('pz-vid-frame').title = supports ? '' : '当前模型不支持首帧图';
-    $('pz-vid-frame-label').textContent = supports
-      ? (required ? '首帧图（必需）' : '首帧图（可选 · 图生视频）')
-      : '首帧图（该模型不支持）';
-    if (!supports && vidFrame) { vidFrame = null; $('pz-vid-frame').value = ''; }
+    $('pz-vid-frame').title = supports ? '' : '当前模型不支持' + label;
+    $('pz-vid-frame-label').textContent = label + (supports
+      ? (caps.i2v_required ? '（必需）' : '（可选 · 图生视频）')
+      : '（该模型不支持）');
+    if (!supports) {
+      vidFrame.id = '';
+      vidFrame.pending = null;
+      $('pz-vid-frame').value = '';
+    }
   }
 
   // ── 对话 ───────────────────────────────────────────────────────
@@ -168,6 +181,7 @@
 
   async function sendChat() {
     if (chatBusy) return;
+    if (chatUploadBatch) { toast('请等待图片上传完成', 'error'); return; }
     const input = $('pz-chat-input');
     const msg = input.value.trim();
     const mid = $('pz-chat-model').value;
@@ -261,13 +275,14 @@
     const mid = $('pz-img-model').value;
     const prompt = $('pz-img-prompt').value.trim();
     if (!mid || !prompt) { toast('请选择模型并填写 prompt', 'error'); return; }
+    if (imgRef.pending) { toast('请等待参考图上传完成', 'error'); return; }
     $('pz-img-go').disabled = true;
     $('pz-img-status').textContent = '生成中…（同步端点，通常 10–60s）';
     $('pz-img-result').innerHTML = '';
     try {
       const d = await api('/api/plaza/image', {
         method: 'POST',
-        body: { model_id: mid, prompt, negative_prompt: $('pz-img-neg').value.trim(), size: $('pz-img-size').value.trim(), ref_upload_id: imgRef ? imgRef.upload_id : '' },
+        body: { model_id: mid, prompt, negative_prompt: $('pz-img-neg').value.trim(), size: $('pz-img-size').value.trim(), ref_upload_id: imgRef.id },
       });
       $('pz-img-status').textContent = `完成 — ${d.elapsed_sec}s`;
       $('pz-img-result').innerHTML =
@@ -282,20 +297,15 @@
   }
 
   // ── 视频 ───────────────────────────────────────────────────────
-  function pollJob(jid, statusEl, onDone) {
-    const timer = setInterval(async () => {
-      try {
-        const d = await api('/api/plaza/jobs/' + jid);
-        const frame = d.frame_kb ? `首帧${d.frame_kb}KB · ` : '';
-        statusEl.textContent = `${frame}${d.message}（${d.elapsed}s）`;
-        if (d.state === 'done') { clearInterval(timer); onDone(d); }
-        else if (d.state === 'error') {
-          clearInterval(timer);
-          statusEl.className = 'warn';
-          toast(d.message, 'error', 8000);
-        }
-      } catch (e) { clearInterval(timer); statusEl.textContent = e.message; }
-    }, 2000);
+  async function pollJob(jid, statusEl, imageLabel) {
+    while (true) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      const d = await api('/api/plaza/jobs/' + jid);
+      const frame = d.frame_kb ? imageLabel + d.frame_kb + 'KB · ' : '';
+      statusEl.textContent = frame + d.message + '（' + d.elapsed + 's）';
+      if (d.state === 'done') return d;
+      if (d.state === 'error') throw new Error(d.message);
+    }
   }
 
   async function genVideo() {
@@ -303,7 +313,12 @@
     const prompt = $('pz-vid-prompt').value.trim();
     if (!mid || !prompt) { toast('请选择模型并填写 prompt', 'error'); return; }
     const m = findModel(mid);
-    if (m && m.capabilities && m.capabilities.i2v_required && !vidFrame) { toast('该模型需要首帧图', 'error'); return; }
+    const imageLabel = videoImageLabel(mid);
+    if (vidFrame.pending) { toast('请等待' + imageLabel + '上传完成', 'error'); return; }
+    if (m && m.capabilities && m.capabilities.i2v_required && !vidFrame.id) {
+      toast('该模型需要' + imageLabel, 'error');
+      return;
+    }
     if (!confirm('视频按秒计费，是广场里最贵的调用（异步任务约数分钟）。确认生成？')) return;
     $('pz-vid-go').disabled = true;
     $('pz-vid-status').textContent = '提交任务…';
@@ -312,24 +327,21 @@
     try {
       const d = await api('/api/plaza/video', {
         method: 'POST',
-        body: { model_id: mid, prompt, first_frame_upload_id: vidFrame ? vidFrame.upload_id : '', resolution: $('pz-vid-res').value, duration: parseInt($('pz-vid-dur').value, 10) || 0 },
+        body: { model_id: mid, prompt, first_frame_upload_id: vidFrame.id, resolution: $('pz-vid-res').value, duration: parseInt($('pz-vid-dur').value, 10) || 0 },
       });
       $('pz-vid-status').textContent = d.frame_kb
-        ? `首帧图已附带（${d.frame_kb}KB，已归一化）· 提交任务…`
-        : '纯文生视频（无首帧）· 提交任务…';
-      pollJob(d.job_id, $('pz-vid-status'), job => {
-        $('pz-vid-go').disabled = false;
-        $('pz-vid-result').innerHTML =
+        ? imageLabel + '已附带（' + d.frame_kb + 'KB）· 提交任务…'
+        : '纯文生视频 · 提交任务…';
+      const job = await pollJob(d.job_id, $('pz-vid-status'), imageLabel);
+      $('pz-vid-result').innerHTML =
           `<video controls src="${esc(job.file_url)}" style="max-width:100%;border-radius:8px"></video>
            <div class="row" style="margin-top:6px"><a class="btn btn-sm" href="${esc(job.file_url)}?download=1" download>下载</a>
            <span class="muted">产物 1 小时后自动清扫</span></div>`;
-      });
     } catch (e) {
-      $('pz-vid-go').disabled = false;
       $('pz-vid-status').textContent = e.message;
       $('pz-vid-status').className = 'warn';
       toast(e.message, 'error');
-    }
+    } finally { $('pz-vid-go').disabled = false; }
   }
 
   // ── ASR ────────────────────────────────────────────────────────
@@ -525,15 +537,27 @@
     $('pz-chat-status').textContent = '';
   });
   $('pz-chat-img').addEventListener('change', async ev => {
-    for (const f of ev.target.files) {
-      if (chatUploads.length >= 4) { toast('每轮最多 4 张图片', 'error'); break; }
-      try {
-        const d = await uploadFile(f);
-        chatUploads.push({ upload_id: d.upload_id, name: f.name });
-        renderChatUploads();
-      } catch (e) { toast(e.message, 'error'); }
-    }
+    const files = Array.from(ev.target.files);
     ev.target.value = '';
+    if (!files.length) return;
+    if (chatUploadBatch) { toast('请等待图片上传完成', 'error'); return; }
+    chatUploadBatch = files;
+    try {
+      for (const file of files) {
+        if (chatUploads.length >= 4) { toast('每轮最多 4 张图片', 'error'); break; }
+        try {
+          const uploaded = await uploadFile(file);
+          if (chatUploadBatch !== files) return;
+          chatUploads.push({ upload_id: uploaded.upload_id, name: file.name });
+          renderChatUploads();
+        } catch (e) {
+          if (chatUploadBatch !== files) return;
+          toast(e.message, 'error');
+        }
+      }
+    } finally {
+      if (chatUploadBatch === files) chatUploadBatch = null;
+    }
   });
   $('pz-chat-imgs').addEventListener('click', ev => {
     const a = ev.target.closest('[data-rmimg]');
@@ -544,23 +568,32 @@
   });
 
   $('pz-img-go').addEventListener('click', genImage);
-  $('pz-img-ref').addEventListener('change', async ev => {
-    const f = ev.target.files[0];
-    imgRef = null;
-    if (!f) return;
-    try { imgRef = await uploadFile(f); toast('参考图已上传', 'success'); }
-    catch (e) { toast(e.message, 'error'); ev.target.value = ''; }
-  });
+  function bindImageUpload(input, state, getLabel) {
+    input.addEventListener('change', async () => {
+      const file = input.files[0];
+      state.id = '';
+      const pending = file ? uploadFile(file) : null;
+      state.pending = pending;
+      if (!pending) return;
+      try {
+        const uploaded = await pending;
+        if (state.pending !== pending) return;
+        state.id = uploaded.upload_id;
+        toast(getLabel() + '已上传', 'success');
+      } catch (e) {
+        if (state.pending !== pending) return;
+        toast(e.message, 'error');
+        input.value = '';
+      } finally {
+        if (state.pending === pending) state.pending = null;
+      }
+    });
+  }
 
+  bindImageUpload($('pz-img-ref'), imgRef, () => '参考图');
   $('pz-vid-model').addEventListener('change', applyVideoDefaults);
   $('pz-vid-go').addEventListener('click', genVideo);
-  $('pz-vid-frame').addEventListener('change', async ev => {
-    const f = ev.target.files[0];
-    vidFrame = null;
-    if (!f) return;
-    try { vidFrame = await uploadFile(f); toast('首帧图已上传', 'success'); }
-    catch (e) { toast(e.message, 'error'); ev.target.value = ''; }
-  });
+  bindImageUpload($('pz-vid-frame'), vidFrame, () => videoImageLabel($('pz-vid-model').value));
 
   $('pz-asr-go').addEventListener('click', runAsr);
 

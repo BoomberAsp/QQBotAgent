@@ -114,8 +114,8 @@
     <label class="field" style="width:auto;margin:0"><span>音频文件（wav/mp3/m4a/ogg/amr，≤10MB）</span>
       <input id="pz-asr-file" type="file" accept=".wav,.mp3,.m4a,.ogg,.amr"></label>
   </div>
-  <label class="field"><span>指令（可选，默认逐字转录）</span>
-    <input id="pz-asr-prompt" placeholder="请逐字转录这段音频，只输出转录文本，不要解释。"></label>
+  <label class="field"><span>识别上下文（可选）</span>
+    <input id="pz-asr-prompt" placeholder="例如人名、地名或专有名词"></label>
   <div class="row">
     <button class="btn btn-primary" id="pz-asr-go">识别</button>
     <span class="muted" id="pz-asr-status"></span>
