@@ -286,7 +286,8 @@
     const timer = setInterval(async () => {
       try {
         const d = await api('/api/plaza/jobs/' + jid);
-        statusEl.textContent = `${d.message}（${d.elapsed}s）`;
+        const frame = d.frame_kb ? `首帧${d.frame_kb}KB · ` : '';
+        statusEl.textContent = `${frame}${d.message}（${d.elapsed}s）`;
         if (d.state === 'done') { clearInterval(timer); onDone(d); }
         else if (d.state === 'error') {
           clearInterval(timer);
@@ -313,6 +314,9 @@
         method: 'POST',
         body: { model_id: mid, prompt, first_frame_upload_id: vidFrame ? vidFrame.upload_id : '', resolution: $('pz-vid-res').value, duration: parseInt($('pz-vid-dur').value, 10) || 0 },
       });
+      $('pz-vid-status').textContent = d.frame_kb
+        ? `首帧图已附带（${d.frame_kb}KB，已归一化）· 提交任务…`
+        : '纯文生视频（无首帧）· 提交任务…';
       pollJob(d.job_id, $('pz-vid-status'), job => {
         $('pz-vid-go').disabled = false;
         $('pz-vid-result').innerHTML =

@@ -21,6 +21,7 @@
 import asyncio
 import base64
 import json
+import logging
 import re
 import time
 import uuid
@@ -34,6 +35,8 @@ from pydantic import BaseModel
 from . import config
 from .config_editor import _mask
 from . import model_probe
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/plaza")
 
@@ -819,6 +822,8 @@ async def _run_video(jid: str, entry: dict, api_key: str, prompt: str,
         if img_data_uri:
             input_["img_url"] = img_data_uri
         body = {"model": entry["id"], "input": input_, "parameters": parameters}
+        logger.info("plaza video request model=%s img_url=%s",
+                    entry["id"], "yes" if img_data_uri else "no")
         async with _video_sem():
             async with httpx.AsyncClient() as client:
                 resp = await client.post(entry["api_base"], headers=headers,
@@ -888,17 +893,22 @@ async def video(payload: VideoPayload):
     # i2v=接受首帧图（可选，t2v+i2v 双模如 wan3.0-video）；i2v_required=首帧图必需（纯 i2v）
     caps = entry.get("capabilities", {})
     img_data_uri = ""
+    frame_kb = 0
     if payload.first_frame_upload_id:
         if not caps.get("i2v"):
             return _err(f"模型 {entry['id']} 不支持首帧图（非 i2v）")
         p = _upload_path(payload.first_frame_upload_id)
         if p is None or p.suffix.lower() not in _IMAGE_EXTS:
             return _err("首帧图上传不存在或类型不符")
-        data = await asyncio.to_thread(p.read_bytes)
-        mime = {"jpg": "jpeg", "jpeg": "jpeg"}.get(p.suffix.lstrip("."),
-                                                  p.suffix.lstrip("."))
-        img_data_uri = f"data:image/{mime};base64," + \
-            base64.b64encode(data).decode("utf-8")
+        # 与视觉输入同款归一化：降采样 ≤1568px、重编码 JPEG/PNG、base64 限长。
+        # 直接塞原图 base64 会让真实照片（数 MB / 超分辨率）超出视频 API 限制，
+        # 导致首帧实际上无法进入有效调用；归一化失败（损坏/超限）显式报错。
+        from lib.image_parts import build_image_part
+        part = await asyncio.to_thread(build_image_part, str(p))
+        if not part:
+            return _err("首帧图无法解码或超限（损坏/过大），请换一张图片")
+        img_data_uri = part["image_url"]["url"]
+        frame_kb = max(1, round(len(img_data_uri) * 3 / 4 / 1024))
     elif caps.get("i2v_required"):
         return _err("该模型是图生视频（i2v），必须上传首帧图")
     defaults = entry.get("defaults") or {}
@@ -913,10 +923,13 @@ async def video(payload: VideoPayload):
     jid = uuid.uuid4().hex
     _VIDEO_JOBS[jid] = {"state": "running", "message": "提交任务…",
                         "started": time.time(), "model": entry["id"],
-                        "file_url": ""}
+                        "file_url": "", "frame_kb": frame_kb}
+    # 隐私安全：只记首帧是否附带 + 归一化后大小，绝不记 base64 内容或 key。
+    logger.info("plaza video submit model=%s frame=%s",
+                entry["id"], f"{frame_kb}KB" if frame_kb else "none(t2v)")
     asyncio.create_task(_run_video(jid, entry, key, prompt[:2000],
                                    img_data_uri, parameters))
-    return {"ok": True, "job_id": jid}
+    return {"ok": True, "job_id": jid, "frame_kb": frame_kb}
 
 
 @router.get("/jobs/{jid}")
@@ -926,6 +939,7 @@ async def job_status(jid: str):
         return _err("任务不存在（面板重启会丢失内存任务）", 404)
     return {"state": job["state"], "message": job.get("message", ""),
             "model": job.get("model", ""), "file_url": job.get("file_url", ""),
+            "frame_kb": job.get("frame_kb", 0),
             "elapsed": job.get("elapsed") or round(time.time() - job["started"], 1)}
 
 
