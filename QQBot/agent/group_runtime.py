@@ -8,6 +8,7 @@ from collections import deque
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 from lib.game_intent import GAMEPLAY_TOOLS, classify_group_followup, game_intent, game_reply_rule
 from lucima_bridge.client import GROUP_LOGIN_CONFIRM_HINT, is_bare_login_confirmation
@@ -113,6 +114,8 @@ class GroupRun:
     game_intent: str = ""
     story_query: str = ""
     used_tools: bool = False
+    reserve_reply: Callable[[], bool] | None = None
+    proactive_stickers: bool = False
 
     def messages(self, agent, text, images=None):
         from .context import _delegate_depth
@@ -148,7 +151,7 @@ class GroupRun:
         if lucima_enabled() and not _delegate_depth.get():
             lucima_hint = (
                 GROUP_PROPOSAL_PROMPT if self.tools.intersection(LUCIMA_TOOLS)
-                else "这一轮可以解释璐茜玛用法。需要查询账号或执行时，请发起成员在原群 @ 机器人提出请求。"
+                else "这一轮可以解释璐茜玛用法。账号查询与操作由原会话中的发起成员提出。"
             )
             messages.append(dict(role="system", content=LUCIMA_GROUP_PROMPT + lucima_hint))
         if _delegate_depth.get():
@@ -161,7 +164,10 @@ class GroupRun:
                 "成员互聊、严肃倾诉、争执或信息不足时，也由你结合语境判断是否适合回应，不是一律禁止。"
                 "避免机械地每句都回复、重复已有答案或打断正在进行的交流。"
                 "如果决定不参与，最终仅输出 [[GROUP_SILENT]]，不要解释沉默原因；"
-                "先决定是否参与，再调用需要的工具。若选择回应，直接输出群成员可见的正文，不附决策分析。"))
+                "先决定是否参与，再调用需要的工具。若选择回应，沿用同一套工具权限。"
+                "能接上当前成员的上一轮请求时，可以继续该任务。直接输出群成员可见的正文，不附决策分析。"))
+            if not self.proactive_stickers:
+                messages.append(dict(role="system", content="本群关闭了主动贴表情包。应成员明确请求时，可以调用表情包工具。"))
         if self.sticker_choices and not _delegate_depth.get():
             messages.append(dict(role="system",content=(
                 "表情包适合接梗和表达情绪；有合适的图可以只发图。明确的事实问题、查图和工具任务先给结论。"
@@ -326,7 +332,13 @@ async def extract_self_fact(store, view, identity, generation, client):
         pass
 
 
-async def handle_group_image_request(view, sender, store, scope, state, ident, persona, request, *, selected=()):
+def group_image_job_scope(scope, state, persona, ident):
+    return json.dumps([scope, state["generation"], persona, ident["identity"], ident["revision"]],
+                      ensure_ascii=False)
+
+
+async def handle_group_image_request(view, sender, store, scope, state, ident, persona, request, *,
+                                     selected=(), mention_user=None):
     from . import image_jobs, image_selection, turn
     from .character_registry import get_character_registry
 
@@ -341,10 +353,6 @@ async def handle_group_image_request(view, sender, store, scope, state, ident, p
         client = image_selection.vision_client(turn._model_router, turn._model_router.flash_client)
         return await turn.agent.select_web_images(client, persona_text, context, job["query"], job["wanted"],
                                                   candidates, timeout=image_jobs.REVIEW_TIMEOUT)
-    explicit = view.explicit_mention
-    if explicit is None:
-        explicit = view.mentioned and not view.reply_to_bot
-    mention_user = view.user_id if explicit else None
     keyboard = bool(getattr(sender, "supports_keyboard", False) and hasattr(sender, "send_group_keyboard"))
 
     def valid():
@@ -385,8 +393,7 @@ async def handle_group_image_request(view, sender, store, scope, state, ident, p
     if not config["features"].get("image", True):
         await receipt("本群图片功能已关闭。", [])
         return
-    job_scope = json.dumps([scope, state["generation"], persona, ident["identity"], ident["revision"]],
-                           ensure_ascii=False)
+    job_scope = group_image_job_scope(scope, state, persona, ident)
     delivery_scope = (scope, ident["canonical"], persona, view.message_id, valid)
     await image_jobs.handle_turn(view, job_scope, delivery_scope, send_batch, receipt, request,
                                  keyboard=keyboard, selected=selected, pick=pick)
@@ -424,7 +431,6 @@ async def run_group_turn(view, sender=None):
             await send_text(sender, GROUP_LOGIN_CONFIRM_HINT)
         return
     image_scope = (scope, initial["generation"])
-    image_offer = None if addressed_elsewhere else image_source_tools.take_offer(view, image_scope)
     event_context = conversation_events.context_for(view, scope, initial["generation"])
     tokens = [(ctx._current_platform,ctx._current_platform.set(view.platform)),
               (conversation_events.current, conversation_events.current.set(event_context)),
@@ -485,35 +491,55 @@ async def run_group_turn(view, sender=None):
             # The original passive window must still be valid after queueing.
             if view.platform == "qq_official" and time.time()-view.received_at > 270:
                 return
+            reply_reserved = reason != "natural"  # Follow mode already reserved above.
+
+            def reserve_reply():
+                nonlocal reply_reserved
+                if not reply_reserved:
+                    reply_reserved = store.reserve_auto(scope, store.group(scope)["config"])
+                return reply_reserved
+
+            explicit = view.explicit_mention
+            if explicit is None:
+                explicit = view.mentioned and not view.reply_to_bot
+            mention_every = reason == "natural" and not has_active_permission
+
+            def mention_for(position):
+                if mention_every or (reason == "direct" and explicit and position == 0):
+                    return view.user_id
+                return None
+
+            image_offer = image_source_tools.take_offer(view, image_scope)
             if is_submission_question(view.text):
-                config = state["config"]
-                if reason == "natural" and not store.reserve_auto(scope, config):
+                if not reserve_reply():
                     return
-                await submission_guide(group=True, image_enabled=config["features"].get("image", True)).send(sender)
+                await submission_guide(group=True, image_enabled=state["config"]["features"].get("image", True)).send(sender)
                 return
             pm = get_character_registry()
             persona = state["config"]["persona"]
             if not pm.is_builtin(persona):
                 persona = "assistant"
-            if reason == "direct":
-                image_command = command_text(view.text)
-                request = image_jobs.request_for(view, image_command or without_mention_prefix(view.text))
-                if request:
-                    token = conversation_events.begin_command(image_command or "")
-                    try:
-                        await handle_group_image_request(view, sender, store, scope, state, ident, persona, request)
-                        conversation_events.finish_command()
-                    finally:
-                        conversation_events.command_capture.reset(token)
+            image_command = command_text(view.text)
+            question = without_mention_prefix(view.text)
+            request = image_jobs.request_for(view, image_command or question)
+            if request:
+                action, argument, _ = request
+                explicit_command = reason == "direct" or image_command is not None
+                continuing_job = (not explicit_command and action in ("status", "send")
+                                  and image_jobs.has_job(group_image_job_scope(scope, state, persona, ident), argument))
+                if explicit_command or continuing_job:
+                    if reserve_reply():
+                        token = conversation_events.begin_command(image_command or "")
+                        try:
+                            await handle_group_image_request(view, sender, store, scope, state, ident, persona, request,
+                                                             mention_user=mention_for(0))
+                            conversation_events.finish_command()
+                        finally:
+                            conversation_events.command_capture.reset(token)
                     return
             persona_text = pm.load(persona) or ""
             allowed = set(turn._perm_manager.get_allowed_tools(turn._perm_manager.get_role(view.user_id))) & GROUP_TOOLS
             allowed.update({"delegate_task","story_search","group_media","send_sticker","search_images","fetch_image","discover_images"})
-            if reason != "direct":
-                allowed.discard("delegate_task")
-                allowed.difference_update({"group_media","send_sticker","search_images","fetch_image","discover_images"})
-                if reason in ("natural","follow") and state["config"].get("proactive_stickers",False):
-                    allowed.add("send_sticker")
             from .group_features import disabled_tools
             allowed -= disabled_tools(state["config"]["features"])
             facts = store.facts(ident["identity"],"group",scope)
@@ -532,7 +558,6 @@ async def run_group_turn(view, sender=None):
             story_scope = make_scope(persona, scope, valid)
             if not story_scope or story_scope.game != 'ark_re':
                 allowed.discard('search_character_effects')
-            question = without_mention_prefix(view.text)
             story_query = question
             topic_anchor = ""
             intent = ""
@@ -572,8 +597,12 @@ async def run_group_turn(view, sender=None):
                            scope=scope, game_intent=intent,
                            story_query=story_query if story_query != question else "")
             run.actor=ident["canonical"]; run.event=view.message_id
-            run.autonomous=reason != "direct"
-            if persona != "assistant" and "send_sticker" in allowed and intent in {"", "undecided"}:
+            run.autonomous = reason != "direct"
+            run.reserve_reply = reserve_reply
+            run.proactive_stickers = state["config"].get("proactive_stickers", False)
+            sticker_request = bool(re.search(r"表情包|表情图", question))
+            offer_stickers = not run.autonomous or run.proactive_stickers or sticker_request
+            if offer_stickers and persona != "assistant" and "send_sticker" in allowed and intent in {"", "undecided"}:
                 from .media_tools import group_sticker_candidates
                 run.sticker_choices = group_sticker_candidates(persona, scope, question)
             group_workspace = store.root / "workspaces" / __import__('hashlib').sha256(scope.encode()).hexdigest()
@@ -603,7 +632,9 @@ async def run_group_turn(view, sender=None):
                 if image_source_tools.TOOL_NAME in allowed:
                     followup = image_source_followup.resolve(view, image_scope, without_mention_prefix(view.text))
                     if followup:
-                        return await image_source_followup.run(followup, str(group_workspace))
+                        if reserve_reply():
+                            return await image_source_followup.run(followup, str(group_workspace))
+                        return ""
                 # Resolve images inside the group workspace. Unadmitted chatter stays lazy.
                 prompt = message
                 image_key = (scope, generation, identity_for(view))
@@ -657,17 +688,14 @@ async def run_group_turn(view, sender=None):
                     prompt += "（本轮仅有附件类型信息，未读取内容，请勿猜测。）"
                 if image_source_tools.TOOL_NAME in allowed:
                     allowed.discard(image_source_tools.TOOL_NAME)
-                    if reason == "direct" or (reason == "follow" and image_offer):
-                        image_search = image_source_tools.prepare(
-                            view, str(group_workspace), attachments,
-                            image_offer, text=(without_mention_prefix(view.text)
-                                               if reason == "direct" else view.text))
-                        if image_search.authorized:
-                            allowed.clear()
-                            allowed.add(image_source_tools.TOOL_NAME)
-                            prompt += "\n" + image_source_tools.SEARCH_HINT
-                        elif image_search.question:
-                            prompt += "\n回复后会附上找图确认问题，请自然回应即可。"
+                    image_search = image_source_tools.prepare(
+                        view, str(group_workspace), attachments, image_offer, text=question)
+                    if image_search.authorized:
+                        allowed.clear()
+                        allowed.add(image_source_tools.TOOL_NAME)
+                        prompt += "\n" + image_source_tools.SEARCH_HINT
+                    elif image_search.question:
+                        prompt += "\n回复后会附上找图确认问题，请自然回应即可。"
                 if not (image_search and image_search.authorized):
                     allowed.update(lucima_tool_names())
                 token = image_source_tools.current.set(image_search)
@@ -680,7 +708,7 @@ async def run_group_turn(view, sender=None):
                     if valid():
                         image_source_followup.remember_turn(view, image_scope, image_search)
                     image_source_tools.current.reset(token)
-            with (lucima_group_turn(view, sender, direct=reason == "direct", valid=valid) as lucima,
+            with (lucima_group_turn(view, sender, valid=valid) as lucima,
                   image_jobs.collect_candidates() as selection):
                 task = asyncio.create_task(execute())
             _jobs[scope]=(identity_for(view),task)
@@ -708,7 +736,11 @@ async def run_group_turn(view, sender=None):
                     _jobs.pop(scope,None)
             if not valid():
                 return
+            if run.autonomous and isinstance(answer, str) and answer.strip() == "[[GROUP_SILENT]]":
+                return
             if lucima and (lucima.card or lucima.reply):
+                if not reserve_reply():
+                    return
                 if view.platform == "qq_official" and time.time() - view.received_at > 270:
                     store.delivery(scope, view.message_id, "expired")
                     return
@@ -729,27 +761,25 @@ async def run_group_turn(view, sender=None):
                     store.commit(scope, generation, view.message_id, member_tag(view), message, summary)
                 return
             if selection.candidates:
-                await handle_group_image_request(view, sender, store, scope, state, ident, persona,
-                                                 selection.request(question), selected=tuple(selection.candidates.values()))
+                if reserve_reply():
+                    await handle_group_image_request(view, sender, store, scope, state, ident, persona,
+                                                     selection.request(question), selected=tuple(selection.candidates.values()),
+                                                     mention_user=mention_for(0))
                 return
             question = image_search.question if image_search else ""
             answer, had_receipt = strip_media_receipts(answer if isinstance(answer, str) else "")
             answer = answer.strip()
-            sticker_request = reason == "direct" and bool(re.search(r"表情包|表情图", view.text))
             sticker_failure = "这次没能发出表情包。"
             if not answer and not question and not run.media:
                 if not (had_receipt and sticker_request):
                     return
                 answer = sticker_failure
-            if run.autonomous and answer.strip() == "[[GROUP_SILENT]]":
-                return
-            # Silence spends no automatic-message quota or cooldown. Recheck at delivery.
-            if reason == "natural" and not store.reserve_auto(scope,store.group(scope)["config"]):
+            if not reserve_reply():
                 return
             if view.platform == "qq_official" and time.time()-view.received_at > 270:
                 store.delivery(scope,view.message_id,"expired")
                 return
-            prefer_sticker = persona!="assistant" and "send_sticker" in allowed
+            prefer_sticker = offer_stickers and persona != "assistant" and "send_sticker" in allowed
             chose_sticker = prefer_sticker and answer.startswith("[[STICKER:")
             if chose_sticker:
                 header,_,fallback=answer.strip().partition("]]")
@@ -764,15 +794,6 @@ async def run_group_turn(view, sender=None):
                 answer = "\n\n".join(part for part in (answer[:1200 - len(question) - 2], question) if part)
             sticker_only = bool(not question and prefer_sticker and run.media
                                 and not run.media[0][1].startswith("image:"))
-            explicit = view.explicit_mention
-            if explicit is None:
-                explicit = view.mentioned and not view.reply_to_bot
-            mention_every = reason == "natural" and not has_active_permission
-            mention_first = reason == "direct" and explicit
-
-            def mention_for(position):
-                return view.user_id if mention_every or (mention_first and position == 0) else None
-
             def can_deliver():
                 return valid() and (view.platform != "qq_official" or time.time() - view.received_at <= 270)
 

@@ -51,11 +51,12 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         token = _turn_sender.set(self.sender)
         self.stack.callback(_turn_sender.reset, token)
 
-        async def search(query, *, delivery_scope, **kwargs):
+        async def search(query, limit=4, *, delivery_scope=None, **kwargs):
+            scope = (delivery_scope or image_jobs.media.context())[0]
             out = []
             for index in range(3):
                 url = f"https://example.com/{index}.png"
-                out.append({"candidate_id": media_ledger.candidate(delivery_scope[0], url)})
+                out.append({"candidate_id": media_ledger.candidate(scope, url)})
             return json.dumps(out)
 
         async def download(url, blocked, **kwargs):
@@ -427,3 +428,65 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         job, = store.audit()
         self.assertEqual(job["state"], "no_images")
         self.assertEqual(job["items"][0]["state"], "download_failed")
+
+    async def test_natural_followup_delegates_image_search_with_the_selected_topic(self):
+        from agent.context import _delegate_depth
+        from agent.session import Session
+
+        sender = SimpleNamespace(supports_keyboard=False,
+            send_group_reply_text=AsyncMock(return_value="sent"),
+            send_group_reply_image=AsyncMock(return_value="sent"))
+        room = scope_for(InboundMessage(user_id="1234", self_id="bot", platform="qq_official",
+                                         group_id="group", is_group=True))
+        self.groups.configure(room, mode="natural", receive_all=True, cooldown=0)
+        media_ledger.set_policy({"auto_global_seconds": 0}, 0)
+        agent = self.turn.agent
+        topic = "pixiv 星穹铁道 大黑塔"
+
+        async def invoke(name, args, user_id, allowed):
+            result = await agent._execute_tool_calls(
+                [{"id": name, "function": {"name": name, "arguments": json.dumps(args)}}],
+                Session(user_id=user_id), user_id, allowed)
+            return result[0]["content"]
+
+        async def model(prompt, user_id, *, allowed_tools, **kwargs):
+            if _delegate_depth.get():
+                self.assertTrue({"search_images", "fetch_image"} <= allowed_tools)
+                result = await invoke("search_images", {"query": topic}, user_id, allowed_tools)
+                first = json.loads(result)[0]["candidate_id"]
+                return await invoke("fetch_image", {"candidate_id": first, "count": 1},
+                                    user_id, allowed_tools)
+            if "去pixiv找几张" in prompt:
+                return "想看什么主题？"
+            self.assertIn("delegate_task", allowed_tools)
+            return await invoke("delegate_task", {"task": "从 pixiv 搜图，主题由你决定"}, user_id, allowed_tools)
+
+        model_router = SimpleNamespace(flash_client=SimpleNamespace(),
+                                       classify_complexity=AsyncMock(return_value="simple"))
+        with (patch.object(agent, "run", side_effect=model),
+              patch.object(self.turn, "_model_router", model_router)):
+            await self.group_send(sender, "去pixiv找几张好看的图", "topic-request")
+            await self.group_send(sender, "你自己定吧", "topic-followup", mentioned=False)
+
+        sender.send_group_reply_image.assert_awaited_once()
+        self.assertIsNone(sender.send_group_reply_image.await_args.kwargs["mention_user"])
+        self.assertIn(topic, self.select.await_args.args[3])
+        self.assertEqual(store.audit()[0]["state"], "sent")
+        with self.groups.db() as con:
+            self.assertEqual(con.execute("SELECT count FROM quotas WHERE scope=?", (room,)).fetchone()[0], 1)
+        await self.group_send(sender, "刚才的图呢？", "check-image-progress", mentioned=False)
+        self.assertIn("已经发给你了", sender.send_group_reply_text.await_args.args[0])
+
+    async def test_natural_group_image_command_uses_existing_reply_mode_and_quota(self):
+        sender = SimpleNamespace(supports_keyboard=False,
+            send_group_reply_text=AsyncMock(return_value="sent"),
+            send_group_reply_image=AsyncMock(return_value="sent"))
+        scope = scope_for(InboundMessage(user_id="1234", self_id="bot", platform="qq_official",
+                                          group_id="group", is_group=True))
+        await self.group_send(sender, "/搜图 长城", "not-admitted", mentioned=False)
+        sender.send_group_reply_image.assert_not_awaited()
+        self.groups.configure(scope, mode="natural", receive_all=True, active_enabled=False)
+        await self.group_send(sender, "/搜图 长城", "admitted", mentioned=False)
+        sender.send_group_reply_image.assert_awaited_once()
+        self.assertEqual(sender.send_group_reply_image.await_args.kwargs["mention_user"], "1234")
+        self.assertEqual(store.audit()[0]["state"], "sent")

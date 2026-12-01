@@ -1230,6 +1230,8 @@ class Agent:
                     f"[Permission] 工具 '{tool_name}' 超出当前用户权限范围，"
                     f"此调用已被系统拦截。如果你确实需要此功能，请联系管理员。"
                 )
+            elif group_run is not None and group_run.reserve_reply and not group_run.reserve_reply():
+                result_text = "[Permission] 本轮群聊回复额度已用完。"
             else:
                 result_text = await self.tools.execute(tool_name, arguments)
 

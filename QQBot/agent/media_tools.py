@@ -214,6 +214,7 @@ async def search_images(query="", limit=4):
         from .image_jobs import current_selection
         selection = current_selection.get()
         if selection is not None:
+            selection.search_query = query.strip()
             selection.remember_candidates(result)
     return result
 

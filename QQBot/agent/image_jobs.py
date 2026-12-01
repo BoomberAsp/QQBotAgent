@@ -46,7 +46,7 @@ _COUNTS = dict(zip("一二两三四五六七八九十几", (1, 2, 2, 3, 4, 5, 6,
 def request_for(view, text=None):
     if view.platform not in ("qq_official", "onebot") or not view.message_id:
         return None
-    if view.is_group and (view.addressed_elsewhere or not (view.mentioned or view.reply_to_bot)):
+    if view.is_group and view.addressed_elsewhere:
         return None
     text = (view.text if text is None else text).strip()
     command, *rest = text.split(maxsplit=1) or [""]
@@ -78,6 +78,7 @@ def request_for(view, text=None):
 class FetchSelection:
     candidates: dict[str, dict[str, str]] = field(default_factory=dict)
     count: int | None = None
+    search_query: str = ""
     metadata: dict = field(default_factory=dict)
 
     def remember_candidates(self, result):
@@ -88,7 +89,10 @@ class FetchSelection:
                 }
 
     def request(self, text):
-        return "fetch", text.strip(), self.count or min(4, len(self.candidates))
+        query = text.strip()
+        if self.search_query:
+            query = f"搜图关键词：{self.search_query[:100]}。用户请求：{query}"
+        return "fetch", query, self.count or min(4, len(self.candidates))
 
     def finalize_answer(self, answer):
         return "已收集候选图片，接下来查看画面并选图。" if self.candidates else answer
@@ -435,7 +439,7 @@ def _receipt(job, keyboard, step="", *, group=False):
     if state in ("ready", "send_failed", "working"):
         rows.append(Btn(label="发送已选图", data=f"/发送已通过 {ident}", reply=group))
     if group and rows:
-        prefix = "也可以先 @我，再发 " if keyboard else "先 @我，再发 "
+        prefix = "也可以回复这条消息并发送 " if keyboard else "请回复这条消息并发送 "
         text += "\n" + prefix + " 或 ".join(button.data for button in rows)
     elif not keyboard and rows:
         text += "\n" + "\n".join(button.data for button in rows)
@@ -444,6 +448,12 @@ def _receipt(job, keyboard, step="", *, group=False):
     elif state in ("ready", "send_failed"):
         text += "\n也可以直接发「发送已选图」。"
     return text, [rows] if rows else []
+
+
+def has_job(scope, ident):
+    if ident and not store.ID.fullmatch(ident):
+        return False
+    return store.get(scope, ident) is not None
 
 
 async def handle_private_turn(view, scope, sender, receipt, request, *, selected=(), pick=None,
