@@ -22,21 +22,25 @@ async function showState(response) {
   if (!response.ok) {
     statusLine.textContent = data.message;
     confirmation.hidden = true;
+    form.hidden = true;
+    savedLogin.hidden = true;
     return;
   }
   if (data.state === "ready") {
     statusLine.textContent = "已核对 QQ 身份。";
     confirmation.hidden = true;
     form.hidden = false;
+    savedLogin.hidden = !data.saved_login;
     if (data.saved_login) {
       const saved = data.saved_login.account;
       savedAccount.textContent = saved || "已记住的游戏账号";
       if (saved && !account.value) account.value = saved;
-      savedLogin.hidden = false;
     }
     return;
   }
   statusLine.textContent = "等待 QQ 确认。";
+  form.hidden = true;
+  savedLogin.hidden = true;
   confirmation.hidden = false;
   document.querySelector("#confirm-instructions").textContent = data.group
     ? "请回到发起登录的群，先 @ 机器人，再发送本页的核对命令。"
@@ -96,11 +100,12 @@ resume.addEventListener("click", () => submitLogin({ use_saved: true }, true));
 async function start() {
   const ticket = location.hash.slice(1);
   if (!ticket) return poll();
-  history.replaceState(null, "", location.pathname);
   try {
-    await showState(await post("/api/claim", { ticket }));
+    const response = await post("/api/claim", { ticket });
+    await showState(response);
+    if (response.ok) history.replaceState(null, "", location.pathname);
   } catch {
-    statusLine.textContent = "暂时无法打开登录申请，请回 QQ 重新扫码。";
+    statusLine.textContent = "暂时无法打开登录申请。请刷新本页，或从 QQ 重新打开链接。";
   }
 }
 

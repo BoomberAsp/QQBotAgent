@@ -23,7 +23,9 @@ from .filters import NAME as FILTER_NAME, parse_scheme
 from .manual import MANUAL_INDEX, MANUAL_PATH, render_manual
 from .menu import PAGES, THEMES, shop_arguments
 from .proposals import ALLOWED_OPERATIONS
-from .service import APPROVALS, Bridge, SHOP_TARGETS, TASK_NAMES, TICKET_TTL, Vault, Worker
+from .service import (
+    APPROVALS, EXPIRED_LOGIN_LINK, SHOP_TARGETS, TASK_NAMES, TICKET_TTL, Bridge, BrowserClaim, Ticket, Vault, Worker,
+)
 
 
 FILES = Path(__file__).resolve().parent
@@ -198,6 +200,15 @@ async def login_css():
     return FileResponse(FILES / "login.css", media_type="text/css")
 
 
+def login_state(bridge: Bridge, ticket: Ticket, claim: BrowserClaim) -> dict:
+    if not claim.confirmed:
+        return {"state": "waiting", "pin": claim.pin, "group": ticket.group}
+    ready = {"state": "ready"}
+    if saved := bridge.saved_candidate(ticket, claim):
+        ready["saved_login"] = saved
+    return ready
+
+
 @app.post("/api/claim")
 async def claim(request: Request):
     bridge = request.app.state.bridge
@@ -205,30 +216,25 @@ async def claim(request: Request):
         return answer("请在登录站点打开此链接。", 403)
     body = await json_body(request)
     ticket = body.get("ticket") if body else None
-    claimed = bridge.claim(ticket) if isinstance(ticket, str) and TOKEN.fullmatch(ticket) else None
-    if not claimed:
-        return answer("二维码已失效或已被打开，请回 QQ 重新申请。", 410)
-    browser, pin = claimed
-    selected = bridge.browser_ticket(browser)
-    if selected is None:
-        return answer("二维码已失效，请回 QQ 重新申请。", 410)
-    response = JSONResponse({"state": "waiting", "pin": pin, "group": selected.group})
-    response.set_cookie(COOKIE, browser, max_age=TICKET_TTL, secure=True, httponly=True, samesite="strict", path="/")
+    if not isinstance(ticket, str) or not TOKEN.fullmatch(ticket):
+        return answer(EXPIRED_LOGIN_LINK, 410)
+    claimed = bridge.claim(ticket, browser_id(request))
+    if isinstance(claimed, str):
+        return answer(claimed, 410)
+    browser, selected, browser_claim = claimed
+    response = JSONResponse(login_state(bridge, selected, browser_claim))
+    remaining = max(1, int(selected.created + TICKET_TTL - time.monotonic()))
+    response.set_cookie(COOKIE, browser, max_age=remaining, secure=True, httponly=True, samesite="strict", path="/")
     return response
 
 
 @app.get("/api/session")
 async def session(request: Request):
     bridge = request.app.state.bridge
-    ticket = bridge.browser_ticket(browser_id(request))
-    if not ticket:
-        return answer("请在 QQ 发送 /璐茜玛 登录 获取二维码。", 410)
-    if not ticket.confirmed:
-        return {"state": "waiting", "pin": ticket.pin, "group": ticket.group}
-    ready = {"state": "ready"}
-    if saved := bridge.saved_candidate(ticket):
-        ready["saved_login"] = saved
-    return ready
+    selected = bridge.browser_ticket(browser_id(request))
+    if not selected:
+        return answer("当前网页的登录会话已失效。请重新打开 QQ 中的登录链接。", 410)
+    return login_state(bridge, *selected)
 
 
 @app.post("/api/login")
@@ -237,8 +243,8 @@ async def login(request: Request):
     if request.headers.get("origin") != bridge.public_origin:
         return answer("请在登录站点提交。", 403)
     browser = browser_id(request)
-    ticket = bridge.browser_ticket(browser)
-    if not ticket or not ticket.confirmed:
+    selected = bridge.browser_ticket(browser)
+    if not selected or not selected[1].confirmed:
         return answer("请先在发起登录的 QQ 会话完成核对。", 403)
     body = await json_body(request) or {}
     account, password, remember = body.get("account"), body.get("password"), body.get("remember", False)

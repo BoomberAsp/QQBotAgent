@@ -64,8 +64,71 @@ class WebAuthorizationTests(unittest.TestCase):
         claim = self.post("/api/claim", {"ticket": ticket})
         self.assertEqual(claim.status_code, 200)
         self.assertIn("HttpOnly", claim.headers["set-cookie"])
-        self.assertEqual(self.post("/api/claim", {"ticket": ticket}).status_code, 410)
+        reopened = self.post("/api/claim", {"ticket": ticket})
+        self.assertEqual(reopened.status_code, 200)
+        self.assertEqual(reopened.json(), claim.json())
         return claim.json()["pin"]
+
+    def test_private_link_reopens_and_browser_change_requires_fresh_confirmation(self):
+        ticket = {"ticket": self.command("login")["login_url"].split("#")[1]}
+        first = self.post("/api/claim", ticket).json()
+        cookie_a = self.client.cookies.get("__Host-lucima")
+        self.assertEqual(self.post("/api/claim", ticket).json(), first)
+        self.assertEqual(self.client.cookies.get("__Host-lucima"), cookie_a)
+        self.assertIn("已确认", self.command("confirm", arg=first["pin"])["message"])
+        self.assertEqual(self.post("/api/claim", ticket).json(), {"state": "ready"})
+
+        self.client.cookies.clear()
+        second = self.post("/api/claim", ticket).json()
+        cookie_b = self.client.cookies.get("__Host-lucima")
+        self.assertNotEqual(first["pin"], second["pin"])
+        self.assertEqual(second["state"], "waiting")
+        credentials = {"account": "fixture", "password": "fixture"}
+        self.assertEqual(self.post("/api/login", credentials).status_code, 403)
+        self.assertIn("无效", self.command("confirm", user="other", arg=second["pin"])["message"])
+
+        self.client.cookies.clear()
+        self.client.cookies.set("__Host-lucima", cookie_a)
+        self.assertEqual(self.client.get("/api/session").json(), {"state": "ready"})
+        self.assertIn("已确认", self.command("confirm", arg=first["pin"])["message"])
+        self.assertIn("已确认", self.command("confirm", arg=second["pin"])["message"])
+        self.assertEqual(self.client.get("/api/session").status_code, 410)
+        self.assertEqual(self.post("/api/login", credentials).status_code, 403)
+        self.assertIn("无效", self.command("confirm", arg=first["pin"])["message"])
+        self.worker.assert_not_awaited()
+
+        self.client.cookies.clear()
+        self.client.cookies.set("__Host-lucima", cookie_b)
+        self.assertEqual(self.post("/api/claim", ticket).json(), {"state": "ready"})
+        self.assertEqual(self.post("/api/login", credentials).status_code, 200)
+        completed = self.post("/api/claim", ticket)
+        self.assertEqual(completed.status_code, 410)
+        self.assertIn("已完成登录", completed.json()["message"])
+        self.worker.assert_awaited_once()
+
+    def test_replaced_and_expired_links_reject_claims(self):
+        old = {"ticket": self.command("login")["login_url"].split("#")[1]}
+        claimed = self.post("/api/claim", old).json()
+
+        def age_active_ticket(seconds):
+            for row in app.state.bridge.tickets.values():
+                if not row.closed:
+                    row.created -= seconds
+
+        self.client.portal.call(age_active_ticket, 11)
+        new = {"ticket": self.command("login", event="replacement")["login_url"].split("#")[1]}
+        replaced = self.post("/api/claim", old)
+        self.assertEqual(replaced.status_code, 410)
+        self.assertIn("新的申请替换", replaced.json()["message"])
+        self.assertIn("无效", self.command("confirm", arg=claimed["pin"])["message"])
+        opened = self.post("/api/claim", new)
+        self.assertEqual(opened.status_code, 200)
+        self.client.portal.call(age_active_ticket, 301)
+        expired = self.post("/api/claim", new)
+        self.assertEqual(expired.status_code, 410)
+        self.assertIn("已过期", expired.json()["message"])
+        self.assertEqual(self.client.get("/api/session").status_code, 410)
+        self.worker.assert_not_awaited()
 
     def test_public_manual_and_qq_summary_need_no_game_authorization(self):
         page = self.client.get("/manual")
@@ -118,7 +181,7 @@ class WebAuthorizationTests(unittest.TestCase):
             result = self.command("confirm", arg=selected["pin"], **(scope | extra))
             self.assertIn("无效", result["message"])
         self.assertIn("已确认", self.command("confirm", arg=selected["pin"], **scope)["message"])
-        self.assertEqual(self.post("/api/claim", ticket).status_code, 410)
+        self.assertEqual(self.post("/api/claim", ticket).json(), {"state": "ready"})
         for session_id, status in ((unselected, 403), (chosen, 200)):
             self.client.cookies.clear()
             self.client.cookies.set("__Host-lucima", session_id)
@@ -1071,8 +1134,8 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         worker = AsyncMock(return_value={"status": "ok", "auth": AUTH})
         bridge = Bridge(vault, worker, ORIGIN)
         issue = bridge.new_ticket("owner", "event")
-        browser, pin = bridge.claim(issue["login_url"].split("#")[1])
-        bridge.confirm("owner", pin)
+        browser, _, claim = bridge.claim(issue["login_url"].split("#")[1], "")
+        bridge.confirm("owner", claim.pin)
         waiters = [asyncio.create_task(bridge.wait_login_notice("owner", issue["login_notice"], "event"))
                    for _ in range(2)]
         await asyncio.sleep(0)

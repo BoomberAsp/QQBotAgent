@@ -431,7 +431,7 @@ async def reply(bot, event, result: dict, image_segment, actor: Actor) -> None:
                             "账号密码只在网页填写，登录结果会显示在本群。")
         delivered = qr_sent
         try:
-            await bot.send(event, instructions + "也可打开：\n" + url)
+            await bot.send(event, instructions + "\n链接有效期内可重开。换浏览器时请核对新网页显示的代码。\n也可打开：\n" + url)
             delivered = True
         except Exception:
             await bot.send(event, instructions if qr_sent else "登录二维码和链接均未能送达，请稍后再试。")
