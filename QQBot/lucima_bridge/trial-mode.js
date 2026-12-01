@@ -71,6 +71,7 @@
     if (password) {
       password.hidden = true;
       password.disabled = true;
+      password.closest(".field")?.classList.add("hidden");
     }
     const status = document.querySelector("#loginStatus");
     if (status) status.textContent = "请从列表选择已在 QQ 绑定并授权的账号。新账号请先在原 QQ 会话扫码登录。";
