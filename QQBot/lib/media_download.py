@@ -1,6 +1,8 @@
-"""Bounded HTTPS download with DNS pinning; no ambient proxies or credentials."""
+"""Bounded HTTPS download with DNS pinning and an optional explicit proxy."""
 import asyncio
 import ipaddress
+import json
+import os
 import re
 import socket
 import time
@@ -79,9 +81,71 @@ class PublicResolver(aiohttp.abc.AbstractResolver):
         pass
 
 
+_PROXY_DNS_ENDPOINT = "https://1.1.1.1/dns-query"
+
+
+def _configured_proxy():
+    value = os.environ.get("MEDIA_DOWNLOAD_PROXY", "").strip()
+    if not value:
+        return None
+    try:
+        proxy = URL(value)
+        if (proxy.scheme == "http" and proxy.raw_host and proxy.user is None
+                and proxy.path in ("", "/") and not proxy.query_string and not proxy.fragment):
+            return proxy
+    except (ValueError, UnicodeError):
+        pass
+    raise MediaError("MEDIA_DOWNLOAD_PROXY 必须是无凭据的 HTTP 代理地址")
+
+
+async def _proxy_target(session, host, proxy):
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None:
+        return str(address)
+
+    # Resolve on the proxy's network, then pin CONNECT to a checked public IP.
+    # This avoids relying on the bot's direct DNS answers for proxied domains.
+    for record_type, record_number in (("A", 1), ("AAAA", 28)):
+        async with session.get(
+            _PROXY_DNS_ENDPOINT, proxy=proxy, allow_redirects=False,
+            headers={"Accept": "application/dns-json", "Accept-Encoding": "identity"},
+            params={"name": host, "type": record_type}, timeout=aiohttp.ClientTimeout(total=5),
+        ) as response:
+            if response.status != 200:
+                raise MediaError("代理 DNS 查询失败")
+            body = bytearray()
+            async for chunk in response.content.iter_chunked(4096):
+                body.extend(chunk)
+                if len(body) > 16384:
+                    raise MediaError("代理 DNS 响应超限")
+        try:
+            answer = json.loads(body)
+            if answer.get("Status") != 0:
+                raise MediaError("代理 DNS 未能解析域名")
+            ips = [ipaddress.ip_address(record["data"]) for record in answer.get("Answer", [])
+                   if record["type"] == record_number]
+        except MediaError:
+            raise
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            raise MediaError("代理 DNS 响应无效") from error
+        if any(not _public_ip(ip) for ip in ips):
+            raise MediaError("禁止访问非公网地址")
+        if ips:
+            return str(ips[0])
+    raise MediaError("代理 DNS 未返回公网地址")
+
+
 async def download(url, blocked_hosts=(), max_bytes=8*1024*1024, before_request=None, *, report=None):
+    proxy = _configured_proxy()
     async with asyncio.timeout(20):
-        connector = aiohttp.TCPConnector(resolver=PublicResolver(), use_dns_cache=False)
+        if proxy is None:
+            connector = aiohttp.TCPConnector(resolver=PublicResolver(), use_dns_cache=False)
+        else:
+            # Different names can resolve to the same IP. Each tunnel gets its own TLS/SNI.
+            connector = aiohttp.TCPConnector(force_close=True)
         async with aiohttp.ClientSession(connector=connector, trust_env=False, auto_decompress=False,
                                          cookie_jar=aiohttp.DummyCookieJar()) as session:
             for hop in range(4):
@@ -107,9 +171,18 @@ async def download(url, blocked_hosts=(), max_bytes=8*1024*1024, before_request=
                 due = max(now, _next_request.get(host, now))
                 _next_request[host] = due + 0.5
                 await asyncio.sleep(max(0, due-now))
-                async with session.get(url, allow_redirects=False, headers={
-                    "Accept-Encoding": "identity", "User-Agent": "QQBotAgent-Media/1.0",
-                }) as response:
+                headers = {"Accept-Encoding": "identity", "User-Agent": "QQBotAgent-Media/1.0"}
+                request_url = url
+                options = {}
+                if report:
+                    report("request", host=host, hop=hop, route="proxy" if proxy else "direct")
+                if proxy:
+                    origin = URL(url)
+                    ip = await _proxy_target(session, host, proxy)
+                    request_url = origin.with_host(ip)
+                    headers["Host"] = origin.raw_authority
+                    options = {"proxy": proxy, "server_hostname": host}
+                async with session.get(request_url, allow_redirects=False, headers=headers, **options) as response:
                     mime = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
                     if report:
                         report("http_response", host=host, hop=hop, status=response.status, mime=mime[:100])

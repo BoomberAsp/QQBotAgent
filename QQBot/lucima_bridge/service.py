@@ -32,7 +32,12 @@ TICKET_TTL = 300
 LOGIN_TIMEOUT = 110
 LOGIN_NOTICE_WAIT = 20
 LOGIN_NOTICE_LIMIT = 256
-GROUP_BROWSER_LIMIT = 8
+LOGIN_BROWSER_LIMIT = 8
+EXPIRED_LOGIN_LINK = "此登录链接已过期或无效。请回 QQ 重新申请。"
+REPLACED_LOGIN_LINK = "此登录链接已被新的申请替换。请打开 QQ 中最新的链接。"
+SUBMITTED_LOGIN_LINK = "本次验证已提交。请回 QQ 查看登录结果。"
+COMPLETED_LOGIN_LINK = "此链接已完成登录。请回 QQ 查看大厅。"
+FAILED_LOGIN_LINK = "本次登录未能完成。请回 QQ 重新申请。"
 SESSION_TTL = 15 * 60
 REMEMBER_TTL = 30 * 86400
 QUEUE_TTL = 5 * 60
@@ -206,15 +211,21 @@ class Vault:
 
 
 @dataclass
+class BrowserClaim:
+    pin: str
+    confirmed: bool = False
+
+
+@dataclass
 class Ticket:
     owner: str
     created: float
-    browser: str = ""
-    pin: str = ""
-    confirmed: bool = False
+    group: bool = False
+    browsers: dict[str, BrowserClaim] = field(default_factory=dict)
+    issued_pins: set[str] = field(default_factory=set)
     failures: int = 0
     saved_attempted: bool = False
-    group: bool = False
+    closed: str = ""
 
 
 @dataclass
@@ -415,8 +426,18 @@ class Bridge:
                 self.queue.remove(job)
                 self.result(job, "排队已超时，请重新提交。", "queue_expired")
 
-    def drop_tickets(self, owner: str) -> None:
-        self.tickets = {key: ticket for key, ticket in self.tickets.items() if ticket.owner != owner}
+    def close_ticket(self, ticket: Ticket, message: str) -> None:
+        ticket.closed = message
+        ticket.browsers.clear()
+        ticket.issued_pins.clear()
+        closed = [key for key, row in self.tickets.items() if row.closed]
+        for key in closed[:-LOGIN_NOTICE_LIMIT]:
+            del self.tickets[key]
+
+    def drop_tickets(self, owner: str, message: str = "此登录申请已取消。请回 QQ 重新申请。") -> None:
+        for ticket in tuple(self.tickets.values()):
+            if ticket.owner == owner and not ticket.closed:
+                self.close_ticket(ticket, message)
 
     def dismiss_login_notice(self, owner: str) -> None:
         notice = self.login_notices.pop(owner, None)
@@ -429,12 +450,13 @@ class Bridge:
         slots = self.accounts.owners(self.accounts.scope_for(owner))
         if self.active in slots and self.active_job is None:
             return {"message": "正在验证这次登录申请，请稍等。"}
-        if any(ticket.owner == owner and now - ticket.created < 10 for ticket in self.tickets.values()):
+        if any(ticket.owner == owner and not ticket.closed and now - ticket.created < 10
+               for ticket in self.tickets.values()):
             return {"message": "请使用刚发送的二维码，或稍等后重新申请。"}
         if owner not in self.login_notices and len(self.login_notices) >= LOGIN_NOTICE_LIMIT:
             return {"message": "登录申请暂时已满，请稍后重试。"}
         for slot in slots:
-            self.drop_tickets(slot)
+            self.drop_tickets(slot, REPLACED_LOGIN_LINK)
             self.dismiss_login_notice(slot)
         secret = secrets.token_urlsafe(32)
         self.tickets[fingerprint(secret)] = Ticket(owner, now, group=group)
@@ -463,64 +485,66 @@ class Bridge:
             response["profile_job"] = job
         return response
 
-    def claim(self, secret: str) -> tuple[str, str] | None:
+    def claim(self, secret: str, browser: str) -> tuple[str, Ticket, BrowserClaim] | str:
         self.prune()
         ticket = self.tickets.get(fingerprint(secret))
-        if not ticket or ticket.browser:
-            return None
-        pins = set()
-        if ticket.group:
-            pins = {row.pin for row in self.tickets.values() if row.owner == ticket.owner and row.browser}
-            if len(pins) >= GROUP_BROWSER_LIMIT:
-                return None
-            ticket = Ticket(ticket.owner, ticket.created, group=True)
+        if ticket is None:
+            return EXPIRED_LOGIN_LINK
+        if ticket.closed:
+            return ticket.closed
+        if browser and (claim := ticket.browsers.get(fingerprint(browser))):
+            return browser, ticket, claim
+        if self.active == ticket.owner and self.active_job is None:
+            return SUBMITTED_LOGIN_LINK
+        if len(ticket.issued_pins) >= LOGIN_BROWSER_LIMIT:
+            return "此链接已达到浏览器核对上限。请回到已打开的浏览器，或回 QQ 重新申请。"
         browser = secrets.token_urlsafe(32)
-        ticket.browser = fingerprint(browser)
-        ticket.pin = f"{secrets.randbelow(100_000_000):08d}"
-        while ticket.pin in pins:
-            ticket.pin = f"{secrets.randbelow(100_000_000):08d}"
-        if ticket.group:
-            # Scanning the shared QR only creates an unconfirmed browser candidate.
-            self.tickets[ticket.browser] = ticket
-        return browser, ticket.pin
+        pin = f"{secrets.randbelow(100_000_000):08d}"
+        while pin in ticket.issued_pins:
+            pin = f"{secrets.randbelow(100_000_000):08d}"
+        claim = BrowserClaim(pin)
+        ticket.browsers[fingerprint(browser)] = claim
+        ticket.issued_pins.add(pin)
+        return browser, ticket, claim
 
-    def browser_ticket(self, browser: str) -> Ticket | None:
+    def browser_ticket(self, browser: str) -> tuple[Ticket, BrowserClaim] | None:
         self.prune()
-        if not browser:
-            return None
-        digest = fingerprint(browser)
-        return next((ticket for ticket in self.tickets.values() if ticket.browser == digest), None)
+        if browser:
+            digest = fingerprint(browser)
+            for ticket in self.tickets.values():
+                if claim := ticket.browsers.get(digest):
+                    return ticket, claim
+        return None
 
     def confirm(self, owner: str, pin: str) -> str:
         self.prune()
-        candidates = [(key, ticket) for key, ticket in self.tickets.items() if ticket.owner == owner]
-        for key, ticket in candidates:
-            if not ticket.browser:
-                continue
-            if hmac.compare_digest(ticket.pin, pin):
-                ticket.confirmed = True
-                for other, _ in candidates:
-                    if other != key:
-                        del self.tickets[other]
-                return "已确认。请回到刚打开的网页填写登录信息。"
-        if any(ticket.browser for _, ticket in candidates):
-            _, first = candidates[0]
-            first.failures += 1
-            if first.failures >= 5:
-                self.drop_tickets(owner)
+        if self.active == owner and self.active_job is None:
+            return "正在验证这次登录申请，请稍等。"
+        ticket = next((row for row in self.tickets.values() if row.owner == owner and not row.closed), None)
+        if ticket and ticket.browsers:
+            for digest, claim in ticket.browsers.items():
+                if hmac.compare_digest(claim.pin, pin):
+                    if not claim.confirmed:
+                        claim.confirmed = True
+                        ticket.browsers = {digest: claim}
+                    return "已确认。请回到显示此核对码的网页填写登录信息。"
+            ticket.failures += 1
+            if ticket.failures >= 5:
+                self.close_ticket(ticket, "核对次数过多，此链接已失效。请回 QQ 重新申请。")
                 self.dismiss_login_notice(owner)
         return "核对码无效或已过期，请检查网页或重新申请。"
 
-    def saved_candidate(self, ticket: Ticket) -> dict | None:
-        if not ticket.confirmed or ticket.saved_attempted:
+    def saved_candidate(self, ticket: Ticket, claim: BrowserClaim) -> dict | None:
+        if not claim.confirmed or ticket.saved_attempted:
             return None
         return self.vault.candidate(ticket.owner)
 
     async def login(self, browser: str, account: str, password: str, remember: bool,
                     *, use_saved: bool = False) -> tuple[int, str]:
-        ticket = self.browser_ticket(browser)
-        if not ticket or not ticket.confirmed:
+        selected = self.browser_ticket(browser)
+        if not selected or not selected[1].confirmed:
             return 403, "请在发起登录的会话完成核对，或重新获取二维码。"
+        ticket, _ = selected
         owner = ticket.owner
         if self.active or self.queue:
             return 429, "执行服务正忙，请稍等后再提交。"
@@ -537,7 +561,7 @@ class Bridge:
             ticket.saved_attempted = True
             payload = {"action": "resume", "auth": saved_auth}
         else:
-            self.drop_tickets(owner)
+            self.close_ticket(ticket, SUBMITTED_LOGIN_LINK)
             self.attempts[owner] = time.monotonic() + 30
             device_id = self.vault.index("device:" + owner)[:40]
             payload = {"action": "login", "account": account, "password": password, "device_id": device_id}
@@ -560,9 +584,9 @@ class Bridge:
             if use_saved:
                 if not auth["refresh_token"] or not self.vault.update(owner, auth):
                     return 409, "已保存授权已失效，请填写账号密码登录。"
-                self.drop_tickets(owner)
             elif not self.vault.bind(owner, auth, saved, account=account):
                 return 409, "该游戏账号无法绑定到当前会话。若已有绑定，请从原会话解绑后再登录。"
+            self.close_ticket(ticket, COMPLETED_LOGIN_LINK)
             if not saved or not had_remembered:
                 self.stop_schedule(owner)
             self.accounts.set_signed_out(owner, False)
@@ -587,6 +611,8 @@ class Bridge:
                 return 200, f"绑定成功。游戏未返回续期令牌，本次仅保留临时登录。请返回{destination}查看大厅。"
             return 200, f"绑定成功。请返回{destination}查看大厅，或发送 /璐茜玛 大厅。"
         finally:
+            if ticket.closed == SUBMITTED_LOGIN_LINK:
+                ticket.closed = FAILED_LOGIN_LINK
             if notice is not None and notice.message is None and self.login_notices.get(owner) is notice:
                 if use_saved:
                     notice.expires = ticket.created + TICKET_TTL

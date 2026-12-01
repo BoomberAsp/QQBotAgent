@@ -1,6 +1,6 @@
 import asyncio,hashlib,io,json,os,socket,tempfile,time,unittest
 from pathlib import Path
-from unittest.mock import patch,AsyncMock
+from unittest.mock import patch,AsyncMock,MagicMock
 from PIL import Image
 from agent import media_ledger as ledger
 from agent import media_tools as media
@@ -187,8 +187,8 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
      await download("https://images.example/a", {"blocked.example"},
                     report=lambda stage, **details: reports.append((stage, details)))
     self.assertEqual(calls, ["https://images.example/a"])
-    self.assertEqual([stage for stage, _ in reports], ["http_response", "url_rejected"])
-    self.assertEqual(reports[1][1]["hop"], 1)
+    self.assertEqual([stage for stage, _ in reports], ["request", "http_response", "url_rejected"])
+    self.assertEqual(reports[-1][1]["hop"], 1)
  async def test_stream_limit_without_length(self):
   from lib.media_download import download
   class Content:
@@ -203,5 +203,62 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
    def get(self,*a,**k):return Response()
   with patch('aiohttp.ClientSession',return_value=Session()),patch('aiohttp.TCPConnector'):
    with self.assertRaises(MediaError):await download('https://images.example/a', max_bytes=10)
+
+
+class ProxiedTransportTests(unittest.IsolatedAsyncioTestCase):
+    def response(self, body=b"", *, status=200, headers=None):
+        chunks = MagicMock()
+        async def iter_chunks(_):
+            yield body
+        chunks.iter_chunked = iter_chunks
+        response = MagicMock(status=status, headers=headers or {}, content_length=len(body), content=chunks)
+        response.__aenter__ = AsyncMock(return_value=response)
+        return response
+
+    def dns_response(self, *addresses):
+        return self.response(json.dumps({
+            "Status": 0,
+            "Answer": [{"type": 1, "data": address} for address in addresses],
+        }).encode())
+
+    async def test_proxy_pins_each_redirect_and_preserves_origin_tls(self):
+        from lib.media_download import download
+
+        session = MagicMock()
+        session.__aenter__ = AsyncMock(return_value=session)
+        session.get.side_effect = [
+            self.dns_response("172.64.145.17"),
+            self.response(status=302, headers={"Location": "https://cdn.example/image.jpg"}),
+            self.dns_response("104.18.42.239"),
+            self.response(b"picture", headers={"Content-Type": "image/jpeg"}),
+        ]
+        proxy = "http://127.0.0.1:1081"
+        with (patch.dict(os.environ, MEDIA_DOWNLOAD_PROXY=proxy),
+              patch("aiohttp.ClientSession", return_value=session), patch("aiohttp.TCPConnector")):
+            self.assertEqual(await download("https://images.example/start?a=b"),
+                             (b"picture", "image/jpeg", "https://cdn.example/image.jpg"))
+
+        dns, initial, redirect_dns, final = session.get.call_args_list
+        self.assertEqual(dns.kwargs["params"], {"name": "images.example", "type": "A"})
+        self.assertEqual(redirect_dns.kwargs["params"], {"name": "cdn.example", "type": "A"})
+        self.assertEqual(str(initial.args[0]), "https://172.64.145.17/start?a=b")
+        self.assertEqual(str(final.args[0]), "https://104.18.42.239/image.jpg")
+        self.assertEqual(initial.kwargs["server_hostname"], "images.example")
+        self.assertEqual(final.kwargs["headers"]["Host"], "cdn.example")
+        self.assertTrue(all(str(call.kwargs["proxy"]) == proxy and not call.kwargs["allow_redirects"]
+                            for call in session.get.call_args_list))
+
+    async def test_proxy_blocks_nonpublic_dns_result_before_opening_target_tunnel(self):
+        from lib.media_download import download
+
+        session = MagicMock()
+        session.__aenter__ = AsyncMock(return_value=session)
+        session.get.return_value = self.dns_response("172.64.145.17", "10.0.0.1")
+        with (patch.dict(os.environ, MEDIA_DOWNLOAD_PROXY="http://127.0.0.1:1081"),
+              patch("aiohttp.ClientSession", return_value=session), patch("aiohttp.TCPConnector")):
+            with self.assertRaisesRegex(MediaError, "禁止访问非公网地址"):
+                await download("https://images.example/start")
+        session.get.assert_called_once()
+        self.assertEqual(session.get.call_args.kwargs["params"]["name"], "images.example")
 
 if __name__=='__main__':unittest.main()
