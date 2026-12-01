@@ -209,7 +209,14 @@ def _image_search_results(query, *, report=None):
 
 async def search_images(query="", limit=4):
     """Find direct image candidates before source-only pages."""
-    return await _search_images(query, limit)
+    result = await _search_images(query, limit)
+    if result.startswith("["):
+        from .image_jobs import current_selection
+        selection = current_selection.get()
+        if selection is not None:
+            selection.search_query = query.strip()
+            selection.remember_candidates(result)
+    return result
 
 
 async def _search_images(query, limit, *, delivery_scope=None):
@@ -263,6 +270,8 @@ async def _search_images(query, limit, *, delivery_scope=None):
             for entry in candidates:
                 if "image_url" in entry:
                     entry["candidate_id"] = ledger.candidate(scope, entry["image_url"])
+            from .conversation_events import remember_image_search
+            remember_image_search(query, candidates)
             outcome = "direct_candidates" if direct else "source_only"
             return _finish(report, outcome, json.dumps(candidates, ensure_ascii=False),
                            returned=len(candidates), **stats)
@@ -272,7 +281,12 @@ async def _search_images(query, limit, *, delivery_scope=None):
 
 
 async def discover_images(url=""):
-    return await _discover_scoped_images(url)
+    result = await _discover_scoped_images(url)
+    from .image_jobs import current_selection
+    selection = current_selection.get()
+    if selection is not None:
+        selection.remember_candidates(result)
+    return result
 
 
 async def _discover_scoped_images(url, *, delivery_scope=None):

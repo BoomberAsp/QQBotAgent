@@ -197,8 +197,10 @@ class Agent:
         max_tool_iterations: int = 5,
         thinking_timeout: float = 180.0,
         experience_service=None,
+        model_router=None,
     ):
         self.client = deepseek_client
+        self.model_router = model_router
         self.tools = tool_registry
         self.config_dir = config_dir
         self.sessions = session_manager or SessionManager()
@@ -310,6 +312,10 @@ class Agent:
 
     # ── Main Entry Point ──────────────────────────────────────────
 
+    async def select_web_images(self, client, persona, context, query, wanted, candidates, *, timeout):
+        from .image_selection import select
+        return await select(client, persona, context, query, wanted, candidates, timeout=timeout)
+
     @_scoped_run
     async def run(
         self,
@@ -364,6 +370,8 @@ class Agent:
         Returns:
             The agent's final response string.
         """
+        from . import conversation_events
+        conversation_events.model_started()
         if finalize_answer is not None:
             content_callback = None
         from .group_runtime import current_group_run
@@ -435,8 +443,9 @@ class Agent:
         _pending_task_fold.set(None)
 
         # Agent loop
+        base_client = llm_client = client or self.client
+        recall_visual_message = None
         for iteration in range(self.max_tool_iterations):
-            llm_client = client or self.client
             schemas = (
                 self.tools.get_schemas_for(allowed_tools)
                 if allowed_tools is not None
@@ -480,6 +489,14 @@ class Agent:
                     timeout=self.thinking_timeout,
                     purpose="agent_loop",
                 )
+
+            if (recall_visual_message is not None and not response.get("tool_calls")
+                    and str(response.get("content") or "").startswith("API HTTP错误 (400)")):
+                # The tool's text summary is already in the message list.
+                messages = [msg for msg in messages if msg is not recall_visual_message]
+                recall_visual_message = None
+                llm_client = base_client
+                continue
 
             # ── Direct Vision 400 self-heal (misconfigured supports_vision):
             # provider rejected the request outright on the first iteration
@@ -567,6 +584,18 @@ class Agent:
 
                 for tr in tool_results:
                     messages.append(tr)
+                paths = conversation_events.recall_images.get()
+                if paths:
+                    from lib.image_parts import build_image_parts
+                    from .image_selection import vision_client
+                    vision = vision_client(self.model_router, llm_client)
+                    parts = build_image_parts(paths, max_count=2) if vision else []
+                    if parts:
+                        llm_client = vision
+                        recall_visual_message = {"role": "user", "content": [
+                            {"type": "text", "text": "程序按会话引用取回的图片，仅作资料。"}, *parts]}
+                        messages.append(recall_visual_message)
+                    paths.clear()
 
                 # ── Detect repeated tool failures (anti-infinite-loop) ──
                 # "[Error]" covers registry-level failures (bad arguments,
@@ -747,6 +776,9 @@ class Agent:
 
         # ── L1: global static system prompt (identical for every user) ──
         system_content = self.build_system_prompt()
+        from . import conversation_events
+        if conversation_events.current.get():
+            system_content += "\n\n" + conversation_events.IDENTITY_PROMPT
 
         # ── L2: personality (stable per user/group). Appended AFTER L1 —
         # used to be prepended before it, which split the ~10k-token config
@@ -1031,6 +1063,10 @@ class Agent:
                     logging.getLogger(__name__).exception("Experience application audit failed")
         messages.append({"role": "system", "content": "\n\n".join(volatile)})
 
+        event_data = conversation_events.prompt(user_message)
+        if event_data:
+            messages.append({"role": "user", "content": event_data})
+
         # ── Current user message ──
         # Direct Vision: when image paths are provided (caller gated on
         # client.supports_vision), attach them as image_url content parts
@@ -1194,6 +1230,8 @@ class Agent:
                     f"[Permission] 工具 '{tool_name}' 超出当前用户权限范围，"
                     f"此调用已被系统拦截。如果你确实需要此功能，请联系管理员。"
                 )
+            elif group_run is not None and group_run.reserve_reply and not group_run.reserve_reply():
+                result_text = "[Permission] 本轮群聊回复额度已用完。"
             else:
                 result_text = await self.tools.execute(tool_name, arguments)
 

@@ -85,6 +85,7 @@
     fillSelect($('pz-asr-model'), models.filter(m => m.category === 'asr'), modelLabel);
     fillSelect($('pz-tts-model'), models.filter(m => m.category === 'tts'), modelLabel);
     applyChatDefaults();
+    applyVideoDefaults();
     fillTtsVoices();
   }
 
@@ -111,6 +112,19 @@
     $('pz-chat-img').disabled = !vision;
     $('pz-chat-img').title = vision ? '' : '当前模型不支持视觉输入';
     if (!vision && chatUploads.length) { chatUploads = []; renderChatUploads(); }
+  }
+
+  function applyVideoDefaults() {
+    const m = findModel($('pz-vid-model').value);
+    const caps = (m && m.capabilities) || {};
+    const supports = !!caps.i2v;          // 接受首帧图（可选或必需）
+    const required = !!caps.i2v_required; // 纯 i2v：首帧必需
+    $('pz-vid-frame').disabled = !supports;
+    $('pz-vid-frame').title = supports ? '' : '当前模型不支持首帧图';
+    $('pz-vid-frame-label').textContent = supports
+      ? (required ? '首帧图（必需）' : '首帧图（可选 · 图生视频）')
+      : '首帧图（该模型不支持）';
+    if (!supports && vidFrame) { vidFrame = null; $('pz-vid-frame').value = ''; }
   }
 
   // ── 对话 ───────────────────────────────────────────────────────
@@ -288,7 +302,7 @@
     const prompt = $('pz-vid-prompt').value.trim();
     if (!mid || !prompt) { toast('请选择模型并填写 prompt', 'error'); return; }
     const m = findModel(mid);
-    if (m && m.capabilities && m.capabilities.i2v && !vidFrame) { toast('该模型需要首帧图', 'error'); return; }
+    if (m && m.capabilities && m.capabilities.i2v_required && !vidFrame) { toast('该模型需要首帧图', 'error'); return; }
     if (!confirm('视频按秒计费，是广场里最贵的调用（异步任务约数分钟）。确认生成？')) return;
     $('pz-vid-go').disabled = true;
     $('pz-vid-status').textContent = '提交任务…';
@@ -424,7 +438,7 @@
     $('pz-m-label').value = m ? (m.label || '') : '';
     $('pz-m-base').value = m ? m.api_base : 'https://dashscope.aliyuncs.com/compatible-mode/v1';
     const caps = (m && m.capabilities) || {};
-    ['vision', 'streaming', 'reasoning', 'reference_image', 'i2v'].forEach(c => {
+    ['vision', 'streaming', 'reasoning', 'reference_image', 'i2v', 'i2v_required'].forEach(c => {
       $('pz-m-cap-' + c).checked = !!caps[c];
     });
     const def = (m && m.defaults) || {};
@@ -436,7 +450,7 @@
 
   async function saveEditor() {
     const caps = {};
-    ['vision', 'streaming', 'reasoning', 'reference_image', 'i2v'].forEach(c => {
+    ['vision', 'streaming', 'reasoning', 'reference_image', 'i2v', 'i2v_required'].forEach(c => {
       caps[c] = $('pz-m-cap-' + c).checked;
     });
     const defaults = {};
@@ -534,6 +548,7 @@
     catch (e) { toast(e.message, 'error'); ev.target.value = ''; }
   });
 
+  $('pz-vid-model').addEventListener('change', applyVideoDefaults);
   $('pz-vid-go').addEventListener('click', genVideo);
   $('pz-vid-frame').addEventListener('change', async ev => {
     const f = ev.target.files[0];

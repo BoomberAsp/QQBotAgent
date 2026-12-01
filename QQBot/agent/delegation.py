@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, List, Optional, Set
 # recall_asset: 找回影音记忆（P5，§8.2）——检索 asset_memory 文本卡并重发
 #   二进制（或让角色凭文本描述已淡去的原件）。同为角色面专属。
 SOCIAL_TOOLS: frozenset = frozenset(
-    {"delegate_task", "give_gift", "create_image", "send_voice", "recall_asset", "send_sticker", "search_images", "fetch_image", "discover_images"}
+    {"delegate_task", "give_gift", "create_image", "send_voice", "recall_asset", "send_sticker", "search_images", "fetch_image", "discover_images", "recall_conversation_event"}
 )
 
 DEFAULT_TASK_TIMEOUT = 240.0

@@ -471,6 +471,34 @@ async def reply(bot, event, result: dict, image_segment, actor: Actor) -> None:
         watcher.add_done_callback(WATCHERS.discard)
 
 
+async def execute_command(bot, event, actor, image_segment, build_view):
+    result = await call_service(command_text(event), *actor)
+    await reply(bot, event, result, image_segment, actor)
+
+    from agent import conversation_events as events
+    from agent import turn
+    from agent.group_runtime import get_store
+    from agent.group_state import scope_for
+
+    view = build_view(bot, event)
+    if view.is_group:
+        scope = scope_for(view)
+        generation = get_store().group(scope)["generation"]
+    else:
+        scope = turn._view_scope(view)
+        generation = turn._private_event_generation(view, scope)
+    context = events.context_for(view, scope, generation)
+    if result.get("job"):
+        summary = "已返回任务进度指引。"
+    elif result.get("approval"):
+        summary = "已返回操作确认提示。"
+    elif result.get("login_url") or result.get("trial_url"):
+        summary = "已返回身份验证指引。"
+    else:
+        summary = "已返回服务回执。"
+    events.record("command", "/璐茜玛。" + summary, context=context)
+
+
 @matcher.handle()
 async def handle_onebot(bot: OneBot, event: PrivateMessageEvent | OneBotGroup):
     if str(event.user_id) == str(bot.self_id):
@@ -481,8 +509,8 @@ async def handle_onebot(bot: OneBot, event: PrivateMessageEvent | OneBotGroup):
         if not event.is_tome() and not at_bot:
             return
         actor = (*actor, str(event.group_id))
-    result = await call_service(command_text(event), *actor)
-    await reply(bot, event, result, OneBotSegment.image, actor)
+    from adapters.onebot import build_view
+    await execute_command(bot, event, actor, OneBotSegment.image, build_view)
 
 
 @matcher.handle()
@@ -494,5 +522,5 @@ async def handle_official(bot: OfficialBot, event: C2CMessageCreateEvent | Group
             if not event.group_openid or not (event.is_tome() or isinstance(event, GroupAtMessageCreateEvent)):
                 return
             actor = (*actor, event.group_openid)
-        result = await call_service(command_text(event), *actor)
-        await reply(bot, event, result, OfficialSegment.file_image, actor)
+        from adapters.qq_official import build_view
+        await execute_command(bot, event, actor, OfficialSegment.file_image, build_view)

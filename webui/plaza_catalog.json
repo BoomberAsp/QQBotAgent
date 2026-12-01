@@ -187,9 +187,9 @@
       "label": "万相3.0 视频生成",
       "endpoint_kind": "dashscope-video-async",
       "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
-      "capabilities": {"i2v": false},
+      "capabilities": {"i2v": true, "i2v_required": false},
       "defaults": {"resolution": "720P", "duration": 5},
-      "notes": "异步任务（提交→轮询→下载），按秒计费，最贵；如支持图生视频请在面板开启 i2v"
+      "notes": "文生视频 + 可选首帧图（i2v）双模；异步任务（提交→轮询→下载），按秒计费，最贵"
     },
     {
       "id": "happyhorse-1.1-t2v",
@@ -207,9 +207,9 @@
       "label": "HappyHorse1.1 图生视频",
       "endpoint_kind": "dashscope-video-async",
       "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
-      "capabilities": {"i2v": true},
+      "capabilities": {"i2v": true, "i2v_required": true},
       "defaults": {"resolution": "720P", "duration": 5},
-      "notes": "首帧图驱动（input.img_url）；异步任务，按秒计费"
+      "notes": "首帧图驱动（input.img_url），首帧必需；异步任务，按秒计费"
     },
     {
       "id": "happyhorse-1.1-r2v",
@@ -217,9 +217,9 @@
       "label": "HappyHorse1.1 参考生视频",
       "endpoint_kind": "dashscope-video-async",
       "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
-      "capabilities": {"i2v": true},
+      "capabilities": {"i2v": true, "i2v_required": true},
       "defaults": {"resolution": "720P", "duration": 5},
-      "notes": "参考图驱动主体一致性；当前按首帧图(input.img_url)提交，参考图字段名以实际 API 为准，如报错请在面板调整或反馈"
+      "notes": "参考图驱动主体一致性，参考图必需；当前按首帧图(input.img_url)提交，参考图字段名以实际 API 为准，如报错请在面板调整或反馈"
     },
     {
       "id": "qwen-audio-3.0-asr-flash",

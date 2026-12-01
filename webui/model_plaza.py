@@ -885,9 +885,11 @@ async def video(payload: VideoPayload):
     running = sum(1 for j in _VIDEO_JOBS.values() if j.get("state") == "running")
     if running >= VIDEO_MAX_RUNNING:
         return _err(f"已有 {running} 个视频任务在跑，请等待完成")
+    # i2v=接受首帧图（可选，t2v+i2v 双模如 wan3.0-video）；i2v_required=首帧图必需（纯 i2v）
+    caps = entry.get("capabilities", {})
     img_data_uri = ""
     if payload.first_frame_upload_id:
-        if not entry.get("capabilities", {}).get("i2v"):
+        if not caps.get("i2v"):
             return _err(f"模型 {entry['id']} 不支持首帧图（非 i2v）")
         p = _upload_path(payload.first_frame_upload_id)
         if p is None or p.suffix.lower() not in _IMAGE_EXTS:
@@ -897,7 +899,7 @@ async def video(payload: VideoPayload):
                                                   p.suffix.lstrip("."))
         img_data_uri = f"data:image/{mime};base64," + \
             base64.b64encode(data).decode("utf-8")
-    elif entry.get("capabilities", {}).get("i2v"):
+    elif caps.get("i2v_required"):
         return _err("该模型是图生视频（i2v），必须上传首帧图")
     defaults = entry.get("defaults") or {}
     parameters = {}

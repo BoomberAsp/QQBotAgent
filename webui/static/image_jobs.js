@@ -4,7 +4,8 @@
     const labels = {
         working: "处理中", ready: "可发送", no_images: "没有可发送的图片", interrupted: "已中断",
         sending: "发送中", sent: "平台已确认", send_failed: "投递未完成", uncertain: "判定不确定",
-        queued: "待取图", download_failed: "取图失败", reviewing: "视觉判定中", pass: "通过",
+        queued: "待取图", download_failed: "取图失败", downloaded: "已下载，等待选图",
+        reviewing: "选图中", pass: "已选中",
         skip: "已跳过", duplicate: "重复图片", not_processed: "未继续处理", ineligible: "处理规则已变化",
     };
 
@@ -23,7 +24,8 @@
             const entry = document.createElement("li");
             const description = document.createElement("p");
             description.textContent = [labels[item.state], item.delivery === 'uncertain' ? '投递结果未确认' : labels[item.delivery],
-                item.source_host, item.reason]
+                item.display_order && "展示第 " + item.display_order + " 张",
+                item.source_host, item.description, item.reason]
                 .filter(Boolean).join(" · ");
             entry.append(description);
             if (item.preview) {

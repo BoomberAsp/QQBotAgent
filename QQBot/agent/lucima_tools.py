@@ -121,8 +121,8 @@ def lucima_private_turn(view, sender):
     return proposal_turn(view, sender, group=False, allowed=True, valid=lambda: True)
 
 
-def lucima_group_turn(view, sender, *, direct, valid):
-    return proposal_turn(view, sender, group=True, allowed=direct, valid=valid)
+def lucima_group_turn(view, sender, *, valid):
+    return proposal_turn(view, sender, group=True, allowed=True, valid=valid)
 
 
 def lucima_tool_names() -> set[str]:

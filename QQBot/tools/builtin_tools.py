@@ -172,6 +172,11 @@ def _archive_tool_result(tool: str, query: str, content: str, raw=None) -> str:
         )
         if not archive_id:
             return ""
+        try:
+            from agent.conversation_events import remember_search
+        except ImportError:
+            from QQBot.agent.conversation_events import remember_search
+        remember_search(archive_id, tool, query, content, raw)
         return (
             f"\n\n[存档] id: {archive_id} — 完整结果已存档（7天内有效），"
             "可调用 recall_search_result 工具取回全文"

@@ -362,7 +362,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         asked.text = "璐茜玛能做什么"
         follow = view(message="follow")
         follow.mentioned = False
-        follow.text = "签到"
+        follow.text = "帮我签到"
+        self.store.configure(scope_for(asked), mode="natural", receive_all=True)
         explicit = view(message="reply", reply_to_bot=True)
         explicit.mentioned = False
         explicit.platform = "onebot"
@@ -377,9 +378,9 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("lucima_rewards", allowed_tools)
                 await registry.execute("lucima_rewards", {"operation": "mail"})
                 return ""
-            self.assertNotIn("lucima_rewards", allowed_tools)
+            self.assertIn("lucima_rewards", allowed_tools)
             await registry.execute("lucima_rewards", {"operation": "signin"})
-            return "发起操作请先 @ 机器人。"
+            return ""
 
         self.fake.agent.run = model
         with patch.dict("os.environ", {"LUCIMA_INTERNAL_TOKEN": "test-only"}):
@@ -387,9 +388,12 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 await runtime.run_group_turn(asked, self.sender)
                 self.assertIn("可以签到", self.sender.send_group_text.await_args.args[0])
                 await runtime.run_group_turn(follow, self.sender)
-                bridge.assert_not_awaited()
+                bridge.assert_awaited_once_with(("qq_official", "bot", "a", "follow", "g"),
+                                                "signin", "", propose=True)
+                self.assertIn(f"/璐茜玛 执行 {ticket}", self.sender.send_group_text.await_args.args[0])
                 await runtime.run_group_turn(explicit, self.sender)
-        bridge.assert_awaited_once_with(("onebot", "bot", "a", "reply", "g"), "mail", "", propose=True)
+        self.assertEqual(bridge.await_count, 2)
+        bridge.assert_awaited_with(("onebot", "bot", "a", "reply", "g"), "mail", "", propose=True)
         self.assertIn(f"/璐茜玛 执行 {ticket}", self.sender.send_group_text.await_args.args[0])
         self.assertIn(f"/璐茜玛 放弃 {ticket}", self.sender.send_group_text.await_args.args[0])
 
@@ -580,6 +584,41 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.calls[0].autonomous)
         self.fake._model_router.flash_client.chat_completion.assert_not_awaited()
         self.sender.send_group_text.assert_awaited_once()
+
+    async def test_group_tool_permissions_match_in_direct_natural_and_follow_turns(self):
+        from agent import media_ledger
+
+        self.enterContext(patch.dict("os.environ", {"MEDIA_DATA_ROOT": str(self.store.root / "test-media")}))
+        media_ledger.set_policy({"auto_global_seconds": 0}, 0)
+        room = scope_for(view())
+        self.store.configure(room, mode="natural", receive_all=True, cooldown=0)
+        menus = []
+
+        async def model(*_, allowed_tools, **kwargs):
+            menus.append(set(allowed_tools))
+            return "群内回答"
+
+        self.fake.agent.run = model
+        await runtime.run_group_turn(view(message="direct"), self.sender)
+        natural = view(message="natural")
+        natural.mentioned = False
+        await runtime.run_group_turn(natural, self.sender)
+
+        self.store.configure(room, mode="follow")
+        await runtime.run_group_turn(view(message="follow-anchor"), self.sender)
+        followed = view(message="follow")
+        followed.mentioned = False
+        await runtime.run_group_turn(followed, self.sender)
+
+        self.assertEqual(len(menus), 4)
+        self.assertTrue({"delegate_task", "search_images", "discover_images", "fetch_image", "send_sticker"} <= menus[0])
+        self.assertTrue(all(menu == menus[0] for menu in menus[1:]))
+        self.store.configure(room, features={"image": False})
+        await runtime.run_group_turn(view(message="disable-anchor"), self.sender)
+        followed.message_id = "disabled-follow"
+        await runtime.run_group_turn(followed, self.sender)
+        self.assertEqual(menus[-2], menus[-1])
+        self.assertFalse({"search_images", "discover_images", "fetch_image", "send_sticker"} & menus[-1])
 
     async def test_silence_does_not_send_commit_or_consume_quota(self):
         v=view();v.mentioned=False;v.text='普通聊天'
@@ -1084,6 +1123,12 @@ class PromptTests(unittest.IsolatedAsyncioTestCase):
                 calls[0]['function']['name']='get_time'
                 await a._execute_tool_calls(calls,Session(user_id='group'),'group',{'get_time'})
                 registry.execute.assert_not_awaited()
+                run.valid = lambda: True
+                run.reserve_reply = MagicMock(return_value=False)
+                result = await a._execute_tool_calls(calls, Session(user_id='group'), 'group', {'get_time'})
+                run.reserve_reply.assert_called_once_with()
+                registry.execute.assert_not_awaited()
+                self.assertIn("群聊回复额度", str(result))
             finally:
                 runtime.current_group_run.reset(tok)
 

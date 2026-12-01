@@ -24,7 +24,7 @@ class LucimaProposalToolsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("Lucima QQ 使用手册", overview)
                 self.assertFalse(turn.proposed)
             view.is_group, view.group_id = True, "room"
-            with lucima_group_turn(view, sender, direct=True, valid=lambda: True) as turn:
+            with lucima_group_turn(view, sender, valid=lambda: True) as turn:
                 self.assertIn("lucima_manual", lucima_tool_names())
                 topic = await self.registry.execute("lucima_manual", {"topic": "托管"})
                 self.assertIn("/lucima 托管 动力转换 20:00", topic)

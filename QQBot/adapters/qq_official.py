@@ -562,6 +562,10 @@ def build_view(bot: QQBot, event: QQMessageEvent) -> InboundMessage:
         mentioned=not is_group or mentioned,
         explicit_mention=mentioned,
         other_mentions=other_mentions,
+        sender_name=(getattr(author, "member_nickname", None) or getattr(author, "username", None) or ""),
+        mentioned_names=tuple((item.member_openid, item.username) for item in (getattr(event, "mentions", None) or ())
+                              if getattr(item, "member_openid", None) and getattr(item, "username", None)
+                              and not getattr(item, "is_you", False)),
         received_at=(event.timestamp.timestamp() if hasattr(getattr(event,"timestamp",None),"timestamp") else __import__("time").time()),
         actor_role=str(getattr(author, "member_role", "member")),
         author_is_bot=bool(getattr(author, "bot", False)),

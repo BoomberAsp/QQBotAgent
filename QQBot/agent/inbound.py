@@ -90,6 +90,8 @@ class InboundMessage:
     is_sticker: bool = False
     explicit_mention: bool | None = None
     other_mentions: tuple[str, ...] = ()  # display names, empty when QQ only identifies the target
+    sender_name: str = ""
+    mentioned_names: tuple[tuple[str, str], ...] = ()
 
     @property
     def addressed_elsewhere(self) -> bool:
