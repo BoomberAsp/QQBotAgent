@@ -1,5 +1,6 @@
 /* Browser adapter for the packaged Lucima UI. */
 (() => {
+  window.LUCIMA_WEB_TRIAL = true;
   const nativeFetch = window.fetch.bind(window);
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   let taskStatus;
@@ -20,6 +21,10 @@
   window.fetch = async (input, options) => {
     if (typeof input !== "string" || !input.startsWith("/api/")) return nativeFetch(input, options);
     const path = input.split("?")[0];
+    // A browser with an older frontend still needs a finished updater response.
+    if (path === "/api/update/check" || path === "/api/update/status") {
+      return json({checked: true, checking: false, available: false, forced: false});
+    }
     if (options?.method?.toUpperCase() === "POST") {
       const body = typeof options.body === "string" ? JSON.parse(options.body) : {};
       if (path === "/api/equipment-filter/export") {
@@ -34,7 +39,7 @@
         if (!response.ok) return response;
         return download("璐茜玛日志.txt", new Blob([await response.text()], {type: "text/plain"}));
       }
-      if (["/api/update/check", "/api/resources/check"].includes(path)) return json({ok: true, state: "idle"});
+      if (path === "/api/resources/check") return json({ok: true, state: "idle"});
     }
 
     let response = await nativeFetch("/app" + input, options);

@@ -14,3 +14,5 @@ button { width: 100%; border: 0; border-radius: 0.4rem; padding: 0.75rem; backgr
 button:disabled { opacity: 0.65; }
 .saved-login { margin: 1rem 0; padding: 0.85rem; background: #e8f2ed; border-radius: 0.6rem; }
 .saved-login p { margin: 0 0 0.65rem; overflow-wrap: anywhere; }
+.trial-recovery { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid #d7e3dd; }
+.trial-recovery-button { display: block; background: white; color: #14533e; border: 1px solid #779186; }
