@@ -8,36 +8,55 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from . import config
+from lucima_bridge.trial_access import admin_credential
 
 router = APIRouter()
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{16}\Z")
 
 
 def failure(message, status=503):
-    return JSONResponse({"detail": message}, status_code=status)
+    return JSONResponse({"detail": message}, status_code=status, headers={"Cache-Control": "no-store"})
 
 
 async def bridge_request(method, suffix="", payload=None):
-    token = os.environ.get("LUCIMA_TRIAL_ADMIN_TOKEN") or config.bot_env("LUCIMA_TRIAL_ADMIN_TOKEN")
+    explicit = os.environ.get("LUCIMA_TRIAL_ADMIN_TOKEN") or config.bot_env("LUCIMA_TRIAL_ADMIN_TOKEN")
+    internal = os.environ.get("LUCIMA_INTERNAL_TOKEN") or config.bot_env("LUCIMA_INTERNAL_TOKEN")
+    token = admin_credential(explicit, internal)
     base = os.environ.get("LUCIMA_INTERNAL_URL") or config.bot_env("LUCIMA_INTERNAL_URL", "http://127.0.0.1:8092")
-    parsed = urlsplit(base)
-    if (len(token) < 32 or parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "::1"}
-            or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/")):
-        return failure("请为管理面板与桥接服务配置同一个体验管理密钥。")
+    if not token:
+        return failure("管理面板无法读取有效的 Lucima 内部令牌或体验管理密钥。")
+    try:
+        parsed = urlsplit(base)
+        loopback = parsed.hostname in {"127.0.0.1", "::1"} and parsed.port != 0
+    except ValueError:
+        loopback = False
+    if (not loopback or parsed.scheme != "http" or parsed.username or parsed.password or parsed.query
+            or parsed.fragment or parsed.path not in ("", "/")):
+        return failure("体验管理需要同机的 Lucima 回环地址。请检查 LUCIMA_INTERNAL_URL。")
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=6) as client:
             response = await client.request(method, base.rstrip("/") + "/internal/trial/invites" + suffix,
                                             json=payload, headers={"Authorization": "Bearer " + token})
         if response.status_code == 403:
-            return failure("桥接服务拒绝管理请求，请核对体验管理密钥。")
+            return failure("桥接服务拒绝邀请码管理。请确认两端版本一致，并核对两端配置的内部令牌或体验管理密钥。")
         return JSONResponse(response.json(), status_code=response.status_code, headers={"Cache-Control": "no-store"})
     except (httpx.HTTPError, ValueError):
         return failure("暂时无法连接璐茜玛桥接服务。")
 
 
 def mutation_origin(request):
-    origin = urlsplit(request.headers.get("Origin", ""))
-    return origin.scheme in {"https", "http"} and origin.netloc == request.url.netloc
+    try:
+        origin = urlsplit(request.headers.get("Origin", ""))
+    except ValueError:
+        return False
+    if (origin.scheme not in {"https", "http"} or not origin.hostname or origin.username or origin.password
+            or origin.path or origin.query or origin.fragment):
+        return False
+    fetch_site = request.headers.get("Sec-Fetch-Site")
+    if fetch_site is not None:
+        # The browser generates this header; a reverse proxy may replace Host.
+        return fetch_site == "same-origin"
+    return origin.netloc == request.url.netloc
 
 
 @router.get("/lucima-trial")

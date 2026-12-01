@@ -14,6 +14,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
 from .service import COMPLETED_LOGIN_LINK, TICKET_TTL, WebJob, read_auth
+from .trial_access import admin_credential
 from .trial import CONFIRMATIONS, ERROR_EXPIRED, LOCAL_POSTS, TRIAL_COOKIE, TRIAL_GATE_TTL, TRIAL_SESSION_TTL, TRIAL_TOKEN, Session
 
 router = APIRouter()
@@ -358,11 +359,11 @@ async def app_api(request: Request, name: str):
 
 
 def admin_allowed(request):
-    if not request.client or request.client.host not in {"127.0.0.1", "::1", "testclient"}:
+    if not request.client or request.client.host not in {"127.0.0.1", "::1"}:
         return False
-    token = os.environ.get("LUCIMA_TRIAL_ADMIN_TOKEN", "")
-    return bool(token and len(token) >= 32 and hmac.compare_digest(
-        request.headers.get("Authorization", ""), "Bearer " + token))
+    internal = request.app.state.internal_token.decode()
+    token = admin_credential(os.environ.get("LUCIMA_TRIAL_ADMIN_TOKEN", ""), internal)
+    return bool(token and hmac.compare_digest(request.headers.get("Authorization", ""), "Bearer " + token))
 
 
 @router.api_route("/internal/trial/invites", methods=["GET", "POST"])
@@ -376,7 +377,7 @@ async def invites(request: Request):
     note = data.get("note", "")
     if not isinstance(note, str) or len(note) > 120 or any(ord(char) < 32 for char in note):
         return error(400, "备注格式无效。")
-    return app.invites.create(note.strip())
+    return JSONResponse(app.invites.create(note.strip()), headers={"Cache-Control": "no-store"})
 
 
 @router.delete("/internal/trial/invites/{identifier}")
