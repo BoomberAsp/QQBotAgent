@@ -361,6 +361,8 @@ def build_view(bot: Bot, event: MessageEvent) -> InboundMessage:
         author = str(getattr(getattr(reply, "sender", None), "user_id", "") or "")
     explicit_mention, other_mentions = _group_mentions(event) if is_group else (False, ())
     media_segments = [seg.type for seg in event.message if seg.type not in {"at", "text", "reply"}]
+    author_display = getattr(event, "sender", None)
+    card = getattr(author_display, "card", "") if is_group else ""
     return InboundMessage(
         user_id=str(event.user_id),
         is_group=is_group,
@@ -371,6 +373,7 @@ def build_view(bot: Bot, event: MessageEvent) -> InboundMessage:
         mentioned=not is_group or explicit_mention or event.is_tome(),
         explicit_mention=explicit_mention,
         other_mentions=other_mentions,
+        sender_name=card or getattr(author_display, "nickname", "") or "",
         reply_context="" if is_group else build_reply_context(event),
         reply_message_id=reply_id,
         reply_author_id=author,

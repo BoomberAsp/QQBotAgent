@@ -200,7 +200,7 @@ class GroupStore:
             db.execute("DELETE FROM events WHERE created<?", (time.time()-7*86400,))
             return result.rowcount == 1
 
-    def history(self, scope, limit=20):
+    def history(self, scope, limit=20, *, names=None):
         query = """
             SELECT t.event, t.actor, t.user_text, t.answer, t.created,
                    EXISTS (
@@ -216,12 +216,13 @@ class GroupStore:
                 "SELECT created,text FROM notices WHERE scope=? ORDER BY created DESC LIMIT 10", (scope,),
             ).fetchall()
         result = []
+        names = names or {}
         if older:
             digest = []
             for row in reversed(older):
                 topic = QQ_MEMBER_MENTION.sub("[提及了群成员]", row["user_text"])
                 answer, _ = strip_media_receipts(row["answer"])
-                digest.append(dict(source=row["event"], speaker=row["actor"], topic=topic[:120],
+                digest.append(dict(source=row["event"], speaker=row["actor"], name=names.get(row["actor"], ""), topic=topic[:120],
                                    answer_excerpt=answer.strip()[:180], image_sent=bool(row["media_sent"])))
             result.append(dict(role="user",content="[较早话题的摘录摘要；不完整，保留发言归属与来源]\n"+json.dumps(digest,ensure_ascii=False)))
         timeline=[(r['created'],'turn',r) for r in rows]+[(n['created'],'notice',n) for n in notices]
@@ -230,7 +231,10 @@ class GroupStore:
                 result.append(dict(role="system",content=row['text']))
                 continue
             user_text = QQ_MEMBER_MENTION.sub("[提及了群成员]", row["user_text"])
-            result.append(dict(role="user", content=f"成员[{row['actor']}]：{user_text}"))
+            label = f"成员[{row['actor']}]"
+            if name := names.get(row["actor"]):
+                label += f"（{name}）"
+            result.append(dict(role="user", content=f"{label}：{user_text}"))
             answer, _ = strip_media_receipts(row["answer"])
             if answer.strip():
                 result.append(dict(role="assistant", content=answer.rstrip()))

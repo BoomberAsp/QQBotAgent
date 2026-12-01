@@ -141,7 +141,7 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
    self.assertIn("图片黑名单", await image_jobs.fetch_image("https://blocked.example/a"))
    self.assertIn("属于其他会话", await image_jobs.fetch_image(candidate_id=foreign))
    self.assertFalse(selection.candidates)
-   self.assertIn("自动检查", await image_jobs.fetch_image(candidate_id=owned))
+   self.assertIn("看图选择", await image_jobs.fetch_image(candidate_id=owned))
    self.assertEqual(list(selection.candidates), ["https://images.example/a"])
   self.assertIn("没有可发送图片的聊天回合", await image_jobs.fetch_image(candidate_id=owned))
 

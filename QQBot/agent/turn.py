@@ -1330,6 +1330,7 @@ _asset_memory = AssetMemory(base_dir=_ASSETS_DIR)
 
 agent = Agent(
     deepseek_client=_model_router.reasoning_client,
+    model_router=_model_router,
     tool_registry=_tool_registry,
     config_dir=_CONFIG_DIR,
     session_manager=_session_manager,
@@ -2536,13 +2537,34 @@ def _stream_delivery(kind: str) -> None:
         pass
 
 
-async def _run_private_image_job(view, scope, sender, request, *, selected=()):
-    from . import image_jobs
+async def _run_private_image_job(view, scope, sender, request, *, selected=(), preferred=None):
+    from . import conversation_events, image_jobs, image_selection
+
+    persona = json.loads(scope)[2]
+    persona_text = get_character_registry().load(persona) or ""
+    session = _special_sessions.get_active(view.user_id)
+    if session is None and hasattr(_session_manager, "get_or_create"):
+        session = _session_manager.get_or_create(view.user_id)
+    context = {"用户原话": conversation_events.clean(view.text, 1200),
+               "历史": image_selection.history_excerpt(getattr(session, "context", [])),
+               "近期事件": conversation_events.prompt(view.text)}
+
+    async def pick(job, candidates):
+        client = image_selection.vision_client(_model_router, preferred)
+        return await agent.select_web_images(client, persona_text, context, job["query"], job["wanted"],
+                                             candidates, timeout=image_jobs.REVIEW_TIMEOUT)
 
     async def receipt(text, rows):
         await _send_receipt_kb(text, rows, sender=sender, label="image_job")
 
-    await image_jobs.handle_private_turn(view, scope, sender, receipt, request, selected=selected)
+    event_context = conversation_events.current.get()
+    generation = event_context.generation if event_context else _private_event_generation(view, scope)
+
+    def valid():
+        return _view_scope(view) == scope and _private_event_generation(view, scope) == generation
+
+    await image_jobs.handle_private_turn(view, scope, sender, receipt, request, selected=selected, pick=pick,
+                                         generation=generation, still_current=valid)
 
 
 async def run_agent_turn(view: InboundMessage):
@@ -2577,6 +2599,11 @@ async def run_agent_turn(view: InboundMessage):
         await _safe_send(f"{_short} 正在处理你的上一条消息，请稍等~")
         return
     _user_busy.add(user_id)
+    from . import conversation_events
+    context = conversation_events.context_for(view, scope, _private_event_generation(view, scope))
+    context_token = conversation_events.current.set(context)
+    images_token = conversation_events.recall_images.set([])
+    command_token = conversation_events.begin_command(view.text)
     try:
         from . import image_jobs
         from .lucima_tools import lucima_private_turn
@@ -2588,7 +2615,16 @@ async def run_agent_turn(view: InboundMessage):
         with lucima_private_turn(view, sender), image_jobs.collect_candidates():
             return await handle_agent_turn(view)
     finally:
-        _user_busy.discard(user_id)
+        try:
+            if conversation_events.has_command_receipt():
+                final_scope = _view_scope(view)
+                final_context = context.in_scope(final_scope, _private_event_generation(view, final_scope))
+                conversation_events.finish_command(final_context)
+        finally:
+            conversation_events.command_capture.reset(command_token)
+            conversation_events.recall_images.reset(images_token)
+            conversation_events.current.reset(context_token)
+            _user_busy.discard(user_id)
 
 
 def _survey_prompt_hint(view):
@@ -2597,6 +2633,17 @@ def _survey_prompt_hint(view):
         return prompt_hint(view)
     except Exception:
         return ""
+
+
+def _private_event_generation(view, scope):
+    import sqlite3
+    cognition = getattr(_profile_manager, "cognition", None)
+    if cognition is not None:
+        try:
+            return cognition.generation(view.user_id, scope)
+        except (OSError, sqlite3.Error):
+            pass
+    return 0
 
 
 def _view_scope(view):
@@ -2928,8 +2975,10 @@ async def handle_agent_turn(view: InboundMessage):
     if ordinal is not None:
         attachments = image_context.select(attachments, ordinal)
         if not attachments:
-            await _safe_send("我没对上你说的第几张，引用一下那张图？")
-            return
+            from .conversation_events import has_sent_images
+            if not has_sent_images():
+                await _safe_send("我没对上你说的第几张，引用一下那张图？")
+                return
     active_special = _special_sessions.get_active(user_id)
     active_metadata = (active_special.metadata or {}) if active_special else {}
     active_kind = active_metadata.get("kind")
@@ -3413,7 +3462,7 @@ async def handle_agent_turn(view: InboundMessage):
             if streamer is not None:
                 await streamer.close()
             await _run_private_image_job(view, current_scope.get(), _sdr, selection.request(view.text),
-                                         selected=tuple(selection.candidates.values()))
+                                         selected=tuple(selection.candidates.values()), preferred=client)
             return
 
         # ── Revoicing layer (Bond-System-Design.md §3.3) ──
@@ -3953,6 +4002,13 @@ async def _safe_send(message, max_retries: int = 2, sender=None):
                 await s.send_progress(message.text, immediate=message.immediate)
             else:
                 await s.send_text(message)
+            from .conversation_events import observe_command
+            if isinstance(message, str):
+                observe_command(message)
+            elif isinstance(message, OutKeyboard):
+                observe_command(message.markdown)
+            elif isinstance(message, OutMarkdown):
+                observe_command(message.text)
             return True
         except SendFailed as e:
             last_error = e
@@ -7428,12 +7484,20 @@ except ValueError:
 from .group_resources import group_media as _group_media
 _tool_registry.register("group_media",_group_media,"群已发布图片/表情包：空ID列出可用资源，指定ID排队发送。",{"type":"object","properties":{"asset_id":{"type":"string"}}})
 
+from .conversation_events import recall_event
 from .image_jobs import fetch_image
+_tool_registry.register(
+    "recall_conversation_event", recall_event,
+    "按当前上下文中的引用查看命令、搜索或图片详情。要复看已发图片时提供实际展示的图片序号。"
+    "只读取当前会话及当前成员有权读取的记录。",
+    {"type": "object", "properties": {"ref": {"type": "string"}, "image_number": {"type": "integer"}},
+     "required": ["ref"]},
+)
 from .media_tools import discover_images, search_images, send_sticker
 _tool_registry.register(
     "search_images", search_images,
     "按关键词搜索互联网图片，返回黑名单之外的图片直链候选及来源页，直链优先。"
-    "用户明确请求发图时，把符合来源和主题的候选编号传给 fetch_image，由系统自动检查、发送或返回进度。"
+    "用户明确请求发图时，把符合来源和主题的候选编号传给 fetch_image，由主代理结合画面选图。投递或进度以系统回执为准。"
     "只有 source_url 时先用 discover_images；若页面只有脚本或没有候选，换一个来源。不要把 source_url 当作图片直链。",
     {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}},
      "required": ["query"]},
@@ -7447,7 +7511,7 @@ _tool_registry.register(
     "fetch_image", fetch_image,
     "用户明确要求发送网络图片时使用。传入当前会话的 candidate_id、按优先顺序排列的 candidate_ids，"
     "或公网 HTTPS 图片直链 url。count 指定要发几张，用户没指定时填 1。"
-    "工具收集候选，系统会在本轮结束后自动检查并负责投递、进度及失败回执。",
+    "工具收集候选，主代理会结合画面选图。投递、进度及失败以系统回执为准。",
     {"type": "object", "properties": {
         "url": {"type": "string"},
         "candidate_id": {"type": "string"},

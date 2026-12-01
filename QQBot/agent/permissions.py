@@ -74,6 +74,7 @@ _PUBLIC_TOOLS: Set[str] = {
     "begin_task",
     "finalize_subtask",
     "recall_search_result",  # Reads own search archives only (user_id-scoped)
+    "recall_conversation_event",
     "recall_memory",         # Reads own LONG-tier memories only (user_id-scoped)
     "story_search",          # Original-story KB (read-only, no user data)
 }

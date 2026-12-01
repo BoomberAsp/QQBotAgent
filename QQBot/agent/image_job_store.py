@@ -115,13 +115,16 @@ def record_file(ident, index, data):
     return True
 
 
-def finish_delivery(ident, state, items, ticket, status):
+def finish_delivery(job, state, items, ticket, status):
+    from . import conversation_events
     with db() as conn:
         init(conn)
         if ticket:
             conn.execute("UPDATE tickets SET status=? WHERE id=? AND status='queued'", (status, ticket))
-        conn.execute("UPDATE image_jobs SET state=?, items=?, updated=? WHERE id=? AND state='sending'",
-                     (state, json.dumps(items, ensure_ascii=False), time.time(), ident))
+        result = conn.execute("UPDATE image_jobs SET state=?, items=?, updated=? WHERE id=? AND state='sending'",
+                              (state, json.dumps(items, ensure_ascii=False), time.time(), job["id"]))
+        if result.rowcount:
+            conversation_events.record_image(job, state, items, conn=conn)
 
 
 def cleanup():
@@ -167,6 +170,8 @@ def audit():
                 "index": index,
                 "state": item["state"],
                 "reason": item.get("reason", ""),
+                "description": item.get("description", ""),
+                "display_order": item.get("display_order"),
                 "delivery": item.get("delivery", ""),
                 "source_host": item.get("source_host", ""),
                 "preview": bool(item.get("sha256")) and image_path(job["id"], index).is_file(),
@@ -212,4 +217,6 @@ def approve(ident, index, check):
         item.update(state="pass", reason="人工复核通过")
         conn.execute("UPDATE image_jobs SET items=?, state='ready', updated=? WHERE id=?",
                      (json.dumps(items, ensure_ascii=False), now, ident))
+        from . import conversation_events
+        conversation_events.record_manual_image_selection(conn, job, items)
     return {"state": "ready"}
