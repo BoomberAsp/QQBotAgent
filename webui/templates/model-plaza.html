@@ -92,7 +92,7 @@
       <select id="pz-vid-res"><option>480P</option><option selected>720P</option><option>1080P</option></select></label>
     <label class="field" style="width:auto;margin:0"><span>时长（秒）</span>
       <input id="pz-vid-dur" type="number" value="5" style="width:80px"></label>
-    <label class="field" style="width:auto;margin:0"><span>首帧图（i2v 模型必需）</span>
+    <label class="field" style="width:auto;margin:0"><span id="pz-vid-frame-label">首帧图</span>
       <input id="pz-vid-frame" type="file" accept=".png,.jpg,.jpeg,.webp"></label>
   </div>
   <label class="field"><span>prompt</span>
@@ -178,7 +178,8 @@
       <label class="row" style="gap:4px"><input type="checkbox" id="pz-m-cap-streaming"> streaming</label>
       <label class="row" style="gap:4px"><input type="checkbox" id="pz-m-cap-reasoning"> reasoning</label>
       <label class="row" style="gap:4px"><input type="checkbox" id="pz-m-cap-reference_image"> reference_image</label>
-      <label class="row" style="gap:4px"><input type="checkbox" id="pz-m-cap-i2v"> i2v</label>
+      <label class="row" style="gap:4px" title="接受首帧图（可选，文生+图生双模如 wan3.0-video）"><input type="checkbox" id="pz-m-cap-i2v"> i2v</label>
+      <label class="row" style="gap:4px" title="首帧图必需（纯图生视频）；需先勾选 i2v"><input type="checkbox" id="pz-m-cap-i2v_required"> i2v_required</label>
       <label class="field" style="width:auto;margin:0"><span>默认 max_tokens</span><input id="pz-m-maxtok" type="number" style="width:100px"></label>
       <label class="field" style="width:auto;margin:0"><span>默认 temperature</span><input id="pz-m-temp" type="number" step="0.1" style="width:90px"></label>
     </div>
