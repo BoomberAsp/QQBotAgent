@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import hashlib
 import hmac
 import json
@@ -226,6 +227,7 @@ class Ticket:
     failures: int = 0
     saved_attempted: bool = False
     closed: str = ""
+    purpose: str = "login"
 
 
 @dataclass
@@ -263,6 +265,16 @@ class Job:
 
 
 @dataclass
+class WebJob(Job):
+    operation: object = None
+    outcome: asyncio.Future | None = None
+
+    @property
+    def label(self) -> str:
+        return "网页体验任务"
+
+
+@dataclass
 class Plan:
     id: str
     task: str
@@ -276,8 +288,29 @@ class Worker:
     def __init__(self, root: Path, python: str):
         self.root = root
         self.python = python
+        self.game_lock = None
+        self.disconnect_web = None
 
     async def __call__(self, payload: dict, timeout: int, *, cancel=None, progress=None) -> dict:
+        if not self.game_lock or payload.get("action") == "resume":
+            return await self.execute(payload, timeout, cancel=cancel, progress=progress)
+        with self.game_lock.open("ab") as lock:
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if cancel is not None and cancel.is_set():
+                        return {"status": "cancelled"}
+                    if time.monotonic() >= deadline:
+                        return {"status": "not_started"}
+                    await asyncio.sleep(0.2)
+            if self.disconnect_web and payload.get("auth"):
+                await self.disconnect_web(payload["auth"])
+            return await self.execute(payload, max(1, deadline - time.monotonic()), cancel=cancel, progress=progress)
+
+    async def execute(self, payload: dict, timeout: int, *, cancel=None, progress=None) -> dict:
         with TemporaryDirectory(prefix="lucima-worker-") as directory:
             env = {key: os.environ[key] for key in (
                 "PATH", "LANG", "LC_ALL", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR",
@@ -434,9 +467,10 @@ class Bridge:
         for key in closed[:-LOGIN_NOTICE_LIMIT]:
             del self.tickets[key]
 
-    def drop_tickets(self, owner: str, message: str = "此登录申请已取消。请回 QQ 重新申请。") -> None:
+    def drop_tickets(self, owner: str, message: str = "此登录申请已取消。请回 QQ 重新申请。",
+                     *, purpose: str = "login") -> None:
         for ticket in tuple(self.tickets.values()):
-            if ticket.owner == owner and not ticket.closed:
+            if ticket.owner == owner and ticket.purpose == purpose and not ticket.closed:
                 self.close_ticket(ticket, message)
 
     def dismiss_login_notice(self, owner: str) -> None:
@@ -450,7 +484,7 @@ class Bridge:
         slots = self.accounts.owners(self.accounts.scope_for(owner))
         if self.active in slots and self.active_job is None:
             return {"message": "正在验证这次登录申请，请稍等。"}
-        if any(ticket.owner == owner and not ticket.closed and now - ticket.created < 10
+        if any(ticket.owner == owner and ticket.purpose == "login" and not ticket.closed and now - ticket.created < 10
                for ticket in self.tickets.values()):
             return {"message": "请使用刚发送的二维码，或稍等后重新申请。"}
         if owner not in self.login_notices and len(self.login_notices) >= LOGIN_NOTICE_LIMIT:
@@ -485,10 +519,10 @@ class Bridge:
             response["profile_job"] = job
         return response
 
-    def claim(self, secret: str, browser: str) -> tuple[str, Ticket, BrowserClaim] | str:
+    def claim(self, secret: str, browser: str, *, purpose="login") -> tuple[str, Ticket, BrowserClaim] | str:
         self.prune()
         ticket = self.tickets.get(fingerprint(secret))
-        if ticket is None:
+        if ticket is None or ticket.purpose != purpose:
             return EXPIRED_LOGIN_LINK
         if ticket.closed:
             return ticket.closed
@@ -507,31 +541,34 @@ class Bridge:
         ticket.issued_pins.add(pin)
         return browser, ticket, claim
 
-    def browser_ticket(self, browser: str) -> tuple[Ticket, BrowserClaim] | None:
+    def browser_ticket(self, browser: str, *, purpose="login") -> tuple[Ticket, BrowserClaim] | None:
         self.prune()
         if browser:
             digest = fingerprint(browser)
             for ticket in self.tickets.values():
-                if claim := ticket.browsers.get(digest):
+                if ticket.purpose == purpose and (claim := ticket.browsers.get(digest)):
                     return ticket, claim
         return None
 
-    def confirm(self, owner: str, pin: str) -> str:
+    def confirm(self, owner: str, pin: str, *, purpose="login") -> str:
         self.prune()
         if self.active == owner and self.active_job is None:
             return "正在验证这次登录申请，请稍等。"
-        ticket = next((row for row in self.tickets.values() if row.owner == owner and not row.closed), None)
+        ticket = next((row for row in self.tickets.values()
+                       if row.owner == owner and row.purpose == purpose and not row.closed), None)
         if ticket and ticket.browsers:
             for digest, claim in ticket.browsers.items():
                 if hmac.compare_digest(claim.pin, pin):
                     if not claim.confirmed:
                         claim.confirmed = True
                         ticket.browsers = {digest: claim}
-                    return "已确认。请回到显示此核对码的网页填写登录信息。"
+                    return ("已确认。请回到显示此核对码的网页继续体验。" if purpose == "trial"
+                            else "已确认。请回到显示此核对码的网页填写登录信息。")
             ticket.failures += 1
             if ticket.failures >= 5:
                 self.close_ticket(ticket, "核对次数过多，此链接已失效。请回 QQ 重新申请。")
-                self.dismiss_login_notice(owner)
+                if purpose == "login":
+                    self.dismiss_login_notice(owner)
         return "核对码无效或已过期，请检查网页或重新申请。"
 
     def saved_candidate(self, ticket: Ticket, claim: BrowserClaim) -> dict | None:
@@ -846,6 +883,17 @@ class Bridge:
             response.update(long_job=True, message=response["message"] + f"\n回执编号 {job.id}")
         return response
 
+    def enqueue_web(self, owner, operation):
+        self.prune()
+        slots = self.accounts.owners(self.accounts.scope_for(owner))
+        if len(self.queue) >= QUEUE_SIZE or any(job.owner in slots for job in self.queue):
+            return None
+        job = WebJob(owner, "web", "", time.monotonic(), operation=operation,
+                     outcome=asyncio.get_running_loop().create_future())
+        self.queue.append(job)
+        self.wake.set()
+        return job
+
     def status(self, owner: str) -> str:
         self.prune()
         if self.active == owner:
@@ -949,6 +997,10 @@ class Bridge:
 
     def result(self, job: Job, message: str, status: str, details=None, *, shop_options=None,
                battle_options=None, illusion_quote=None, profile=None, sweep_options=None) -> None:
+        if isinstance(job, WebJob):
+            if not job.outcome.done():
+                job.outcome.set_result((409, {"detail": message}))
+            return
         facts = details if isinstance(details, list) else []
         clean = [" ".join(item.split())[:120] for item in facts[:8] if isinstance(item, str)]
         payload = {"id": job.id, "task": job.label, "status": status,
@@ -1142,6 +1194,11 @@ class Bridge:
                 self.active_job = None
 
     async def run_job(self, job: Job) -> None:
+        if isinstance(job, WebJob):
+            result = await job.operation()
+            if not job.outcome.done():
+                job.outcome.set_result(result)
+            return
         public_reference = (job.task, job.code) == ("long_info", "shop")
         auth = None if public_reference else self.auth_for(job.owner)
         binding = self.vault.record(job.owner)

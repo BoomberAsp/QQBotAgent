@@ -130,6 +130,108 @@ class WebAuthorizationTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/session").status_code, 410)
         self.worker.assert_not_awaited()
 
+    def test_trial_invites_bind_one_qq_scope_and_revoke_only_web_jobs(self):
+        admin_token = "trial-admin-" + "Z" * 32
+        admin = {"Authorization": "Bearer " + admin_token}
+        self.enterContext(patch.dict(os.environ, {"LUCIMA_TRIAL_ADMIN_TOKEN": admin_token}))
+        self.assertIn("体验网页版", self.client.get("/").text)
+        self.assertEqual(self.client.get("/app/api/accounts").status_code, 401)
+        self.assertEqual(self.client.get("/internal/trial/invites").status_code, 403)
+        invite_path = "/internal/trial/invites"
+
+        def create(note):
+            return self.client.post(invite_path, headers=admin, json={"note": note}).json()
+
+        def create_binding(user, game_id):
+            owner = app.state.bridge.vault.index(json.dumps(["onebot", "bot", user], separators=(",", ":")))
+            app.state.bridge.vault.bind(owner, {**AUTH, "user_id": game_id}, True, account="fixture")
+            return owner
+
+        def open_trial(user, key):
+            self.client.cookies.clear()
+            self.assertEqual(self.post("/app/auth/start", {"key": key}).status_code, 200)
+            offer = self.command("trial_issue", user=user)
+            ticket = offer["trial_url"].split("#")[1]
+            self.assertEqual(self.post("/api/claim", {"ticket": ticket}).status_code, 410)
+            waiting = self.post("/app/auth/claim", {"ticket": ticket}).json()
+            self.assertEqual(waiting["state"], "waiting")
+            self.assertIn("无效", self.command("trial_confirm", user="other", arg=waiting["pin"])["message"])
+            self.assertEqual(self.client.get("/app/api/accounts").status_code, 401)
+            self.assertIn("已确认", self.command("trial_confirm", user=user, arg=waiting["pin"])["message"])
+            return self.client.get("/app/auth/status")
+
+        self.client.portal.call(create_binding, "alice", "game-a")
+        self.client.portal.call(create_binding, "bob", "game-b")
+        a = create("A 的试用")
+        b = create("B 的试用")
+        self.assertNotIn(a["key"], self.client.get(invite_path, headers=admin).text)
+        self.assertEqual(open_trial("alice", a["key"]).json(), {"state": "ready"})
+        cookie_a = self.client.cookies.get("__Host-lucima-trial")
+        self.assertEqual(open_trial("bob", a["key"]).status_code, 403)
+        self.assertEqual(open_trial("bob", b["key"]).json(), {"state": "ready"})
+        cookie_b = self.client.cookies.get("__Host-lucima-trial")
+        self.assertNotEqual(cookie_a, cookie_b)
+
+        remote = AsyncMock(return_value=(200, {"note": "fixture job"}))
+        with patch.object(app.state.trial, "remote", remote):
+            self.client.cookies.clear()
+            self.client.cookies.set("__Host-lucima-trial", cookie_a)
+            own = self.client.get("/app/api/accounts").json()
+            self.assertEqual(own["accounts"][0]["account"], "slot-1")
+            self.assertNotIn("game-b", str(own))
+            self.assertEqual(self.client.get("/app/api/status?account=game-b").status_code, 403)
+            self.assertEqual(self.client.get("/app/api/status?account=slot-2").status_code, 403)
+            self.assertEqual(self.post("/app/api/dev/call", {}, origin=ORIGIN).status_code, 404)
+            self.assertEqual(self.post("/app/api/shop/reset", {}, origin="https://other.example").status_code, 403)
+            plan = self.post("/app/api/shop/reset", {"account": "slot-1", "useGold": False})
+            self.assertEqual(plan.status_code, 428)
+            confirmation = "/app/confirm/" + plan.json()["confirmation"]
+            remote.assert_not_awaited()
+
+            self.client.cookies.clear()
+            self.client.cookies.set("__Host-lucima-trial", cookie_b)
+            self.assertEqual(self.post(confirmation, {}).status_code, 410)
+            self.client.cookies.clear()
+            self.client.cookies.set("__Host-lucima-trial", cookie_a)
+            started = self.post(confirmation, {})
+            self.assertEqual(started.status_code, 202)
+            job = "/app/jobs/" + started.json()["webJob"]
+            for _ in range(30):
+                result = self.client.get(job)
+                if result.status_code != 202:
+                    break
+                time.sleep(0.01)
+            self.assertEqual(result.json(), {"note": "fixture job"})
+            self.assertEqual(remote.await_count, 1)
+            self.assertEqual(remote.await_args.args[1]["body"]["account"], "slot-1")
+            self.client.cookies.clear()
+            self.client.cookies.set("__Host-lucima-trial", cookie_b)
+            self.assertEqual(self.client.get(job).status_code, 404)
+
+            def hold_queue():
+                app.state.bridge.active = "fixture-busy"
+
+            self.client.portal.call(hold_queue)
+            self.client.cookies.clear()
+            self.client.cookies.set("__Host-lucima-trial", cookie_a)
+            pending = self.post("/app/api/shop/reset", {"account": "slot-1", "useGold": False}).json()
+            queued = self.post("/app/confirm/" + pending["confirmation"], {}).json()["webJob"]
+            self.assertEqual(self.client.get("/app/jobs/" + queued).json()["state"], "queued")
+            revoked = self.client.delete(invite_path + "/" + a["id"], headers=admin)
+            self.assertTrue(revoked.json()["ok"])
+            def queued_outcome():
+                return app.state.trial.jobs[queued]["future"].result()
+
+            self.assertEqual(self.client.portal.call(queued_outcome)[0], 409)
+            self.assertEqual(remote.await_count, 1)
+        self.client.cookies.clear()
+        self.client.cookies.set("__Host-lucima-trial", cookie_a)
+        self.assertEqual(self.client.get("/app/api/accounts").status_code, 401)
+        self.assertIn("门户授权", self.command("lobby", user="alice")["message"])
+        self.client.cookies.clear()
+        self.client.cookies.set("__Host-lucima-trial", cookie_b)
+        self.assertEqual(self.client.get("/app/api/accounts").status_code, 200)
+
     def test_public_manual_and_qq_summary_need_no_game_authorization(self):
         page = self.client.get("/manual")
         self.assertEqual(page.status_code, 200)

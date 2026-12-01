@@ -84,6 +84,7 @@ PAGES = [
     ("/config", "配置热管理"),
     ("/playground", "Playground"),
     ("/model-plaza", "模型广场"),
+    ("/lucima-trial", "璐茜玛体验邀请"),
     ("/wiki", "Wiki 缓存"),
     ("/redeem", "兑换码管理"),
     ("/changelog", "更新日志与公告"),
@@ -95,7 +96,7 @@ _IMPLEMENTED = {"/", "/processes", "/logs", "/terminal",
                 "/tokens", "/audit", "/feedback", "/sessions",
                 "/tasks", "/workspace", "/config", "/memory", "/wiki",
                 "/playground", "/redeem", "/changelog", "/characters",
-                "/mail", "/knowledge", "/stickers", "/groups", "/model-plaza"}
+                "/mail", "/knowledge", "/stickers", "/groups", "/model-plaza", "/lucima-trial"}
 
 _PUBLIC_PREFIXES = ("/static/", "/api/auth/")
 _PUBLIC_PATHS = {"/login", "/favicon.ico"}
@@ -1734,3 +1735,6 @@ app.include_router(group_admin_router)
 
 from .model_plaza import router as model_plaza_router
 app.include_router(model_plaza_router)
+
+from .lucima_trial import router as lucima_trial_router
+app.include_router(lucima_trial_router)
