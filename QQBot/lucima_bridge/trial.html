@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>璐茜玛网页版体验</title>
+  <link rel="stylesheet" href="/login.css">
+  <script src="/app/entry.js" defer></script>
+</head>
+<body>
+<main>
+  <h1>璐茜玛网页版体验</h1>
+  <p id="status" role="status">请输入管理员发给你的邀请码。</p>
+  <form id="invite">
+    <label for="key">邀请码</label>
+    <input id="key" type="password" maxlength="64" autocomplete="off">
+    <button type="submit">继续</button>
+    <button type="button" id="recover">已激活，用 QQ 核对</button>
+  </form>
+  <p id="instructions" hidden>请在目标账号绑定的 QQ 会话发送 <code>/璐茜玛 网页体验</code>。群聊先 @ 机器人。请用当前浏览器打开机器人发来的链接。</p>
+  <section id="verification" hidden>
+    <p>请在发出体验请求的 QQ 会话发送本页的核对命令。群聊先 @ 机器人。</p>
+    <code id="pin"></code>
+  </section>
+  <p><a href="/">返回扫码登录</a></p>
+</main>
+</body>
+</html>

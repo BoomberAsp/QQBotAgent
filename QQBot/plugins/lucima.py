@@ -36,6 +36,7 @@ load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 PREFIX = re.compile(r"^/(?:璐茜玛|璐西玛|露西玛|lucima)(?:\s+|$)", re.IGNORECASE)
 COMMANDS = {
     "登录": "login", "大厅": "lobby", "确认": "confirm", "状态": "status", "取消": "cancel", "解绑": "unbind",
+    "网页体验": "trial_issue", "体验确认": "trial_confirm",
     "签到": "signin", "领邮件": "mail", "领基地": "base", "兑换": "redeem", "图鉴": "encyclopedia",
     "领派遣": "dispatch", "领成就": "achievement", "团签到": "guild", "团周奖": "guild_weekly", "免费招募": "recruit",
     "筛装备": "equipment", "执行": "approve", "放弃": "discard", "回执": "receipt",
@@ -212,7 +213,7 @@ async def call_service(text: str, platform: str, bot: str, user: str, event: str
         else:
             valid = not arg
             arg = kind
-    elif action == "confirm":
+    elif action in {"confirm", "trial_confirm"}:
         valid = bool(re.fullmatch(r"[0-9]{8}", arg))
     elif action == "redeem":
         valid = bool(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", arg))
@@ -417,6 +418,9 @@ async def watch_login(bot, event, actor: Actor, notice: str, image_segment) -> N
 
 
 async def reply(bot, event, result: dict, image_segment, actor: Actor) -> None:
+    if trial_url := result.get("trial_url"):
+        await bot.send(event, "请用输入邀请码的浏览器打开。核对命令只由发起人在原会话发送。\n" + trial_url)
+        return
     url = result.get("login_url")
     if isinstance(url, str) and url.startswith("https://"):
         qr_sent = False

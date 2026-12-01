@@ -9,7 +9,7 @@ import os
 import re
 import sys
 import time
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -27,6 +27,9 @@ from .service import (
     APPROVALS, EXPIRED_LOGIN_LINK, SHOP_TARGETS, TASK_NAMES, TICKET_TTL, Bridge, BrowserClaim, Ticket, Vault, Worker,
 )
 
+
+from .trial import Trial
+from .trial_routes import router as trial_router
 
 FILES = Path(__file__).resolve().parent
 COOKIE = "__Host-lucima"
@@ -117,30 +120,49 @@ async def lifespan(app: FastAPI):
         vault = Vault(data_dir / "binding.sqlite3", os.environ["LUCIMA_VAULT_KEY"])
         try:
             worker = Worker(root, str(python))
+            worker.game_lock = data_dir / "game.lock"
             app.state.bridge = Bridge(vault, worker, origin, secret_shop_quote=load_secret_shop_quote(root),
                                       star_source_quote=load_star_source_quote(root))
+            app.state.trial = Trial(app.state.bridge, data_dir / "trial", root, str(python))
+            worker.disconnect_web = app.state.trial.disconnect_game
             queue = asyncio.create_task(app.state.bridge.consume())
+
+            async def reap_trials():
+                while True:
+                    await asyncio.sleep(20)
+                    await app.state.trial.prune()
+
+            reaper = asyncio.create_task(reap_trials())
             try:
                 yield
             finally:
                 queue.cancel()
-                with suppress(asyncio.CancelledError):
-                    await queue
+                reaper.cancel()
+                await asyncio.gather(queue, reaper, return_exceptions=True)
+                await app.state.trial.close()
         finally:
             vault.db.close()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(trial_router)
 
 
 @app.middleware("http")
 async def response_headers(request: Request, call_next):
     response = await call_next(request)
+    app_csp = (
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; "
+        "connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
+    )
     response.headers.update({
         "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
-        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
-                                   "connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        "Content-Security-Policy": app_csp if request.url.path.startswith("/app/") else (
+            "default-src 'none'; script-src 'self'; style-src 'self'; "
+            "connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+        ),
     })
     return response
 
@@ -497,6 +519,10 @@ async def run_command(request: Request, *, group: bool):
     if action == "manual" and not arg:
         return answer(f"{MANUAL_INDEX}\n完整版\n{bridge.public_origin}{MANUAL_PATH}")
     owner = bridge.accounts.active(scope)
+    if action == "trial_issue" and not arg:
+        return request.app.state.trial.issue(scope, group=group)
+    if action == "trial_confirm" and PIN.fullmatch(arg):
+        return answer(bridge.confirm(scope, arg, purpose="trial"))
 
     def execute(operation, argument):
         if operation == "login":
