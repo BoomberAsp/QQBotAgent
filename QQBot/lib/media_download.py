@@ -210,7 +210,7 @@ async def download(url, blocked_hosts=(), max_bytes=8*1024*1024, before_request=
     raise MediaError("下载失败")
 
 
-async def read_source_page(url, blocked_page_hosts=(), *, report=None):
+async def read_source_page(url, blocked_page_hosts=(), *, report=None, site=""):
     """Get a public page and check robots for each redirect origin."""
     from urllib.parse import urlunsplit
     from urllib.robotparser import RobotFileParser
@@ -223,13 +223,21 @@ async def read_source_page(url, blocked_page_hosts=(), *, report=None):
             return {}
         return {"report": lambda stage, **details: report(stage, kind=kind, **details)}
 
+    async def check_site(target):
+        if site:
+            host = (urlsplit(target).hostname or "").rstrip(".")
+            if host != site and not host.endswith("." + site):
+                raise MediaError("来源页跳转到指定网站之外")
+
     async def robots_check(target):
+        await check_site(target)
         parsed = urlsplit(target)
         robots = urlunsplit((parsed.scheme, parsed.netloc, "/robots.txt", "", ""))
         if robots not in policies:
             robot = RobotFileParser()
             try:
-                rules, mime, _ = await download(robots, blocked_page_hosts, 256 * 1024, **reporting("robots"))
+                rules, mime, _ = await download(robots, blocked_page_hosts, 256 * 1024, before_request=check_site,
+                                                **reporting("robots"))
             except MediaHTTPError as error:
                 if error.status not in (404, 410):
                     raise

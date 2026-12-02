@@ -350,7 +350,7 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
 
         async def model(*_, allowed_tools, finalize_answer, content_callback, **kwargs):
             self.assertIn("fetch_image", allowed_tools)
-            result = await self.turn._tool_registry.execute("fetch_image", {"url": "https://example.com/0.png"})
+            result = await self.turn._tool_registry.execute("fetch_image", {"url": "https://i.pximg.net/0.png"})
             self.assertIn("看图选择", result)
             await content_callback("审核通过后会自动发出来")
             return finalize_answer("审核通过后会自动发出来")
@@ -428,6 +428,114 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         job, = store.audit()
         self.assertEqual(job["state"], "no_images")
         self.assertEqual(job["items"][0]["state"], "download_failed")
+
+    async def test_group_pixiv_search_uses_same_site_source_page_when_first_download_fails(self):
+        import socket
+
+        sender = SimpleNamespace(supports_keyboard=False,
+            send_group_reply_text=AsyncMock(return_value="sent"),
+            send_group_reply_image=AsyncMock(return_value="sent"))
+        source = "https://www.pixiv.net/en/artworks/103"
+        embed = "https://embed.pixiv.net/artwork.php?illust_id=103"
+        first = "https://i.pximg.net/1.png"
+        found = "https://i.pximg.net/3.png"
+        other = "https://outside.example/5.png"
+
+        async def search(query, limit=4, *, site="", **kwargs):
+            self.assertEqual(site, "pixiv.net")
+            scope = image_jobs.media.context()[0]
+            return json.dumps([
+                {"candidate_id": media_ledger.candidate(scope, first), "image_url": first,
+                 "source_url": "https://www.pixiv.net/en/artworks/101", "kind": "image"},
+                {"source_url": source, "kind": "source_page"},
+                {"candidate_id": media_ledger.candidate(scope, other), "image_url": other,
+                 "source_url": "https://outside.example/art", "kind": "image"},
+            ])
+
+        async def model(*_, allowed_tools, **kwargs):
+            self.assertIn("search_images", allowed_tools)
+            result = await self.turn._tool_registry.execute("search_images", {"query": "向日葵插画"})
+            candidate = json.loads(result)[0]["candidate_id"]
+            refused = await self.turn._tool_registry.execute("fetch_image", {"url": other})
+            self.assertIn("本轮仅接受来自 pixiv.net", refused)
+            self.assertIn("看图选择", await self.turn._tool_registry.execute(
+                "fetch_image", {"candidate_id": candidate}))
+            return "已经找到候选。"
+
+        async def download(url, blocked, **kwargs):
+            if url == first:
+                raise socket.gaierror(socket.EAI_NONAME, "DNS")
+            raw = io.BytesIO()
+            Image.new("RGB", (10, 5), "blue").save(raw, format="PNG")
+            return raw.getvalue(), "image/png", url
+
+        markup = f'<html><img src="{embed}"><img src="{other}"><img src="{found}"></html>'.encode()
+        download_image = AsyncMock(side_effect=download)
+        read_page = AsyncMock(return_value=(markup, "text/html", source))
+        with (patch.object(self.turn.agent, "run", side_effect=model),
+              patch.object(image_jobs.media, "_search_images", side_effect=search),
+              patch.object(image_jobs, "download", download_image),
+              patch("lib.media_download.read_source_page", read_page)):
+            await self.group_send(sender, "帮我去 Pixiv 上找一张向日葵插画", "pixiv")
+        read_page.assert_awaited_once()
+        self.assertEqual(read_page.await_args.args[0], source)
+        self.assertEqual(read_page.await_args.kwargs["site"], "pixiv.net")
+        self.assertEqual([call.args[0] for call in download_image.await_args_list], [first, found])
+        sender.send_group_reply_image.assert_awaited_once()
+        job, = store.audit()
+        self.assertEqual((job["site"], job["state"]), ("pixiv.net", "sent"))
+        failed, sent = job["items"]
+        self.assertEqual((failed["source_host"], failed["download_host"], failed["error_code"]),
+                         ("www.pixiv.net", "i.pximg.net", "dns"))
+        self.assertEqual(sent["state"], "pass")
+
+    async def test_private_search_has_distinct_http_timeout_and_decode_failures(self):
+        from lib.media_download import MediaHTTPError
+
+        async def download(url, blocked, *, report):
+            index = int(Path(url).stem)
+            report("request", host="example.com", route="direct", hop=0)
+            if index == 0:
+                report("http_response", host="example.com", status=403, hop=0)
+                raise MediaHTTPError(403)
+            if index == 1:
+                raise TimeoutError()
+            return b"broken png", "image/png", url
+
+        with patch.object(image_jobs, "download", side_effect=download):
+            await self.send("/搜图 三种故障", "faults")
+        job, = store.audit()
+        self.assertEqual(job["state"], "no_images")
+        self.assertEqual([item["error_code"] for item in job["items"]], ["http_status", "timeout", "decode"])
+        self.assertEqual(job["items"][0]["http_status"], 403)
+        self.assertEqual([item["route"] for item in job["items"]], ["direct"] * 3)
+        self.select.assert_not_awaited()
+
+    async def test_private_site_search_reports_no_images_and_retains_scope_in_status(self):
+        search = AsyncMock(return_value="该站没有可用候选。")
+        with patch.object(image_jobs.media, "_search_images", search):
+            await self.send("/搜图 site:pixiv.net 向日葵女孩", "explicit-search")
+        self.assertEqual(search.await_args.kwargs["site"], "pixiv.net")
+        self.assertIn("在 pixiv.net 没找到能发的图片", self.receipt.await_args.args[0])
+        await self.send("刚才搜的图呢？", "explicit-status")
+        self.assertIn("在 pixiv.net 没找到能发的图片", self.receipt.await_args.args[0])
+
+    def test_previous_image_jobs_read_with_an_empty_site(self):
+        import sqlite3
+        import time
+
+        with sqlite3.connect(":memory:") as db:
+            db.execute("""CREATE TABLE image_jobs (
+                id TEXT PRIMARY KEY, scope TEXT NOT NULL, origin TEXT NOT NULL,
+                query TEXT NOT NULL, wanted INTEGER NOT NULL, state TEXT NOT NULL,
+                items TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL,
+                UNIQUE(scope, origin))""")
+            now = time.time()
+            db.execute("""INSERT INTO image_jobs VALUES
+                ('old','scope','origin','query',1,'no_images','[]',?,?)""", (now, now))
+            store.init(db)
+            old = store._decode(db.execute("SELECT * FROM image_jobs").fetchone(), now)
+        self.assertEqual((old["site"], old["state"]), ("", "no_images"))
 
     async def test_natural_followup_delegates_image_search_with_the_selected_topic(self):
         from agent.context import _delegate_depth

@@ -2537,7 +2537,7 @@ def _stream_delivery(kind: str) -> None:
         pass
 
 
-async def _run_private_image_job(view, scope, sender, request, *, selected=(), preferred=None):
+async def _run_private_image_job(view, scope, sender, request, *, selection=None, preferred=None):
     from . import conversation_events, image_jobs, image_selection
 
     persona = json.loads(scope)[2]
@@ -2563,7 +2563,7 @@ async def _run_private_image_job(view, scope, sender, request, *, selected=(), p
     def valid():
         return _view_scope(view) == scope and _private_event_generation(view, scope) == generation
 
-    await image_jobs.handle_private_turn(view, scope, sender, receipt, request, selected=selected, pick=pick,
+    await image_jobs.handle_private_turn(view, scope, sender, receipt, request, selection=selection, pick=pick,
                                          generation=generation, still_current=valid)
 
 
@@ -2612,7 +2612,7 @@ async def run_agent_turn(view: InboundMessage):
         image_request = image_jobs.request_for(view)
         if image_request and sender is not None:
             return await _run_private_image_job(view, scope, sender, image_request)
-        with lucima_private_turn(view, sender), image_jobs.collect_candidates():
+        with lucima_private_turn(view, sender), image_jobs.collect_candidates(view.text):
             return await handle_agent_turn(view)
     finally:
         try:
@@ -3462,7 +3462,7 @@ async def handle_agent_turn(view: InboundMessage):
             if streamer is not None:
                 await streamer.close()
             await _run_private_image_job(view, current_scope.get(), _sdr, selection.request(view.text),
-                                         selected=tuple(selection.candidates.values()), preferred=client)
+                                         selection=selection, preferred=client)
             return
 
         # ── Revoicing layer (Bond-System-Design.md §3.3) ──
@@ -7496,10 +7496,12 @@ _tool_registry.register(
 from .media_tools import discover_images, search_images, send_sticker
 _tool_registry.register(
     "search_images", search_images,
-    "按关键词搜索互联网图片，返回黑名单之外的图片直链候选及来源页，直链优先。"
-    "用户明确请求发图时，把符合来源和主题的候选编号传给 fetch_image，由主代理结合画面选图。投递或进度以系统回执为准。"
-    "只有 source_url 时先用 discover_images；若页面只有脚本或没有候选，换一个来源。不要把 source_url 当作图片直链。",
-    {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}},
+    "用 query 提供主题。用户明确指定来源网站时，独立传 site 域名，例如 pixiv.net，并沿用该来源。"
+    "返回图片候选和来源页。用户要求发图时把候选编号交给 fetch_image。"
+    "来源页可交给 discover_images，或作为 source_page URL 交给 fetch_image。"
+    "指定网站无结果时，请先询问用户是否扩大范围。",
+    {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"},
+                                     "site": {"type": "string", "description": "用户指定的来源域名，例如 pixiv.net"}},
      "required": ["query"]},
 )
 _tool_registry.register("send_sticker", send_sticker,
@@ -7510,7 +7512,7 @@ _tool_registry.register("send_sticker", send_sticker,
 _tool_registry.register(
     "fetch_image", fetch_image,
     "用户明确要求发送网络图片时使用。传入当前会话的 candidate_id、按优先顺序排列的 candidate_ids，"
-    "或公网 HTTPS 图片直链 url。count 指定要发几张，用户没指定时填 1。"
+    "或公网 HTTPS 图片直链、搜索返回的来源页 url。count 指定要发几张，用户没指定时填 1。"
     "工具收集候选，主代理会结合画面选图。投递、进度及失败以系统回执为准。",
     {"type": "object", "properties": {
         "url": {"type": "string"},
@@ -7519,4 +7521,4 @@ _tool_registry.register(
         "count": {"type": "integer", "minimum": 1, "maximum": 4},
     }},
 )
-_tool_registry.register("discover_images",discover_images,"从公网静态网页提取至多 6 张未被黑名单拦截的图片候选。脚本页没有候选时，改用其他来源或直链。",{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]})
+_tool_registry.register("discover_images",discover_images,"从来源页提取至多 6 个图片候选。当前指定了来源网站时，沿用该来源查找。网页没有图片时返回具体原因。",{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]})

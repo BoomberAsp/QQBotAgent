@@ -336,6 +336,6 @@ def record_image(job, state, items, *, conn=None, context=None):
             summary += f"已下载 {downloaded} 张，取图失败 {sum(item['state']=='download_failed' for item in items)} 张。"
     detail = {"job_id": job["id"], "query": job["query"], "state": state, "images": sent}
     if state != "sent":
-        detail["candidates"] = [{key: item.get(key, "") for key in ("title", "source_host", "source_url", "state", "reason")}
+        detail["candidates"] = [{key: item.get(key, "") for key in ("title", "source_host", "source_url", "download_host", "state", "error_code", "reason")}
                                 for item in items]
     return record("image", summary, detail, event_key=job["id"], public=state == "sent", conn=conn, context=context)

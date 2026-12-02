@@ -4,7 +4,7 @@ from collections import Counter
 
 from loguru import logger
 from pathlib import Path
-from . import media_ledger as ledger
+from . import image_sources as sources, media_ledger as ledger
 from .group_resources import registry,local_file
 from .group_runtime import current_group_run
 
@@ -187,6 +187,34 @@ def _error_details(error):
     return details
 
 
+def download_error(error):
+    import socket
+
+    import aiohttp
+    from lib.media_download import MediaError, MediaHTTPError
+
+    if isinstance(error, TimeoutError):
+        return {"error_code": "timeout", "reason": "下载超时"}
+    if (isinstance(error, socket.gaierror) or
+            isinstance(getattr(error, "os_error", None), socket.gaierror)):
+        return {"error_code": "dns", "reason": "DNS 解析失败"}
+    if isinstance(error, aiohttp.ClientHttpProxyError):
+        return {"error_code": "proxy_http", "http_status": error.status,
+                "reason": f"代理返回 HTTP {error.status}"}
+    if isinstance(error, MediaHTTPError):
+        message = {401: "来源要求身份验证", 403: "来源拒绝访问", 404: "来源文件不存在",
+                   429: "来源限流", 567: "来源限流"}.get(error.status, "来源返回错误")
+        return {"error_code": "http_status", "http_status": error.status,
+                "reason": f"{message}（HTTP {error.status}）"}
+    if isinstance(error, MediaError):
+        reason = str(error)
+        code = ("dns" if "DNS" in reason else "rate_limited" if "限流" in reason else "fetch_policy")
+        return {"error_code": code, "reason": reason}
+    if isinstance(error, (OSError, aiohttp.ClientError)):
+        return {"error_code": "network", "reason": "网络连接或传输失败"}
+    return {"error_code": "unexpected", "reason": "取图处理失败"}
+
+
 def _image_search_results(query, *, report=None):
     from urllib.parse import urlencode
     from urllib.request import Request, urlopen
@@ -207,23 +235,36 @@ def _image_search_results(query, *, report=None):
     return results
 
 
-async def search_images(query="", limit=4):
-    """Find direct image candidates before source-only pages."""
-    result = await _search_images(query, limit)
-    if result.startswith("["):
-        from .image_jobs import current_selection
-        selection = current_selection.get()
-        if selection is not None:
-            selection.search_query = query.strip()
-            selection.remember_candidates(result)
+async def search_images(query="", limit=4, site=""):
+    """Find direct image candidates and source pages, optionally for one site."""
+    from .image_jobs import current_selection
+
+    if not isinstance(query, str):
+        return "[Error] 请提供图片搜索关键词。"
+    selection = current_selection.get()
+    try:
+        site = sources.normalize_site(site) if site else sources.requested_site(query)
+    except ValueError as error:
+        return f"[Error] {error}。"
+    if selection is not None:
+        if site and selection.site and site != selection.site:
+            return f"[Error] 本轮查找范围为 {selection.site}，请保留该来源。"
+        selection.site = selection.site or site
+        site = selection.site
+    result = await _search_images(query, limit, site=site)
+    if result.startswith("[") and selection is not None:
+        selection.search_query = sources.search_terms(query, site)
+        selection.remember_candidates(result)
     return result
 
 
-async def _search_images(query, limit, *, delivery_scope=None):
+async def _search_images(query, limit, *, delivery_scope=None, site=""):
     report = _diagnostic("search_images")
     query = query.strip()[:300]
     if not query:
         return _finish(report, "missing_query", "请提供图片搜索关键词。")
+    site = site or sources.requested_site(query)
+    query = sources.search_terms(query, site)
     async with _download_slots:
         try:
             scope, _, _, _, valid = delivery_scope or context()
@@ -236,37 +277,53 @@ async def _search_images(query, limit, *, delivery_scope=None):
             if not valid():
                 return _finish(report, "invalid_scope", "图片搜索会话已失效。")
 
-            direct, sources = [], []
+            direct, source_pages = [], []
             seen_images, seen_sources, direct_sources = set(), set(), set()
             rejected_images, rejected_sources = Counter(), Counter()
+            off_site = 0
             limit = max(1, min(int(limit), 6))
             for item in results[:60]:
                 if not isinstance(item, dict):
                     continue
                 source = eligible_url(item.get("url"), pages, rejected_sources)
-                image = eligible_url(item.get("img_src"), images, rejected_images)
-                if not image:
-                    image = eligible_url(item.get("image"), images, rejected_images)
+                if site and item.get("url") and not sources.permits(site, source=item["url"]):
+                    off_site += 1
+                    continue
+                image = ""
+                for url in (item.get("img_src"), item.get("image")):
+                    if sources.is_source_page(url):
+                        source = source or eligible_url(url, pages, rejected_sources)
+                    elif url:
+                        image = eligible_url(url, images, rejected_images)
+                        if image:
+                            break
+                if site and not sources.permits(site, source, image):
+                    image = ""
+                    if not sources.permits(site, source):
+                        off_site += 1
+                        continue
                 item_title = str(item.get("title") or "图片结果")[:150]
                 if image and image not in seen_images:
                     seen_images.add(image)
                     if source:
                         direct_sources.add(source)
-                    entry = {"title": item_title, "image_url": image}
+                    entry = {"title": item_title, "image_url": image, "kind": "image"}
                     if source:
                         entry["source_url"] = source
                     direct.append(entry)
                 elif not image and source and source not in seen_sources:
                     seen_sources.add(source)
-                    sources.append({"title": item_title, "source_url": source})
+                    source_pages.append({"title": item_title, "source_url": source, "kind": "source_page"})
 
             # Source pages cannot displace a matching direct result or duplicate it.
-            sources = [entry for entry in sources if entry["source_url"] not in direct_sources]
-            candidates = (direct + sources)[:limit]
-            stats = dict(scanned=min(60, len(results)), direct=len(direct), source_only=len(sources),
-                         image_rejections=dict(rejected_images), source_rejections=dict(rejected_sources))
+            source_pages = [entry for entry in source_pages if entry["source_url"] not in direct_sources]
+            candidates = (direct + source_pages)[:limit]
+            stats = dict(scanned=min(60, len(results)), direct=len(direct), source_only=len(source_pages),
+                         site=site, off_site=off_site, image_rejections=dict(rejected_images),
+                         source_rejections=dict(rejected_sources))
             if not candidates:
-                return _finish(report, "no_results", "没有可用的图片直链或来源页。", **stats)
+                note = f"在 {site} 没有找到可用候选。如需扩大范围，请先询问用户。" if site else "没有可用的图片直链或来源页。"
+                return _finish(report, "no_results", note, **stats)
             for entry in candidates:
                 if "image_url" in entry:
                     entry["candidate_id"] = ledger.candidate(scope, entry["image_url"])
@@ -281,23 +338,26 @@ async def _search_images(query, limit, *, delivery_scope=None):
 
 
 async def discover_images(url=""):
-    result = await _discover_scoped_images(url)
     from .image_jobs import current_selection
+
     selection = current_selection.get()
+    result = await _discover_scoped_images(url, site=selection.site if selection else "")
     if selection is not None:
         selection.remember_candidates(result)
     return result
 
 
-async def _discover_scoped_images(url, *, delivery_scope=None):
+async def _discover_scoped_images(url, *, delivery_scope=None, site="", report=None):
     async with _download_slots:
-        return await _discover_images(url, delivery_scope=delivery_scope)
+        return await _discover_images(url, delivery_scope=delivery_scope, site=site, report=report)
 
 
-async def _discover_images(url="", *, delivery_scope=None):
+async def _discover_images(url="", *, delivery_scope=None, site="", report=None):
     from lib.media_download import Candidates, read_source_page, validate_url
 
-    report = _diagnostic("discover_images")
+    report = report or _diagnostic("discover_images")
+    if not site and sources.is_source_page(url):
+        site = "pixiv.net"
     try:
         scope, _, _, _, valid = delivery_scope or context()
         data, _ = registry()
@@ -309,10 +369,15 @@ async def _discover_images(url="", *, delivery_scope=None):
             return _finish(report, "source_url_rejected", "来源页地址不可用，可能命中网页黑名单或 URL 限制。",
                            **_error_details(error))
         report("source", host=host)
+        if site and not sources.permits(site, source=url):
+            return _finish(report, "out_of_site", f"来源页不属于本轮指定网站 {site}。")
         if not valid() or not ledger.attempt(scope):
             return _finish(report, "quota_or_scope", "图片处理额度已用完，或会话已失效。")
 
-        raw, mime, final = await read_source_page(url, pages, report=report)
+        options = {"site": site} if site else {}
+        raw, mime, final = await read_source_page(url, pages, report=report, **options)
+        if site and not sources.permits(site, source=final):
+            return _finish(report, "out_of_site", f"来源页跳转到了 {site} 之外。")
         if mime not in ("text/html", "application/xhtml+xml"):
             return _finish(report, "not_html", "来源不是 HTML 页面。", mime=mime[:100], bytes=len(raw))
         rejected = Counter()
@@ -322,7 +387,8 @@ async def _discover_images(url="", *, delivery_scope=None):
             if image in seen:
                 return False
             seen.add(image)
-            return bool(eligible_url(image, images, rejected))
+            return (not sources.is_source_page(image) and sources.permits(site, final, image)
+                    and bool(eligible_url(image, images, rejected)))
 
         parser = Candidates(final, allow_url=accept)
         parser.feed(raw.decode("utf-8", errors="replace"))
@@ -337,12 +403,13 @@ async def _discover_images(url="", *, delivery_scope=None):
                 return _finish(report, "script_only_page", "来源只返回脚本页。请换用搜索中的图片直链或候选编号。", **stats)
             return _finish(report, "no_static_images", "该页面没有可提取的静态图片地址。请换一个来源。", **stats)
         return _finish(report, "direct_candidates", json.dumps([
-            {"candidate_id": ledger.candidate(scope, image), "url": image, "source_url": final}
+            {"candidate_id": ledger.candidate(scope, image), "url": image, "source_url": final, "kind": "image"}
             for image in parser.urls
         ], ensure_ascii=False), **stats)
     except Exception as error:
-        return _finish(report, "page_fetch_failed", "无法获取来源页，请换用其他来源或图片直链。",
-                       **_error_details(error))
+        failure = download_error(error)
+        return _finish(report, "page_fetch_failed", "无法获取来源页。" + failure["reason"] + "。",
+                       **failure)
 
 
 _download_slots=asyncio.Semaphore(4)
