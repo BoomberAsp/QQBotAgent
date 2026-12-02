@@ -104,6 +104,50 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
   self.assertEqual(ledger.candidate_url('other',out[0]['candidate_id']),'')
   self.assertNotIn('image_url',out[1]);deliver.assert_not_awaited()
 
+ async def test_search_limits_results_to_requested_site_and_classifies_pixiv_pages(self):
+  page = "https://www.pixiv.net/artworks/12345"
+  embed = "https://embed.pixiv.net/artwork.php?illust_id=12345"
+  direct = "https://i.pximg.net/img-original/another.png"
+  results = [
+   {"url": "https://pinterest.example/post", "img_src": "https://pinterest.example/result.png"},
+   {"url": "https://pixiv.net.example/artworks/12345", "img_src": direct},
+   {"url": page, "img_src": embed, "title": "作品页"},
+   {"url": "https://www.pixiv.net/en/artworks/54321", "img_src": direct, "title": "直链"},
+  ]
+  with patch.object(media, "_image_search_results", return_value=results) as upstream:
+   out = json.loads(await media.search_images("向日葵 pixiv", site="pixiv.net"))
+   self.assertEqual(upstream.call_args.args, ("site:pixiv.net 向日葵",))
+   self.assertEqual([(entry["title"], entry["kind"]) for entry in out],
+                    [("直链", "image"), ("作品页", "source_page")])
+   self.assertEqual(out[1]["source_url"], page)
+   self.assertNotIn("candidate_id", out[1])
+   self.assertEqual(ledger.candidate_url(self.run.scope, out[0]["candidate_id"]), direct)
+   self.assertIn("来源必须是公网网站域名", await media.search_images("向日葵", site="https://pixiv.net"))
+
+ async def test_discovery_preserves_scope_on_source_page_redirect(self):
+  from lib.media_download import MediaError
+
+  class RedirectResponse:
+   status = 302
+   headers = {"Location": "https://outside.example/page"}
+   async def __aenter__(self): return self
+   async def __aexit__(self, *args): pass
+
+  calls = []
+  class Session:
+   async def __aenter__(self): return self
+   async def __aexit__(self, *args): pass
+   def get(self, url, **kwargs):
+    calls.append(str(url))
+    return RedirectResponse()
+
+  from lib.media_download import read_source_page
+  with (patch("aiohttp.ClientSession", return_value=Session()), patch("aiohttp.TCPConnector"),
+        patch.dict("os.environ", {"MEDIA_DOWNLOAD_PROXY": ""})):
+   with self.assertRaisesRegex(MediaError, "指定网站之外"):
+    await read_source_page("https://www.pixiv.net/artworks/1", site="pixiv.net")
+  self.assertEqual(calls, ["https://www.pixiv.net/robots.txt"])
+
  async def test_page_and_image_domains_are_independent(self):
   from lib.media_download import MediaHTTPError
   self.data["blocked_page_hosts"] = ["images.example"]

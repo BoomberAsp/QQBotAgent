@@ -338,7 +338,7 @@ def group_image_job_scope(scope, state, persona, ident):
 
 
 async def handle_group_image_request(view, sender, store, scope, state, ident, persona, request, *,
-                                     selected=(), mention_user=None):
+                                     selection=None, mention_user=None):
     from . import image_jobs, image_selection, turn
     from .character_registry import get_character_registry
 
@@ -396,7 +396,7 @@ async def handle_group_image_request(view, sender, store, scope, state, ident, p
     job_scope = group_image_job_scope(scope, state, persona, ident)
     delivery_scope = (scope, ident["canonical"], persona, view.message_id, valid)
     await image_jobs.handle_turn(view, job_scope, delivery_scope, send_batch, receipt, request,
-                                 keyboard=keyboard, selected=selected, pick=pick)
+                                 keyboard=keyboard, selection=selection, pick=pick)
 
 
 async def run_group_turn(view, sender=None):
@@ -709,7 +709,7 @@ async def run_group_turn(view, sender=None):
                         image_source_followup.remember_turn(view, image_scope, image_search)
                     image_source_tools.current.reset(token)
             with (lucima_group_turn(view, sender, valid=valid) as lucima,
-                  image_jobs.collect_candidates() as selection):
+                  image_jobs.collect_candidates(question) as selection):
                 task = asyncio.create_task(execute())
             _jobs[scope]=(identity_for(view),task)
             try:
@@ -763,7 +763,7 @@ async def run_group_turn(view, sender=None):
             if selection.candidates:
                 if reserve_reply():
                     await handle_group_image_request(view, sender, store, scope, state, ident, persona,
-                                                     selection.request(question), selected=tuple(selection.candidates.values()),
+                                                     selection.request(question), selection=selection,
                                                      mention_user=mention_for(0))
                 return
             question = image_search.question if image_search else ""

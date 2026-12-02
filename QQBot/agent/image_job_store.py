@@ -2,6 +2,7 @@
 import json
 import re
 import secrets
+import sqlite3
 import time
 
 from . import media_ledger as ledger
@@ -21,7 +22,14 @@ def init(conn):
         id TEXT PRIMARY KEY, scope TEXT NOT NULL, origin TEXT NOT NULL,
         query TEXT NOT NULL, wanted INTEGER NOT NULL, state TEXT NOT NULL,
         items TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL,
-        UNIQUE(scope, origin))""")
+        site TEXT NOT NULL DEFAULT '', UNIQUE(scope, origin))""")
+    if not any(row[1] == "site" for row in conn.execute("PRAGMA table_info(image_jobs)")):
+        try:
+            conn.execute("ALTER TABLE image_jobs ADD COLUMN site TEXT NOT NULL DEFAULT ''")
+        except sqlite3.OperationalError:
+            # Another process may have migrated the same ledger.
+            if not any(row[1] == "site" for row in conn.execute("PRAGMA table_info(image_jobs)")):
+                raise
     conn.execute("CREATE INDEX IF NOT EXISTS image_jobs_scope ON image_jobs(scope, created)")
     conn.execute("""CREATE TABLE IF NOT EXISTS image_job_send_events (
         job TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY (job, event))""")
@@ -33,7 +41,7 @@ def _decode(row, now):
     if not row:
         return None
     job = dict(zip(("id", "scope", "origin", "query", "wanted", "state",
-                    "items", "created", "updated"), row))
+                    "items", "created", "updated", "site"), row))
     job["items"] = json.loads(job["items"])
     if now - job["updated"] > STALE_AFTER:
         if job["state"] == "working":
@@ -56,14 +64,16 @@ def get(scope, ident=""):
     return _decode(row, now)
 
 
-def create(scope, origin, query, wanted):
+def create(scope, origin, query, wanted, *, site=""):
     now = time.time()
     ident = secrets.token_hex(8)
     with db() as conn:
         init(conn)
         result = conn.execute(
-            "INSERT OR IGNORE INTO image_jobs VALUES (?,?,?,?,?,'working','[]',?,?)",
-            (ident, scope, origin, query, wanted, now, now))
+            """INSERT OR IGNORE INTO image_jobs
+               (id,scope,origin,query,wanted,state,items,created,updated,site)
+               VALUES (?,?,?,?,?,'working','[]',?,?,?)""",
+            (ident, scope, origin, query, wanted, now, now, site))
         row = conn.execute("SELECT * FROM image_jobs WHERE scope=? AND origin=?",
                            (scope, origin)).fetchone()
         return _decode(row, now), result.rowcount == 1
@@ -174,10 +184,14 @@ def audit():
                 "display_order": item.get("display_order"),
                 "delivery": item.get("delivery", ""),
                 "source_host": item.get("source_host", ""),
+                "download_host": item.get("download_host", ""),
+                "route": item.get("route", ""),
+                "error_code": item.get("error_code", ""),
+                "http_status": item.get("http_status"),
                 "preview": bool(item.get("sha256")) and image_path(job["id"], index).is_file(),
             })
         media_scope = json.loads(json.loads(job["scope"])[0])
-        jobs.append({key: job[key] for key in ("id", "query", "wanted", "state", "updated")}
+        jobs.append({key: job[key] for key in ("id", "query", "wanted", "state", "updated", "site")}
                     | {"channel": media_scope[2], "items": items})
     return jobs
 
