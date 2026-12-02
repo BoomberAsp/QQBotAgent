@@ -1060,6 +1060,50 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(_pending)
         self.assertFalse(self.calls)
 
+    async def test_group_speed_screenshots_with_reference_directly_return_brief(self):
+        from agent.context import _current_user_workspace
+        from agent.group_games import _pending
+        from agent.inbound import Attachment
+        from test_battle_action_gauge import speed_report
+        from tools.speed_check import _recent
+
+        self.addCleanup(_pending.clear)
+        self.addCleanup(_recent.clear)
+        request = view(message='speed-pair')
+        request.text = '/测速 全量 米德速度228'
+        request.attachment_kinds = ('image',)
+
+        async def attachments(event):
+            workspace = Path(_current_user_workspace.get())
+            paths = [workspace / name for name in ('pre.png', 'post.png')]
+            for path in paths:
+                path.touch()
+            return [Attachment('image', str(path)) for path in paths]
+
+        request.resolver = NS(resolve=AsyncMock(side_effect=attachments))
+        with patch('tools.battle_parser.parse_battle_screenshots', new_callable=AsyncMock,
+                   return_value=json.dumps(speed_report())) as parse:
+            await runtime.run_group_turn(request, self.sender)
+            brief = self.sender.send_group_text.await_args.args[0]
+            self.assertIn('257.16', brief)
+            self.assertIn('米德 228 速', brief)
+            self.assertNotIn('111%', brief)
+            self.assertNotIn('确认', brief)
+            self.assertFalse(_pending)
+            self.assertEqual(parse.await_args.kwargs['mode'], 'full')
+
+            other = view(user='b', message='speed-other-owner')
+            other.text = '/测速 详情'
+            await runtime.run_group_turn(other, self.sender)
+            self.assertIn('没有可回查', self.sender.send_group_text.await_args.args[0])
+
+            details = view(message='speed-details')
+            details.text = '详情'
+            await runtime.run_group_turn(details, self.sender)
+            self.assertIn('猫祭 4% → 111%', self.sender.send_group_text.await_args.args[0])
+            parse.assert_awaited_once()
+            self.assertFalse(self.calls)
+
     async def test_unmentioned_default_no_agent(self):
         v=view(); v.mentioned=False
         await runtime.run_group_turn(v,self.sender)

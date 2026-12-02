@@ -1,6 +1,6 @@
 from tempfile import TemporaryDirectory
-from unittest import TestCase
-from unittest.mock import patch
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import AsyncMock, patch
 
 from PIL import Image
 
@@ -147,3 +147,113 @@ class PreRunValidityTest(TestCase):
         with patch.object(battle_parser, "get_character_skill_info",
                           return_value={"has_entry_buff": True}):
             self.assertEqual(self.validate("H183", source="manual"), (True, []))
+
+
+def speed_report():
+    return {
+        "mode": "pair", "analysis_mode": "full", "screenshot_phases": ["pre", "post"],
+        "pre_valid": True,
+        "characters": [
+            {"name": "米德", "side": "ally", "aliases": ["Mead"],
+             "init_action_value": 1, "current_action_value": 87},
+            {"name": "猫祭", "side": "ally", "init_action_value": 4, "current_action_value": 111},
+            {"name": "归还者璐茜娅", "side": "enemy", "init_action_value": 3,
+             "current_action_value": 0, "acting": True, "effective_current_action_value": 100},
+            {"name": "紫烟", "side": "enemy", "init_action_value": 3, "current_action_value": 53},
+        ],
+        "warnings": ["[shadow] 观察提示"],
+        "ag_trigger_hypothesis": {
+            "first_actor": "归还者璐茜娅", "first_actor_skill": "S2 强行复写",
+            "first_skill_observed": True,
+            "chain": [{"char": "猫祭", "side": "ally", "skill": "S2", "direction": "pull",
+                       "magnitude": "25%~40%", "target": "self", "confirmed": True}],
+            "not_triggered": [{"char": "米德", "skill": "S3"}],
+        },
+        "allies": [{"name": "米德"}, {"name": "猫祭"}],
+        "raw_format": "duplicate",
+    }
+
+
+class SpeedBriefTest(TestCase):
+    def test_reference_ignores_effect_on_other_ally(self):
+        from tools.speed_check import estimate_battle
+        summary, clarification = estimate_battle(speed_report(), {"Mead": 228})
+        self.assertFalse(clarification)
+        self.assertIn("归还者璐茜娅约 257.16", summary)
+        self.assertIn("紫烟约 132.56", summary)
+        self.assertIn("米德 228 速", summary)
+        self.assertNotIn("猫祭", summary)
+
+    def test_relevant_fixed_effect_applied_and_range_prompts(self):
+        from tools.speed_check import estimate_battle
+
+        report = speed_report()
+        report["ag_trigger_hypothesis"]["chain"].append({
+            "char": "米德", "side": "ally", "skill": "S2", "direction": "pull",
+            "magnitude": "10%", "target": "self", "confirmed": True,
+        })
+        summary, clarification = estimate_battle(report, {"米德": 228})
+        self.assertFalse(clarification)
+        self.assertIn("归还者璐茜娅约 291", summary)
+        self.assertIn("米德 +10%", summary)
+        summary, clarification = estimate_battle(report, {"猫祭": 228})
+        self.assertFalse(summary)
+        self.assertIn("猫祭 S2", clarification)
+        self.assertIn("多少行动值", clarification)
+
+    def test_uncertain_ocr_row_blocks_direct_estimate(self):
+        from tools.speed_check import estimate_battle
+
+        report = speed_report()
+        report["characters"][0]["name_status"] = "uncertain"
+        summary, clarification = estimate_battle(report, {"米德": 228})
+        self.assertFalse(summary)
+        self.assertIn("核对「米德」的角色名", clarification)
+
+    def test_compact_payload_retains_blockers_and_drops_duplicates(self):
+        from tools.speed_check import compact_battle
+
+        report = speed_report()
+        report.update(pre_valid=False, pre_valid_reasons=["截图需核对"])
+        report["warnings"].append("截图需核对")
+        compact = compact_battle(report)
+        self.assertNotIn("allies", compact)
+        self.assertNotIn("raw_format", compact)
+        self.assertNotIn("warnings", compact)
+        self.assertNotIn("not_triggered", compact["ag_trigger_hypothesis"])
+        self.assertEqual(compact["pre_valid_reasons"], ["截图需核对"])
+        self.assertEqual(len(compact["characters"]), 4)
+
+
+class SpeedFollowupTest(IsolatedAsyncioTestCase):
+    async def test_can_add_reference_or_ask_details_without_repeating_ocr(self):
+        import json
+        from agent.cognitive_state import current_generation, current_scope
+        from agent.context import _current_user_id
+        from tools import speed_check
+
+        self.addCleanup(speed_check._recent.clear)
+        current_generation.set(2)
+        current_scope.set("test-conversation")
+        _current_user_id.set("first-user")
+        ocr = AsyncMock(return_value=json.dumps(speed_report()))
+        with patch.object(speed_check, "parse_battle_screenshots", ocr):
+            first = json.loads(await speed_check.battle_screenshot_tool(["a.jpg", "b.jpg"]))
+            self.assertNotIn("summary", first)
+            self.assertTrue(first["details_available"])
+            brief = json.loads(await speed_check.battle_screenshot_tool(reference_speeds={"米德": 228}))
+            self.assertIn("257.16", brief["summary"])
+            details = await speed_check.battle_screenshot_tool(detail=True)
+            self.assertIn("猫祭 4% → 111%", details)
+            self.assertIn("25%~40%", details)
+            self.assertIn("冷却已确认", details)
+            for user, scope, generation in (
+                ("second-user", "test-conversation", 2),
+                ("first-user", "other-conversation", 2),
+                ("first-user", "test-conversation", 3),
+            ):
+                _current_user_id.set(user)
+                current_scope.set(scope)
+                current_generation.set(generation)
+                self.assertIn("error", json.loads(await speed_check.battle_screenshot_tool(detail=True)))
+            ocr.assert_awaited_once()
