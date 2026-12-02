@@ -278,6 +278,7 @@ async def _process(job, delivery_scope, selected=(), fallback=(), pick=None):
     report("begin", job=ident)
     items = job["items"]
     seen_files, seen_urls, seen_pages = set(), set(), set()
+    search_unavailable = False
 
     def enough_images():
         return sum(item["state"] == "downloaded" for item in items) >= job["wanted"]
@@ -339,8 +340,16 @@ async def _process(job, delivery_scope, selected=(), fallback=(), pick=None):
             if selected:
                 batches = (selected, fallback)
             else:
+                search_report = media._diagnostic("search_images")
+
+                def note_search(stage, **details):
+                    nonlocal search_unavailable
+                    search_report(stage, **details)
+                    if stage == "result":
+                        search_unavailable = details["outcome"] in {"upstream_unavailable", "search_failed"}
+
                 result = await media._search_images(job["query"], limit=MAX_CANDIDATES,
-                                                     delivery_scope=delivery_scope, site=site)
+                                                     delivery_scope=delivery_scope, site=site, report=note_search)
                 batches = (_entries(result),)
             for batch in batches:
                 if not valid() or enough_images() or len(items) >= MAX_CANDIDATES:
@@ -390,7 +399,9 @@ async def _process(job, delivery_scope, selected=(), fallback=(), pick=None):
 
     state = "interrupted"
     if valid():
-        state = "ready" if any(item["state"] == "pass" for item in items) else "no_images"
+        state = "search_unavailable" if search_unavailable else "no_images"
+        if any(item["state"] == "pass" for item in items):
+            state = "ready"
     if store.update(ident, "working", state, items):
         events.record_image(job, state, items)
     report("complete", state=state)
@@ -516,6 +527,7 @@ def _receipt(job, keyboard, step="", *, group=False):
         "working": "还在找图，找到后会先看一下合不合适。",
         "ready": f"找到了 {counts['pass']} 张，现在可以发给你。",
         "no_images": "这次没找到可以发的图片。可以换个关键词再试试。",
+        "search_unavailable": media.image_search_unavailable(job["site"]),
         "interrupted": "刚才的搜图中断了，可以重新搜一次。",
         "sending": "图片正在发送，稍后可以查一下。",
         "sent": f"这批 {sent} 张图已经发给你了。",

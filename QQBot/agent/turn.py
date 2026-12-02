@@ -7499,7 +7499,8 @@ _tool_registry.register(
     "用 query 提供主题。用户明确指定来源网站时，独立传 site 域名，例如 pixiv.net，并沿用该来源。"
     "返回图片候选和来源页。用户要求发图时把候选编号交给 fetch_image。"
     "来源页可交给 discover_images，或作为 source_page URL 交给 fetch_image。"
-    "指定网站无结果时，请先询问用户是否扩大范围。",
+    "搜索服务异常时说明本轮暂未查到，指定网站的收录情况仍未确认。"
+    "指定网站正常搜索但没有可用候选时，说明本轮结果，再询问用户是否扩大范围。",
     {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"},
                                      "site": {"type": "string", "description": "用户指定的来源域名，例如 pixiv.net"}},
      "required": ["query"]},

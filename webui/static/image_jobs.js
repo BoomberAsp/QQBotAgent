@@ -3,7 +3,8 @@
     const list = document.getElementById("image-jobs-list");
     const labels = {
         working: "处理中", ready: "可发送", no_images: "没有可发送的图片", interrupted: "已中断",
-        sending: "发送中", sent: "平台已确认", send_failed: "投递未完成", uncertain: "判定不确定",
+        search_unavailable: "搜索服务异常", sending: "发送中", sent: "平台已确认",
+        send_failed: "投递未完成", uncertain: "判定不确定",
         queued: "待取图", source_failed: "来源页取图失败", download_failed: "取图失败", downloaded: "已下载，等待选图",
         reviewing: "选图中", pass: "已选中",
         skip: "已跳过", duplicate: "重复图片", not_processed: "未继续处理", ineligible: "处理规则已变化",

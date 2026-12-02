@@ -93,7 +93,7 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
    {"title": "全部拦截", "url": "https://blocked-pages.example/post", "img_src": "https://outside.example/art.png"},
    {"title": "合法图片", "url": "https://pages.example/post", "img_src": "https://images.example/art.png"},
   ]
-  with patch.object(media, "_image_search_results", return_value=results), patch.object(media, "deliver", AsyncMock()) as deliver, patch.object(media, "logger") as log:
+  with patch.object(media, "_image_search_results", return_value=(results, 0)), patch.object(media, "deliver", AsyncMock()) as deliver, patch.object(media, "logger") as log:
    self.assertEqual(json.loads(await media.search_images("不应记录的私聊关键字", limit=1))[0]["title"], "合法图片")
    out = json.loads(await media.search_images("不应记录的私聊关键字"))
   self.assertEqual([x["title"] for x in out], ["合法图片", "只有页面"])
@@ -114,7 +114,7 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
    {"url": page, "img_src": embed, "title": "作品页"},
    {"url": "https://www.pixiv.net/en/artworks/54321", "img_src": direct, "title": "直链"},
   ]
-  with patch.object(media, "_image_search_results", return_value=results) as upstream:
+  with patch.object(media, "_image_search_results", return_value=(results, 0)) as upstream:
    out = json.loads(await media.search_images("向日葵 pixiv", site="pixiv.net"))
    self.assertEqual(upstream.call_args.args, ("site:pixiv.net 向日葵",))
    self.assertEqual([(entry["title"], entry["kind"]) for entry in out],
@@ -123,6 +123,20 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
    self.assertNotIn("candidate_id", out[1])
    self.assertEqual(ledger.candidate_url(self.run.scope, out[0]["candidate_id"]), direct)
    self.assertIn("来源必须是公网网站域名", await media.search_images("向日葵", site="https://pixiv.net"))
+
+ async def test_search_distinguishes_upstream_errors_from_a_healthy_empty_result(self):
+  with patch.object(media, "_image_search_results", return_value=([], 5)):
+   failed = await media.search_images("挽昼", site="pixiv.net")
+  with patch.object(media, "_image_search_results", return_value=([], 0)):
+   empty = await media.search_images("挽昼", site="pixiv.net")
+  self.assertIn("搜索服务暂时异常", failed)
+  self.assertIn("无法确认 pixiv.net", failed)
+  self.assertIn("这次限定 pixiv.net 的搜索没有找到可用候选", empty)
+  with patch.object(media, "_image_search_results", return_value=([
+      {"url": "https://www.pixiv.net/artworks/123", "img_src": "https://i.pximg.net/image.png"},
+  ], 5)):
+   result = json.loads(await media.search_images("挽昼", site="pixiv.net"))
+  self.assertEqual(len(result), 1)
 
  async def test_discovery_preserves_scope_on_source_page_redirect(self):
   from lib.media_download import MediaError
