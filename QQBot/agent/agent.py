@@ -136,6 +136,12 @@ def _display_tool_name(tool_call: dict) -> str:
         args = json.loads(tool_call["function"].get("arguments") or "{}")
     except (json.JSONDecodeError, TypeError):
         return name
+    if isinstance(args, dict) and args.get("detail"):
+        return "查看测速详情"
+    if isinstance(args, dict) and not args.get("paths"):
+        return "按已识别截图估速"
+    if not isinstance(args, dict):
+        return name
     label = "轻量" if args.get("mode") == "light" else "全量"
     return f"{name}（{label}）"
 

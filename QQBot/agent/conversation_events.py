@@ -329,6 +329,7 @@ def record_image(job, state, items, *, conn=None, context=None):
     else:
         label = {"working": "搜图处理中", "ready": "已选图，等待发送",
                  "no_images": "本次没有选定可发送的图片", "interrupted": "搜图已中断",
+                 "search_unavailable": "图片搜索服务异常，暂未取得可用候选",
                  "send_failed": "发送失败", "uncertain": "QQ 尚未确认是否送达"}[state]
         summary = f"{label}。主题 {clean(job['query'], 90)}。"
         if items:

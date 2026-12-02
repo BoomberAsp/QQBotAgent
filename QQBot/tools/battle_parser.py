@@ -1697,6 +1697,8 @@ def _format_pair_result(
             "init_action_value": pre_c.get("action_value") if pre_c else None,
             "current_action_value": post_c.get("action_value") if post_c else None,
         }
+        if any(c and c.get("name_status") == "uncertain" for c in (pre_c, post_c)):
+            entry["name_status"] = "uncertain"
         aliases = _load_display_aliases().get(name)
         if aliases:
             entry["aliases"] = aliases

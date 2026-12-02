@@ -135,7 +135,7 @@ from tools.character_detail import character_detail, character_detail_with_card
 from tools.character_list import list_characters
 from tools.character_effects import search_character_effects
 from tools.bond_detail import bond_detail, bond_detail_with_card
-from tools.battle_parser import parse_battle_screenshots
+from tools.speed_check import battle_screenshot_tool
 from tools.card_renderer import (
     render_help_card, render_feature_card, render_changelog_card, render_scene_card,
 )
@@ -662,34 +662,33 @@ def _build_tool_registry() -> ToolRegistry:
         },
     )
     registry.register(
-        "parse_battle_screenshots", parse_battle_screenshots,
-        "解析 Ark Re:Code 战斗截图，用 OCR 提取角色名、行动值、阵营（我方/敌方）。"
-        "接收 1-2 张截图路径（跑条前 + 跑条后），返回结构化 JSON 和 calculate_speed 兼容格式。"
-        "支持两种模式（mode 参数）：light=轻量（仅提取角色名与行动值，约10秒，跳过技能解析与行动值修正）；"
-        "full=全量（完整流程：技能解析+行动值修正，约90秒）。默认 full。"
-        "当用户上传/引用战斗截图并要求测速或分析行动值时，先调用 begin_task 记录任务，"
-        "再告知用户两种模式的区别（流程与预计用时），按用户选择传入 mode 调用，不要擅自替用户决定。"
-        "得出速度结果（通常经 calculate_speed）后，务必调用 finalize_subtask 收尾。"
-        "截图路径会以「[用户引用了文件 ... 文件路径: xxx]」的形式出现在上下文中，"
-        "直接取该路径调用，不要改用 read_file（read_file 无法做战斗 OCR）。"
-        "团战/镜像匹配时，同一角色可能同时出现在我方和敌方（同名不同阵营），属正常情况，勿视为错误。"
-        "本工具专用于 Ark Re:Code，不要根据「战意/爆裂/气魄」等术语误判为其他游戏。",
+        "parse_battle_screenshots", battle_screenshot_tool,
+        "Ark Re:Code 截图测速。使用用户上传或引用的原始文件路径，默认全量。"
+        "已知我方速度就一并传 reference_speeds，资料齐全时直接返回简报；"
+        "clarification 表示需要核对的具体条件。只询问缺失或影响结果的信息。"
+        "用户要求查看详情时传 detail=true；已有结果时省略 paths，回查当前会话。"
+        "补充我方速度时也可省略 paths，复用之前的截图结果。",
         {
             "type": "object",
             "properties": {
                 "paths": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "截图文件路径列表（1-2 张，跑条前+跑条后）",
+                    "description": "1–2 张上传或引用的战斗截图路径；回查或补速度时省略",
                 },
                 "mode": {
                     "type": "string",
                     "enum": ["light", "full"],
-                    "description": "解析模式。light=轻量（仅提取角色名与行动值，约10秒）；full=全量（完整流程：技能解析+行动值修正，约90秒）。默认 full",
+                    "description": "轻量仅提取行动值；全量还检查截图和技能效果",
                     "default": "full",
                 },
+                "reference_speeds": {
+                    "type": "object",
+                    "additionalProperties": {"type": "integer", "minimum": 1},
+                    "description": "用户已提供的我方角色名或别名与速度，例如米德 228",
+                },
+                "detail": {"type": "boolean", "description": "输出两图行动值及技能修正证据"},
             },
-            "required": ["paths"],
         },
     )
 
@@ -7499,7 +7498,8 @@ _tool_registry.register(
     "用 query 提供主题。用户明确指定来源网站时，独立传 site 域名，例如 pixiv.net，并沿用该来源。"
     "返回图片候选和来源页。用户要求发图时把候选编号交给 fetch_image。"
     "来源页可交给 discover_images，或作为 source_page URL 交给 fetch_image。"
-    "指定网站无结果时，请先询问用户是否扩大范围。",
+    "搜索服务异常时说明本轮暂未查到，指定网站的收录情况仍未确认。"
+    "指定网站正常搜索但没有可用候选时，说明本轮结果，再询问用户是否扩大范围。",
     {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"},
                                      "site": {"type": "string", "description": "用户指定的来源域名，例如 pixiv.net"}},
      "required": ["query"]},

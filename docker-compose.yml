@@ -3,7 +3,8 @@ version: '3.8'
 services:
   # ── SearXNG Search Engine ────────────────────────────────────
   searxng:
-    image: searxng/searxng:latest
+    build:
+      context: ./searxng
     container_name: searxng
     restart: unless-stopped
     ports:

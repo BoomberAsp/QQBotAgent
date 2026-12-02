@@ -520,6 +520,20 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         await self.send("刚才搜的图呢？", "explicit-status")
         self.assertIn("在 pixiv.net 没找到能发的图片", self.receipt.await_args.args[0])
 
+    async def test_search_upstream_failure_is_preserved_in_the_job_and_later_status(self):
+        async def unavailable(query, limit, *, delivery_scope, site, report):
+            report("result", outcome="upstream_unavailable", unresponsive_engines=5)
+            return image_jobs.media.image_search_unavailable(site)
+
+        with patch.object(image_jobs.media, "_search_images", side_effect=unavailable):
+            await self.send("/搜图 site:pixiv.net 挽昼", "upstream")
+        job, = store.audit()
+        self.assertEqual(job["state"], "search_unavailable")
+        self.assertIn("无法确认 pixiv.net", self.receipt.await_args.args[0])
+        await self.send("刚才搜的图呢？", "upstream-status")
+        self.assertIn("搜索服务暂时异常", self.receipt.await_args.args[0])
+        self.select.assert_not_awaited()
+
     def test_previous_image_jobs_read_with_an_empty_site(self):
         import sqlite3
         import time

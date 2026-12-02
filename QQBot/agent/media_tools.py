@@ -229,10 +229,11 @@ def _image_search_results(query, *, report=None):
             raise ValueError("图片搜索响应超限")
         data = json.loads(raw)
         results = data.get("results", [])
+        unresponsive = len(data.get("unresponsive_engines") or ())
         if report:
             report("search_response", http_status=response.status, results=len(results),
-                   unresponsive_engines=len(data.get("unresponsive_engines") or ()))
-    return results
+                   unresponsive_engines=unresponsive)
+    return results, unresponsive
 
 
 async def search_images(query="", limit=4, site=""):
@@ -258,8 +259,15 @@ async def search_images(query="", limit=4, site=""):
     return result
 
 
-async def _search_images(query, limit, *, delivery_scope=None, site=""):
-    report = _diagnostic("search_images")
+def image_search_unavailable(site):
+    text = "图片搜索服务暂时异常，这次没拿到可用结果。"
+    if site:
+        text += f"目前还无法确认 {site} 上有没有相关图片。"
+    return text + "可以稍后再试。"
+
+
+async def _search_images(query, limit, *, delivery_scope=None, site="", report=None):
+    report = report or _diagnostic("search_images")
     query = query.strip()[:300]
     if not query:
         return _finish(report, "missing_query", "请提供图片搜索关键词。")
@@ -273,7 +281,7 @@ async def _search_images(query, limit, *, delivery_scope=None, site=""):
             images = set(data.get("blocked_image_hosts", []))
             if not valid() or not ledger.attempt(scope):
                 return _finish(report, "quota_or_scope", "图片搜索暂不可用，或已达到本会话的图片处理额度。")
-            results = await asyncio.to_thread(_image_search_results, query, report=report)
+            results, unresponsive = await asyncio.to_thread(_image_search_results, query, report=report)
             if not valid():
                 return _finish(report, "invalid_scope", "图片搜索会话已失效。")
 
@@ -319,10 +327,14 @@ async def _search_images(query, limit, *, delivery_scope=None, site=""):
             source_pages = [entry for entry in source_pages if entry["source_url"] not in direct_sources]
             candidates = (direct + source_pages)[:limit]
             stats = dict(scanned=min(60, len(results)), direct=len(direct), source_only=len(source_pages),
-                         site=site, off_site=off_site, image_rejections=dict(rejected_images),
+                         site=site, off_site=off_site, unresponsive_engines=unresponsive,
+                         image_rejections=dict(rejected_images),
                          source_rejections=dict(rejected_sources))
             if not candidates:
-                note = f"在 {site} 没有找到可用候选。如需扩大范围，请先询问用户。" if site else "没有可用的图片直链或来源页。"
+                if unresponsive:
+                    return _finish(report, "upstream_unavailable", image_search_unavailable(site), **stats)
+                note = (f"这次限定 {site} 的搜索没有找到可用候选。如需扩大范围，请先询问用户。"
+                        if site else "这次图片搜索没有找到可用候选。")
                 return _finish(report, "no_results", note, **stats)
             for entry in candidates:
                 if "image_url" in entry:
@@ -333,7 +345,7 @@ async def _search_images(query, limit, *, delivery_scope=None, site=""):
             return _finish(report, outcome, json.dumps(candidates, ensure_ascii=False),
                            returned=len(candidates), **stats)
         except (OSError, ValueError, TypeError, AttributeError) as error:
-            return _finish(report, "search_failed", "图片搜索暂时失败，可以换关键词或提供来源页。",
+            return _finish(report, "search_failed", image_search_unavailable(site), site=site,
                            **_error_details(error))
 
 

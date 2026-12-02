@@ -11,6 +11,26 @@ from .group_reply import GroupReply
 POOLS = ('常规招募','几率up招募','神秘招募','银河招募')
 SPEED_FORMAT = '我方\n兔子 0 100 220\n敌方\n金人司阍 0 88'
 GAMES = {'/抽卡','/十连抽','/测速','/乱速'}
+_REFERENCE = re.compile(r"([^\s，,；;：:=]{1,24}?)\s*(?:速度|速|[=:：])\s*[=:：]?\s*(\d{1,5})")
+
+
+def _speed_options(text):
+    parts = text.split(maxsplit=1)
+    mode = "light" if parts and parts[0] == "轻量" else "full"
+    if parts and parts[0] in {"全量", "轻量"}:
+        text = parts[1] if len(parts) == 2 else ""
+    references = {}
+    for part in re.split(r"[,，;；]|\s+(?=[^\s]+(?:速度|速|[=:：]))", text.strip()):
+        if part:
+            match = _REFERENCE.fullmatch(part.strip())
+            if match is None:
+                return mode, {}
+            name, value = match.groups()
+            speed = int(value)
+            if name in references and references[name] != speed:
+                return mode, {}
+            references[name] = speed
+    return mode, references
 
 
 @dataclass
@@ -20,6 +40,8 @@ class Dialog:
     expires: float
     pool: str = ''
     images: list = field(default_factory=list)
+    speed_mode: str = "full"
+    reference_speeds: dict = field(default_factory=dict)
     busy: bool = False
 
 
@@ -33,15 +55,28 @@ async def dispatch_game(view,sender,store,command=None,argument=''):
     for expired in [k for k,d in _pending.items() if d.expires<=now]:
         _pending.pop(expired,None)
     dialog=_pending.get(key)
-    if dialog is None and command not in GAMES:
-        return False
-    state=store.group(scope)
-    if dialog and dialog.generation!=state['generation']:
-        _pending.pop(key,None)
-        dialog=None
     text=argument.strip() if command else view.text.strip()
     if not command and (view.mentioned or view.reply_to_bot):
         text=re.sub(r'^(?:<@!?[\w.-]+>|\[CQ:at,[^\]\r\n]+\])\s*','',text)
+    details = command in (None, '/测速') and text.rstrip("。？！?!") in {
+        "详情", "测速详情", "查看测速详情",
+    }
+    if dialog is None and command not in GAMES and not details:
+        return False
+    state=store.group(scope)
+    generation = state['generation']
+    speed_key = ("group", *key, generation)
+    if details and (command or view.mentioned or view.reply_to_bot or state['config']['receive_all']):
+        from tools.speed_check import format_battle_details, recent_battle
+
+        battle = recent_battle(speed_key)
+        if battle or command:
+            detail = format_battle_details(battle) if battle else "当前没有可回查的测速结果。"
+            await GroupReply('测速详情', [detail]).send(sender)
+            return True
+    if dialog and dialog.generation!=generation:
+        _pending.pop(key,None)
+        dialog=None
     if (command=='/取消' or (not command and text=='取消')) and dialog:
         _pending.pop(key,None)
         await GroupReply('游戏任务已取消').send(sender)
@@ -56,6 +91,12 @@ async def dispatch_game(view,sender,store,command=None,argument=''):
 
     from tools import legacy_tools
     game=dialog.game
+    mode, references = _speed_options(text) if game == '/测速' else ("full", {})
+    if command == '/测速':
+        from tools.speed_check import remember_battle
+
+        dialog.speed_mode = mode
+        remember_battle(speed_key, {})
     parts=text.split()
     pair=re.fullmatch(r'(\d{1,5})[\s,，]+(\d{1,5})',text)
     pool=next((p for p in POOLS if parts and parts[0].lower() in (p,p.removesuffix('招募'))),None)
@@ -63,7 +104,7 @@ async def dispatch_game(view,sender,store,command=None,argument=''):
     template=text.splitlines()[:1] in (['我方'],['我方成员'],['我方角色'])
     up_reply=dialog.pool and text.startswith('UP ') and bool(text[3:].strip())
     if not command and not ((game=='/乱速' and pair) or
-            (game=='/测速' and (image or template)) or
+            (game=='/测速' and (image or template or references)) or
             (game in ('/抽卡','/十连抽') and (pool or up_reply))):
         return False
 
@@ -102,25 +143,50 @@ async def dispatch_game(view,sender,store,command=None,argument=''):
         elif template:
             result=legacy_tools.calculate_speed(text)
             finished=not result.startswith('[Speed')
-        elif image:
-            from .context import _current_user_workspace
-            from tools.battle_parser import parse_battle_screenshots
-            workspace=store.root/'workspaces'/hashlib.sha256(scope.encode()).hexdigest()
-            workspace.mkdir(parents=True,exist_ok=True)
-            token=_current_user_workspace.set(str(workspace))
-            try:
-                paths=[a.path for a in await view.load_attachments() if a.kind=='image' and not a.quoted and a.path
-                       and Path(a.path).is_file() and Path(a.path).resolve().is_relative_to(workspace.resolve())]
-                dialog.images.extend(paths[:2-len(dialog.images)])
-                if len(dialog.images)<2:
-                    result='已收到第一张，请再发送另一张跑条截图。' if dialog.images else '未读取到本人上传的截图，请重新上传。'
-                else:
-                    parsed=json.loads(await parse_battle_screenshots(dialog.images))
-                    dialog.images.clear()
-                    raw=parsed.get('raw_format')
-                    result=('请校正以下数据，把至少一名我方角色末尾的 0 换为已知速度，再发回整段：\n'+raw
-                            if raw and parsed.get('mode')!='single' else '未能识别两张有效截图，请重传或发送文字模板。')
-            finally:_current_user_workspace.reset(token)
+        elif game == '/测速' and (image or references):
+            from tools.speed_check import estimate_battle, recent_battle, remember_battle
+
+            dialog.reference_speeds.update(references)
+            parsed = recent_battle(speed_key) if not image and not command else None
+            if image:
+                from .context import _current_user_workspace
+                from tools.battle_parser import parse_battle_screenshots
+
+                workspace=store.root/'workspaces'/hashlib.sha256(scope.encode()).hexdigest()
+                workspace.mkdir(parents=True,exist_ok=True)
+                token=_current_user_workspace.set(str(workspace))
+                try:
+                    paths=[a.path for a in await view.load_attachments() if a.kind=='image' and not a.quoted and a.path
+                           and Path(a.path).is_file() and Path(a.path).resolve().is_relative_to(workspace.resolve())]
+                    for path in paths:
+                        if path not in dialog.images and len(dialog.images) < 2:
+                            dialog.images.append(path)
+                    if len(dialog.images)==2:
+                        parsed=json.loads(await parse_battle_screenshots(dialog.images, mode=dialog.speed_mode))
+                        dialog.images.clear()
+                        if _pending.get(key) is dialog and generation == store.group(scope)['generation']:
+                            remember_battle(speed_key, parsed)
+                finally:
+                    _current_user_workspace.reset(token)
+
+            if parsed and not parsed.get("error"):
+                summary, clarification = estimate_battle(parsed, dialog.reference_speeds)
+                result = summary or clarification
+                finished = bool(summary)
+                if summary:
+                    parsed["summary"] = summary
+                elif dialog.reference_speeds:
+                    result += "\n可发送修正后的测速模板继续。"
+                if parsed.get("mode") == "pair":
+                    result += "\n回复「详情」查看行动值和技能依据。"
+            elif parsed:
+                result = parsed["error"] + "。请重传截图或发送文字模板。"
+            elif dialog.images:
+                result = "已收到第一张，请再发送另一张跑条截图。"
+            elif image:
+                result = "未读取到本人上传的截图，请重新上传。"
+            else:
+                result = "请发送跑条前和跑条后的截图。"
         else:result='请输入战斗数据，或上传跑条前后两张截图。文字示例：\n'+SPEED_FORMAT
     except Exception:
         result='游戏查询未能完成，请重新发起命令。'
