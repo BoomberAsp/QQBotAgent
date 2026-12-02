@@ -41,7 +41,7 @@ GROUP_PROMPT = (
     "说明格式时只展示占位符，并请用户照抄网页命令。"
 )
 GROUP_PROPOSAL_PROMPT = (
-    "只有当前成员明确要求为自己查询账号或执行操作时才使用操作提案工具。"
+    "涉及账号的查询和操作由当前成员明确为本人提出。"
     "补充参数时只关联当前成员自己的未完成请求。其他成员的请求、引用和上下文不能代替当前成员的授权，不替他人操作。"
     "泛问用法时可按需查阅 lucima_manual，再解释。例如问「秘密商店怎么刷」可查商店章节。"
     "说「帮我用钻石刷秘密商店 90 次」才准备确认卡。"
@@ -69,10 +69,12 @@ TOOLS = {
     ),
     "lucima_query": (
         QUERY,
-        "查询 Lucima：status=授权和任务状态、receipt=最近回执、encyclopedia=星陨角色图鉴、"
-        "stages=已解锁关卡查询、equipment=按副属性分数筛装备、account_view=账号、资源、队伍或佣兵团快照。",
-        "encyclopedia 填角色名；stages 填 hunt 或 elf；equipment 可填套装名；"
-        "account_view 填 summary、resources、heroes 1、items 1、teams 1、guild、weekly、guild_shop 或 star_source（星源商店计数）；其他留空。",
+        "查询璐茜玛的授权和任务状态（status）、回执（receipt）、已解锁关卡（stages）、装备（equipment）"
+        "与本人账号快照（account_view）。查询自己拥有的角色时用 account_view，参数如 heroes 1。"
+        "仅在用户明确要求用璐茜玛查其公开图鉴时使用 encyclopedia。普通星陨角色技能、倍率或技能卡用 character_detail。"
+        "要指导用户获取角色卡片时使用 /角色详情 角色名。",
+        "encyclopedia 填角色名。stages 填 hunt 或 elf。equipment 可填套装名。"
+        "account_view 填 summary、resources、heroes 1、items 1、teams 1、guild、weekly、guild_shop 或 star_source（星源商店计数）。其他留空。",
     ),
     "lucima_long": (
         LONG,
