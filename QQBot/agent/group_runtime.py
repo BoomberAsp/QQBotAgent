@@ -23,12 +23,20 @@ from .lucima_tools import (
 )
 
 current_group_run = ContextVar("current_group_run", default=None)
-# Public, stateless tools only. File, shell, personal retrieval and social-media
+# Group-safe tools only. File, shell, personal retrieval and social-media
 # tools need explicit group-resource adapters before they may join this list.
-GROUP_TOOLS = frozenset({"search_web", "find_image_source", "get_time", "geocode", "reverse_geocode",
+GROUP_TOOLS = frozenset({"search_web", "web_fetch", "find_image_source", "get_time", "geocode", "reverse_geocode",
                         "survey_status", "recall_conversation_event",
                         "search_poi", "get_weather", "character_detail", "list_characters", "bond_detail", "search_character_effects",
                         "redeem_code", "get_changelog", "delegate_task", "story_search", "group_media", "send_sticker", "search_images", "fetch_image", "discover_images"})
+_ALL_GROUP_MEMBERS = frozenset({"web_fetch", "delegate_task", "story_search", "group_media",
+                               "send_sticker", "search_images", "fetch_image", "discover_images"})
+
+
+def allowed_group_tools(role_tools):
+    return (set(role_tools) & GROUP_TOOLS) | _ALL_GROUP_MEMBERS
+
+
 _store = None
 _locks = {}
 _buffers = {}
@@ -86,6 +94,21 @@ def story_topic_anchor(view, store, scope, generation, actor, ring, now):
     recent_prior = max(filter(None, (prior, stored_prior)), default=(0, ''))
     anchor = stored_quote or recent_prior[1]
     return without_mention_prefix(anchor)[:500]
+
+
+def group_web_reference(question, view, store, scope, generation, now):
+    if not (re.search(r"概括|总结|摘要|读|打开|看看|抓取|summari[sz]e|read|open", question, re.I)
+            and re.search(r"[这那](?:一)?篇|[这那]个链接|[这那]个网页|刚才的(?:文章|链接)|\b(?:this|that) (?:article|page|link)\b", question, re.I)
+            and not re.search(r"https?://", question, re.I)):
+        return None
+    if view.reply_message_id and not view.reply_to_bot:
+        return None
+    answer = view.reply_context if view.reply_to_bot else ""
+    if not answer:
+        answer = store.recent_answer(scope, generation, member_tag(view), now - 300)
+    urls = {match.rstrip(".,!?;。！？、，；") for match in
+            re.findall(r"https://[^\s<>\[\](){}\"'`，。！？、；]+", answer or "")}
+    return next(iter(urls)) if len(urls) == 1 else None
 
 
 def quiet_now(spec, now=None):
@@ -538,8 +561,7 @@ async def run_group_turn(view, sender=None):
                             conversation_events.command_capture.reset(token)
                     return
             persona_text = pm.load(persona) or ""
-            allowed = set(turn._perm_manager.get_allowed_tools(turn._perm_manager.get_role(view.user_id))) & GROUP_TOOLS
-            allowed.update({"delegate_task","story_search","group_media","send_sticker","search_images","fetch_image","discover_images"})
+            allowed = allowed_group_tools(turn._perm_manager.get_allowed_tools(turn._perm_manager.get_role(view.user_id)))
             from .group_features import disabled_tools
             allowed -= disabled_tools(state["config"]["features"])
             facts = store.facts(ident["identity"],"group",scope)
@@ -698,11 +720,15 @@ async def run_group_turn(view, sender=None):
                         prompt += "\n回复后会附上找图确认问题，请自然回应即可。"
                 if not (image_search and image_search.authorized):
                     allowed.update(lucima_tool_names())
+                reference = (group_web_reference(question, view, store, scope, generation, now)
+                             if "web_fetch" in allowed else None)
+                web_options = {"group_web_reference": reference} if reference else {}
                 token = image_source_tools.current.set(image_search)
                 try:
                     answer = await turn.agent.run(f"{event_context.label()}：{prompt[:5000]}",
                         "group_"+__import__('hashlib').sha256(scope.encode()).hexdigest()[:24],
-                        client=client,images=images or None,allowed_tools=allowed,user_role=role,persist=False)
+                        client=client,images=images or None,allowed_tools=allowed,user_role=role,persist=False,
+                        **web_options)
                     return image_search.finalize_answer(answer) if image_search else answer
                 finally:
                     if valid():
