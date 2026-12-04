@@ -132,9 +132,9 @@ class DeepSeekClient:
             "model": self.model,
             "messages": messages,
             "stream": False,
-            "tools": tools,
-            "tool_choice": "auto",  # Let the model decide when to use tools
         }
+        if tools:
+            data.update(tools=tools, tool_choice="auto")
 
         async with httpx.AsyncClient() as client:
             try:
@@ -208,9 +208,9 @@ class DeepSeekClient:
             "messages": messages,
             "stream": True,
             "stream_options": {"include_usage": True},
-            "tools": tools,
-            "tool_choice": "auto",
         }
+        if tools:
+            data.update(tools=tools, tool_choice="auto")
 
         async def _emit(delta: str) -> None:
             if content_callback is None or not delta:

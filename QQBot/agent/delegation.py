@@ -74,7 +74,7 @@ async def run_delegated_task(
     - 单层嵌套：任务面内再调 delegate_task 会被硬拒绝；
     - 中立人格：任务面 L2 = assistant（全局共享缓存前缀）；
     - 上下文隔离：persist=False —— 不读 RP 历史、不写用户会话、不触发画像抽取；
-    - 权限收敛：allowed = 用户角色工具集 − delegate_task − 群禁用工具；
+    - 权限收敛：角色权限与群聊上下文共同决定可用工具，排除 delegate_task 和禁用工具；
     - contextvars 恢复：persona/bond/fold 在 finally 中还原，外层角色面
       循环不受污染。
     """
@@ -93,11 +93,13 @@ async def run_delegated_task(
     from .group_runtime import current_group_run
     from .context import _current_user_role
     from .permissions import UserRole
-    role = (UserRole(_current_user_role.get()) if current_group_run.get() is not None
+    group_run = current_group_run.get()
+    role = (UserRole(_current_user_role.get()) if group_run is not None
             else perm_manager.get_role(user_id))
     allowed: Set[str] = set(perm_manager.get_allowed_tools(role)) - {"delegate_task"}
-    if current_group_run.get() is not None:
-        allowed.update({"story_search","group_media"})
+    if group_run is not None:
+        allowed.update({"story_search", "group_media", "web_fetch"})
+        allowed.intersection_update(group_run.tools)
     if disabled_tools:
         allowed -= set(disabled_tools)
     # Story KB tools follow the *originating* persona, not the task plane's
@@ -106,7 +108,7 @@ async def run_delegated_task(
     from lib.story_router import current_story_scope, active
     # The source scope is inherited unchanged while task-plane persona becomes assistant.
     # Group JSON publications remain guarded by GroupRun and their own scope registry.
-    if current_group_run.get() is None and not active(current_story_scope.get()):
+    if group_run is None and not active(current_story_scope.get()):
         allowed.discard("story_search")
 
     origin = _current_task_persona.get() or _current_personality.get()

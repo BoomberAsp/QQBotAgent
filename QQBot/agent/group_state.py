@@ -259,6 +259,14 @@ class GroupStore:
             ).fetchone()
         return '', (previous['created'], previous['user_text']) if previous else None
 
+    def recent_answer(self, scope, generation, actor, since):
+        with self.db() as db:
+            row = db.execute(
+                "SELECT answer FROM turns WHERE scope=? AND generation=? AND actor=? AND created>=? "
+                "ORDER BY created DESC LIMIT 1", (scope, generation, actor, since),
+            ).fetchone()
+        return row["answer"] if row else ""
+
     def commit(self, scope, generation, event, actor, text, answer):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
