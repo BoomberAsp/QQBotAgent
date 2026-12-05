@@ -98,7 +98,8 @@ async def run_delegated_task(
             else perm_manager.get_role(user_id))
     allowed: Set[str] = set(perm_manager.get_allowed_tools(role)) - {"delegate_task"}
     if group_run is not None:
-        allowed.update({"story_search", "group_media", "web_fetch"})
+        from .shared_cards import TOOL as SHARED_CARD_TOOL
+        allowed.update({"story_search", "group_media", "web_fetch", SHARED_CARD_TOOL})
         allowed.intersection_update(group_run.tools)
     if disabled_tools:
         allowed -= set(disabled_tools)

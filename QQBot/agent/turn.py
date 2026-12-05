@@ -304,9 +304,18 @@ _init_workspace()
 def _build_tool_registry() -> ToolRegistry:
     """Register all available tools."""
     from .lucima_tools import register_lucima_tools
+    from .shared_cards import TOOL as SHARED_CARD_TOOL, resolve_shared_card
 
     registry = ToolRegistry()
     register_lucima_tools(registry)
+    registry.register(
+        SHARED_CARD_TOOL, resolve_shared_card,
+        "解析本轮引用的分享卡片，或按编号回查同一卡片。返回原站链接和简短摘要。"
+        "用户询问刚才的卡片、原站链接或卡片内容时使用。需要正文可再调用 web_fetch。",
+        {"type": "object", "properties": {
+            "ref": {"type": "string", "description": "可选的同群卡片编号；省略则解析本轮关联卡片。"}
+        }},
+    )
 
     # Built-in tools
     registry.register(
