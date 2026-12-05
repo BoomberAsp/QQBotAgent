@@ -20,6 +20,9 @@ _RECENT = 600
 _BILI_HOSTS = {"www.bilibili.com", "m.bilibili.com", "bilibili.com"}
 _SHORT_HOSTS = {"b23.tv", "bili2233.cn", "bili22.cn", "bili23.cn", "bili33.cn"}
 _VIDEO = re.compile(r"/video/((?:BV[a-zA-Z0-9]{10}|av[0-9]+))(?:/|$)")
+_BILI_OPUS = re.compile(r"/opus/[0-9]{1,24}/?$")
+_CARD_RENDERED = re.compile(r"\s*\[卡片消息\]\s*(?:小程序|链接|图文\s*H5)", re.I)
+_H5_RENDERED = re.compile(r"\s*\[卡片消息\]\s*图文\s*H5", re.I)
 _REF_MARKER = re.compile(r"(?:^|\n)卡片编号 ([a-f0-9]{16})(?:$|\n)")
 _FOLLOWUP = re.compile(
     r"卡片|原文|直链|(?:这|那)(?:一)?篇|(?:这|那)(?:一)?[条个张].{0,5}(?:视频|文章|链接|分享)"
@@ -70,7 +73,11 @@ def _bili_url(url):
         return ""
     if target.hostname in _SHORT_HOSTS:
         return target._replace(query="", fragment="").geturl()
-    match = _VIDEO.match(target.path) if target.hostname in _BILI_HOSTS else None
+    if target.hostname not in _BILI_HOSTS:
+        return ""
+    if _BILI_OPUS.fullmatch(target.path):
+        return "https://www.bilibili.com" + target.path.rstrip("/")
+    match = _VIDEO.match(target.path)
     if match is None:
         return ""
     page = parse_qs(target.query).get("p", [""])[0]
@@ -122,11 +129,11 @@ def _fields(card):
 def from_ark(card, rendered="", *, ordinary_link=False):
     fields = _fields(card)
     ordinary_link = ordinary_link or bool(re.match(r"\s*\[卡片消息\]\s*链接", rendered or ""))
-    signed_shape = bool(fields) or bool(re.match(r"\s*\[卡片消息\]\s*(?:小程序|链接)", rendered or ""))
+    signed_shape = bool(fields) or bool(_CARD_RENDERED.match(rendered or ""))
     if not (signed_shape or ordinary_link):
         return None
     if not fields:
-        fields = {key: value for key, value in re.findall(r"(?mi)^(title|source|prompt)\s*[:：]\s*(.+)$",
+        fields = {key.lower(): value for key, value in re.findall(r"(?mi)^(title|source|prompt|desc|tag)\s*[:：]\s*(.+)$",
                                                          (rendered or "")[:3000])}
     urls = [fields.get(key) for key in ("qqdocurl", "jumpurl", "contenturl", "shareurl", "webpageurl", "url", "link")]
     if match := _TEXT_LINK.search((rendered or "")[:3000]):
@@ -139,10 +146,12 @@ def from_ark(card, rendered="", *, ordinary_link=False):
     if platform and not bili and isinstance(bvid, str) and re.fullmatch(r"BV[a-zA-Z0-9]{10}", bvid):
         bili = "https://www.bilibili.com/video/" + bvid
     if platform:
-        title = events.clean(fields.get("desc") or fields.get("title"), 130)
+        is_h5 = str(fields.get("arktype", "")).lower() == "tuwen" or _H5_RENDERED.match(rendered or "")
+        caption = fields.get("title") if is_h5 else fields.get("desc")
+        title = events.clean(caption or fields.get("title") or fields.get("desc"), 130)
         if title.casefold() in {"bilibili", "哔哩哔哩", "b站"}:
             title = ""
-        desc = events.clean(fields.get("description") or fields.get("summary"), 300)
+        desc = events.clean(fields.get("description") or fields.get("summary") or (fields.get("desc") if is_h5 else ""), 300)
         image = bili_card_lookup.preview_url(fields.get("preview") or fields.get("coverurl"))
         if not image and (match := _PREVIEW_LINK.search((rendered or "")[:3000])):
             image = bili_card_lookup.preview_url(match[1])
@@ -187,8 +196,8 @@ class _PageMeta(HTMLParser):
 
 async def _resolve_link(card):
     from tools.builtin_tools import _decode_content, _fetch_raw, _looks_blocked
-    known_video = _VIDEO.match(urlsplit(card.url).path) and card.source == "哔哩哔哩"
-    fallback = replace(card, url=card.url if known_video else "")
+    site_url = _bili_url(card.url) if card.source == "哔哩哔哩" else ""
+    fallback = replace(card, url=site_url if urlsplit(site_url).hostname in _BILI_HOSTS else "")
     try:
         result = await asyncio.wait_for(_fetch_raw(card.url), 9)
     except asyncio.TimeoutError:
