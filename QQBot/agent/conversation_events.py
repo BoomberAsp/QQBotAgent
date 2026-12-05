@@ -182,21 +182,25 @@ def _visible_rows(context, *, ref=None, kind=None, limit=24):
         return conn.execute(sql + " ORDER BY e.updated DESC LIMIT ?", (*args, limit)).fetchall()
 
 
-def update_card_aliases(context, ref, aliases):
-    """Bind a delivered preview to its existing card, in the same generation."""
+def update_shared_card(context, ref, *, aliases=(), card=None, summary=""):
+    """Bind reply aliases or upgrade an unresolved card within the same generation."""
     try:
         with media_ledger.db() as conn:
             _init(conn)
-            row = conn.execute("""SELECT detail FROM conversation_events
+            row = conn.execute("""SELECT detail,summary,updated FROM conversation_events
                 WHERE scope=? AND ref=? AND kind='shared_card' AND public=1""",
                 (context.scope, ref)).fetchone()
             if row:
                 detail = json.loads(row[0])
                 detail["aliases"] = list(dict.fromkeys((*detail.get("aliases", ()), *aliases)))[:16]
-                conn.execute("UPDATE conversation_events SET detail=? WHERE scope=? AND ref=?",
-                             (json.dumps(detail, ensure_ascii=False), context.scope, ref))
+                proposed = card and card.get("url") and not detail.get("card", {}).get("url")
+                if proposed:
+                    detail["card"] = card
+                conn.execute("UPDATE conversation_events SET detail=?,summary=?,updated=? WHERE scope=? AND ref=?",
+                             (json.dumps(detail, ensure_ascii=False), clean(summary, 360) if proposed else row[1],
+                              time.time() if proposed else row[2], context.scope, ref))
     except (OSError, ValueError, media_ledger.sqlite3.Error):
-        logger.warning("Could not bind group card preview")
+        logger.warning("Could not update group card")
 
 
 def has_sent_images(context=None):
