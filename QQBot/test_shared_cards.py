@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 import test_group_behavior as fixtures
 
-from agent import conversation_events, group_runtime, shared_cards
+from agent import bili_card_lookup, conversation_events, group_runtime, shared_cards
 from agent.group_state import scope_for
 from agent.inbound import InboundMessage
 from tools import builtin_tools
@@ -17,10 +17,14 @@ from tools import builtin_tools
 LINK = "https://www.bilibili.com/video/BV1xx411c7mD"
 OTHER = "https://www.bilibili.com/video/BV2xx411c7mD"
 RAW = {"fields": {"source": "哔哩哔哩", "title": "bilibili", "preview": "https://example.com/cover"}}
+PREVIEW = "https://qq.ugcimg.cn/v1/preview"
 
 
 def test_real_card_shapes_and_tracking_parameters():
     assert shared_cards.from_ark(RAW).url == ""
+    assert not shared_cards.from_ark(RAW).preview_url
+    rendered = "[卡片消息] 小程序\nsource: 哔哩哔哩\ntitle: bilibili\npreview: " + PREVIEW
+    assert shared_cards.from_ark(None, rendered).preview_url == PREVIEW
     card = shared_cards.from_ark({"meta": {"detail_1": {
         "title": "哔哩哔哩", "desc": "公开视频", "qqdocurl": LINK+"?p=2&spm_id_from=tracker",
     }}})
@@ -37,14 +41,88 @@ def test_shortlink_requires_resolved_origin_and_extracts_metadata(monkeypatch):
     page = b'<meta property="og:title" content="Title"><meta name="description" content="Summary">'
     fetch = AsyncMock(return_value=(page, 200, "text/html", LINK+"?tracker=1", len(page)))
     monkeypatch.setattr(builtin_tools, "_fetch_raw", fetch)
-    card = shared_cards.from_ark({"source": "哔哩哔哩", "jump_url": "https://b23.tv/x?tracking=1"})
+    recover = AsyncMock(return_value=None)
+    monkeypatch.setattr(bili_card_lookup, "recover", recover)
+    card = shared_cards.from_ark({"source": "哔哩哔哩", "jump_url": "https://b23.tv/x?tracking=1", "preview": PREVIEW})
     final = asyncio.run(shared_cards.resolve(card))
     assert (final.url, final.title, final.summary) == (LINK, "Title", "Summary")
     fetch.assert_awaited_once_with("https://b23.tv/x")
+    recover.assert_not_called()
     fetch.return_value = "[SSRF] blocked"
     assert asyncio.run(shared_cards.resolve(card)).url == ""
+    recover.assert_awaited_once_with(PREVIEW)
     link = shared_cards.from_ark({"ark_type":"link", "url":"https://example.test/"})
     assert asyncio.run(shared_cards.resolve(link)).url == ""
+
+
+def test_bili_cover_match_requires_a_unique_cover_and_verified_author(monkeypatch):
+    assert bili_card_lookup._cover_url("http://i0.hdslb.com/bfs/archive/a.jpg@50w.webp?key=track") == (
+        "https://i0.hdslb.com/bfs/archive/a.jpg@320w.webp"
+    )
+    assert not bili_card_lookup._cover_url("https://i0.hdslb.com.example.com/archive/a.jpg")
+    candidates = [("BV1xx411c7mD", "42", "cover1"), ("BV2xx411c7mD", "43", "cover2")]
+    monkeypatch.setattr(bili_card_lookup, "_read", AsyncMock(return_value=b"cover"))
+    monkeypatch.setattr(bili_card_lookup, "_read_preview", lambda _: ("author", object()))
+    monkeypatch.setattr(bili_card_lookup, "_author_covers", AsyncMock(return_value=candidates))
+    tied = [(0.997, 0.002, candidates[0][0], "42"), (0.996, 0.002, candidates[1][0], "43")]
+    monkeypatch.setattr(bili_card_lookup, "_scores", lambda *_: tied)
+    detail = AsyncMock(return_value={"bvid": candidates[0][0], "title": "标题", "desc": "摘要",
+                                     "owner": {"mid": 43, "name": "Author"}})
+    monkeypatch.setattr(bili_card_lookup, "_api", detail)
+    assert asyncio.run(bili_card_lookup._lookup(PREVIEW)) is None
+    detail.assert_not_called()
+    tied[1] = (0.301, 0.27, candidates[1][0], "43")
+    assert asyncio.run(bili_card_lookup._lookup(PREVIEW)) is None
+    detail.return_value["owner"]["mid"] = 42
+    assert asyncio.run(bili_card_lookup._lookup(PREVIEW)) == bili_card_lookup.Video(candidates[0][0], "标题", "Author", "摘要")
+
+
+def test_resolved_preview_upgrades_the_same_card_and_keeps_its_original_url(tmp_path, monkeypatch):
+    @contextmanager
+    def database():
+        with sqlite3.connect(tmp_path / "events.db") as db:
+            yield db
+
+    monkeypatch.setattr(conversation_events.media_ledger, "db", database)
+    result = bili_card_lookup.Video("BV1xx411c7mD", "真实视频标题", "UP作者", "视频简介")
+    recover = AsyncMock(side_effect=(None, result))
+    monkeypatch.setattr(bili_card_lookup, "recover", recover)
+    source = shared_cards.from_ark({"ark_type": "miniapp", "fields": {
+        "source": "bilibili", "title": "bilibili", "preview": PREVIEW,
+    }})
+    original = InboundMessage("a", is_group=True, group_id="g", self_id="bot", platform="qq_official",
+                              message_id="card", shared_card=source, card_message_refs=("card-index",))
+    context = conversation_events.context_for(original, scope_for(original))
+    first = shared_cards.session_for(original, context, "")
+    unresolved, ref = asyncio.run(first.read(focus=False))
+    assert not unresolved.url and not unresolved.preview_url and ref
+    first.bind_preview("preview-reply")
+    assert asyncio.run(first.read(focus=False))[0].url == ""
+    recover.assert_awaited_once_with(PREVIEW)
+
+    quote = InboundMessage("b", is_group=True, group_id="g", self_id="bot", platform="qq_official",
+                           message_id="quote", quoted_card=source, card_quote_refs=("card-index",))
+    quote_context = conversation_events.context_for(quote, scope_for(quote))
+    second = shared_cards.session_for(quote, quote_context, "解析这张卡片")
+    resolved, resolved_ref = asyncio.run(second.read())
+    assert resolved_ref == ref
+    assert (resolved.title, resolved.author, resolved.summary, resolved.url) == (result.title, result.author, result.summary, LINK)
+    assert "免跳转播放" in shared_cards.preview(resolved, ref) and LINK in shared_cards.preview(resolved, ref)
+    assert "?bvid=BV1xx411c7mD&p=2" in shared_cards.playback_url(LINK + "?p=2")
+    rows = shared_cards._cards(quote_context)
+    assert len(rows) == 1 and PREVIEW not in rows[0][5]
+    follow = InboundMessage("b", is_group=True, group_id="g", self_id="bot", platform="qq_official",
+                            message_id="follow", card_quote_refs=("preview-reply",))
+    third = shared_cards.session_for(follow, conversation_events.context_for(follow, scope_for(follow)), "总结这条视频")
+    assert asyncio.run(third.read()) == (resolved, ref)
+    assert recover.await_count == 2
+
+
+def test_bili_empty_description_uses_verified_video_metadata(monkeypatch):
+    video = bili_card_lookup.Video("BV1xx411c7mD", "标题", "作者", "-", 91, "游戏")
+    monkeypatch.setattr(bili_card_lookup, "recover", AsyncMock(return_value=video))
+    card = shared_cards.SharedCard("哔哩哔哩", preview_url=PREVIEW)
+    assert asyncio.run(shared_cards.resolve(card)).summary == "时长 1:31 · 分区 游戏"
 
 
 def test_qq_sdk_preserves_only_selected_card_and_link_in_the_quote(tmp_path, monkeypatch):
@@ -61,12 +139,15 @@ def test_qq_sdk_preserves_only_selected_card_and_link_in_the_quote(tmp_path, mon
               "message_scene": {"source": "default", "ext": ["ref_msg_idx=right"]},
               "msg_elements": [
                   {"content": "", "msg_idx": "wrong", "ark_data": {"source": "哔哩哔哩", "url": OTHER}},
-                  {"content": "", "msg_idx": "right", "ark_data": {"source": "哔哩哔哩", "url": LINK}},
+                  {"content": "", "msg_idx": "right", "ark_data": {
+                      "ark_type": "miniapp", "fields": {"source": "哔哩哔哩", "url": LINK, "preview": PREVIEW},
+                  }},
               ]},
     }))
     view = build_view(SimpleNamespace(self_id="bot"), event)
     assert view.mentioned and not view.full_group_event
     assert view.quoted_card.url == LINK
+    assert view.quoted_card.preview_url == PREVIEW
     assert view.card_quote_refs == ("right",)
     plain = Adapter.payload_to_event(Dispatch.model_validate({
         "op": 0, "t": "GROUP_MESSAGE_CREATE", "s": 2, "id": "plain-dispatch",
@@ -145,22 +226,24 @@ class GroupCardRuntimeTests(unittest.IsolatedAsyncioTestCase):
             with sqlite3.connect(self.tmp.name + "/events.db") as db:
                 yield db
         limits = {"values": {"auto_global_daily": 100, "auto_global_seconds": 0}}
+        recover = AsyncMock(return_value=bili_card_lookup.Video("BV1xx411c7mD", "视频", "作者", "公开摘要"))
         with (patch.object(conversation_events.media_ledger, "db", database),
               patch.object(conversation_events.media_ledger, "policy", return_value=limits),
-              patch.object(shared_cards, "resolve", AsyncMock(side_effect=lambda card: card))):
+              patch.object(bili_card_lookup, "recover", recover)):
             self.sender.send_group_reply_text = AsyncMock(return_value="sent")
             self.sender.last_group_reply_refs = ("reply-id",)
             original = fixtures.view(message="card")
             original.text = "[卡片消息] 小程序"
             original.mentioned = False
             original.full_group_event = True
-            original.shared_card = shared_cards.SharedCard("哔哩哔哩", "视频", "公开摘要", LINK)
+            original.shared_card = shared_cards.SharedCard("哔哩哔哩", preview_url=PREVIEW)
             scope = scope_for(original)
             self.store.configure(scope, receive_all=False, mode="mention", cooldown=0)
             await group_runtime.run_group_turn(original, self.sender)
             await group_runtime.run_group_turn(original, self.sender)
             assert self.sender.send_group_reply_text.await_count == 1
             assert LINK in self.sender.send_group_reply_text.await_args.args[0]
+            assert "免跳转播放" in self.sender.send_group_reply_text.await_args.args[0]
             assert not self.calls
             second = fixtures.view(user="b", message="quote")
             second.text = ""
@@ -179,12 +262,14 @@ class GroupCardRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 assert shared_cards.TOOL in allowed_tools
                 result = json.loads(await shared_cards.resolve_shared_card())
                 assert result["原站链接"] == LINK and result["摘要"] == "公开摘要"
+                assert "bvid=BV1xx411c7mD" in result["免跳转播放链接"]
                 resolved.append(result)
                 return "已有卡片摘要"
 
             self.fake.agent.run = model
             await group_runtime.run_group_turn(third, self.sender)
             assert len(resolved) == 1
+            assert recover.await_count == 2
             original.message_id = "auto-disabled"
             self.store.configure(scope, receive_all=True, card_auto_preview=False)
             assert not group_runtime.automatic_card_preview(original, self.store.group(scope)["config"], time.time())

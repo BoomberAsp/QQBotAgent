@@ -2,7 +2,7 @@
 
 import asyncio
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from html import unescape
 from html.parser import HTMLParser
 import json
@@ -10,7 +10,7 @@ import re
 import time
 from urllib.parse import parse_qs, urlsplit
 
-from . import conversation_events as events
+from . import bili_card_lookup, conversation_events as events
 
 
 TOOL = "resolve_shared_card"
@@ -27,6 +27,7 @@ _FOLLOWUP = re.compile(
 )
 _EXPLICIT = re.compile(r"^(?:(?:请|帮我|麻烦)\s*)?(?:解析(?:一下)?(?:这张卡片|卡片)?|(?:取|提取|发|给我)直链|直链|免跳转链接|看看(?:这张)?卡片|/卡片)[\s。！!？?]*$")
 _TEXT_LINK = re.compile(r"(?mi)^\s*(?:url|jump_url|qqdocurl|link|链接)\s*[:：]\s*(https://\S+)")
+_PREVIEW_LINK = re.compile(r"(?mi)^\s*(?:preview|cover_url)\s*[:：]\s*(https://\S+)")
 _ACCESS_QUERY_KEYS = {"token", "accesstoken", "signature", "authorization", "credential", "sessionid"}
 current_card = ContextVar("current_shared_card", default=None)
 
@@ -37,6 +38,8 @@ class SharedCard:
     title: str = ""
     summary: str = ""
     url: str = ""
+    author: str = ""
+    preview_url: str = ""
 
 
 def references(*values):
@@ -73,6 +76,15 @@ def _bili_url(url):
     page = parse_qs(target.query).get("p", [""])[0]
     suffix = f"?p={page}" if page.isascii() and page.isdigit() and len(page) <= 5 and int(page) > 1 else ""
     return "https://www.bilibili.com/video/" + match[1] + suffix
+
+
+def playback_url(url):
+    target = urlsplit(_bili_url(url))
+    video = _VIDEO.match(target.path)
+    if not video or not video[1].startswith("BV"):
+        return ""
+    page = parse_qs(target.query).get("p", ["1"])[0]
+    return f"https://www.bilibili.com/blackboard/webplayer/mbplayer.html?bvid={video[1]}&p={page}"
 
 
 def _ordinary_url(value):
@@ -131,7 +143,10 @@ def from_ark(card, rendered="", *, ordinary_link=False):
         if title.casefold() in {"bilibili", "哔哩哔哩", "b站"}:
             title = ""
         desc = events.clean(fields.get("description") or fields.get("summary"), 300)
-        return SharedCard(platform, title, desc if desc != title else "", bili)
+        image = bili_card_lookup.preview_url(fields.get("preview") or fields.get("coverurl"))
+        if not image and (match := _PREVIEW_LINK.search((rendered or "")[:3000])):
+            image = bili_card_lookup.preview_url(match[1])
+        return SharedCard(platform, title, desc if desc != title else "", bili, preview_url=image)
     card_type = str(fields.get("arktype", "")).lower()
     share_view = fields.get("app") == "com.tencent.structmsg" and fields.get("view") == "news"
     if ordinary_link or share_view or card_type in {"link", "news", "web", "webpage"}:
@@ -170,12 +185,10 @@ class _PageMeta(HTMLParser):
                 self.items.setdefault(key, attrs["content"])
 
 
-async def resolve(card):
-    if not card.url:
-        return card
+async def _resolve_link(card):
     from tools.builtin_tools import _decode_content, _fetch_raw, _looks_blocked
     known_video = _VIDEO.match(urlsplit(card.url).path) and card.source == "哔哩哔哩"
-    fallback = SharedCard(card.source, card.title, card.summary, card.url if known_video else "")
+    fallback = replace(card, url=card.url if known_video else "")
     try:
         result = await asyncio.wait_for(_fetch_raw(card.url), 9)
     except asyncio.TimeoutError:
@@ -196,14 +209,37 @@ async def resolve(card):
             parser.feed(text)
             title = events.clean(parser.items.get("og:title"), 130) or title
             summary = events.clean(parser.items.get("og:description") or parser.items.get("description"), 300) or summary
-    return SharedCard(card.source, title, summary if summary != title else "", final)
+    return replace(card, title=title, summary=summary if summary != title else "", url=final)
+
+
+async def resolve(card):
+    resolved = await _resolve_link(card) if card.url else card
+    if resolved.url or not resolved.preview_url:
+        return resolved
+    video = await bili_card_lookup.recover(resolved.preview_url)
+    if video is None:
+        return resolved
+    title = events.clean(video.title, 130)
+    summary = events.clean(video.summary, 300)
+    if summary in {"", "-", "—", title}:
+        category = events.clean(video.category, 30)
+        minutes, seconds = divmod(video.duration, 60)
+        summary = " · ".join(part for part in (
+            f"时长 {minutes}:{seconds:02d}" if video.duration else "", f"分区 {category}" if category else "",
+        ) if part)
+    return SharedCard(resolved.source, title, summary,
+                      "https://www.bilibili.com/video/" + video.bvid, events.clean(video.author, 80))
 
 
 def preview(card, ref="", include_link=True):
     lines = [f"【{card.source}】" + (card.title or "分享卡片")]
+    if card.author:
+        lines.append("UP 主：" + card.author)
     if card.summary:
         lines.append(card.summary)
     if include_link and card.url:
+        if card.source == "哔哩哔哩" and (player := playback_url(card.url)):
+            lines.append("免跳转播放：" + player)
         lines.append("原站：" + card.url)
     elif include_link:
         lines.append("卡片中没有可确认的原站链接。可以补发原链接。")
@@ -235,6 +271,7 @@ class CardSession:
     row: tuple | None
     relevant: bool
     ambiguous: bool = False
+    attempted: bool = False
 
     @property
     def existing(self):
@@ -261,24 +298,36 @@ class CardSession:
 
     async def read(self, ref="", *, focus=True, valid=lambda: True):
         row = self.row
+        source = self.source
         if ref and not (row and row[0] == ref):
             row = next(iter(_cards(self.context, ref=ref)), None)
             if row is None:
                 return None, ""
             self.row = row
-        if row:
+            source = None
+        existing = self.existing
+        retry = source and (source.url or source.preview_url) and not self.attempted
+        if row and (existing.url or not retry):
             if focus:
                 self._remember_focus(row[0])
-            return self.existing, row[0]
-        if self.source is None:
+            return existing, row[0]
+        if source is None or self.attempted:
             return None, ""
-        card = await resolve(self.source)
+        self.attempted = True
+        card = replace(await resolve(source), preview_url="")
         if not valid():
             return None, ""
-        detail = {"card": asdict(card), "aliases": self.aliases}
-        ref = events.record(_KIND, preview(card), detail, context=self.context, public=True,
-                            event_key=self.aliases[0] if self.aliases else self.context.event)
-        self.row = next(iter(_cards(self.context, ref=ref)), None) if ref else None
+        if row:
+            ref = row[0]
+            if card.url:
+                events.update_shared_card(self.context, ref, aliases=self.aliases, card=asdict(card), summary=preview(card))
+            else:
+                card = existing
+        else:
+            detail = {"card": asdict(card), "aliases": self.aliases}
+            ref = events.record(_KIND, preview(card), detail, context=self.context, public=True,
+                                event_key=self.aliases[0] if self.aliases else self.context.event)
+        self.row = next(iter(_cards(self.context, ref=ref)), row) if ref else row
         if focus:
             self._remember_focus(ref)
         return card, ref
@@ -286,9 +335,7 @@ class CardSession:
     def bind_preview(self, *ids):
         if not self.row or not any(ids):
             return
-        detail = json.loads(self.row[5])
-        detail["aliases"] = references(*detail["aliases"], *ids)
-        events.update_card_aliases(self.context, self.row[0], detail["aliases"])
+        events.update_shared_card(self.context, self.row[0], aliases=references(*ids))
 
 
 def session_for(view, context, question):
@@ -326,4 +373,6 @@ async def resolve_shared_card(ref: str = "") -> str:
         return ("[Error] 有多张候选卡片，请引用目标或提供卡片编号。" if session.ambiguous
                 else "[Error] 找不到关联卡片，请引用目标卡片或发原链接。")
     return json.dumps({"编号": found, "来源": card.source, "标题": card.title, "摘要": card.summary,
+                       "UP主": card.author or None,
+                       "免跳转播放链接": (playback_url(card.url) or None) if card.source == "哔哩哔哩" else None,
                        "原站链接": card.url or None}, ensure_ascii=False)
