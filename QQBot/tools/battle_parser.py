@@ -20,9 +20,7 @@ Entry point:
 from __future__ import annotations
 
 import asyncio
-import base64
 import difflib
-import io
 import json
 import os
 import re
@@ -35,6 +33,7 @@ from PIL import Image
 
 from lib.buff_alias import extract_skill_buff_labels
 from lib.errors import ToolError
+from lib.ocr_client import configured_ocr, request_ocr
 from lib.paths import wiki_cache_dir
 
 
@@ -448,9 +447,6 @@ async def _resolve_uncertain_names(result: dict, path: str) -> None:
 
 # ── qwen3.5-ocr panel extraction ────────────────────────────────────
 
-# Default OCR model name — used when the OCR_MODEL section omits ``model``
-# or when OCR_MODEL is absent entirely (fallback to MULTIMODAL_MODEL creds).
-_QWEN_OCR_MODEL = "qwen3.5-ocr"
 _QWEN_OCR_TIMEOUT = 90.0
 
 
@@ -462,20 +458,11 @@ def _ocr_config() -> dict:
     (``MULTIMODAL_MODEL`` credentials + model forced to qwen3.5-ocr).
     Raises ToolError('unavailable') when neither is configured.
     """
-    from lib.multimodal_client import MultimodalClient
-
-    client = MultimodalClient()
-    ocr = client.get_section("OCR_MODEL")
-    if ocr and ocr.get("api_key") and ocr.get("api_base"):
-        cfg = dict(ocr)
-        cfg.setdefault("model", _QWEN_OCR_MODEL)
-        return cfg
-    if not client.is_available():
+    cfg = configured_ocr(allow_multimodal_fallback=True)
+    if not cfg:
         raise ToolError(
             "unavailable", "OCR 服务未配置，战报截图解析暂不可用。"
         )
-    cfg = dict(client._config)
-    cfg["model"] = _QWEN_OCR_MODEL
     return cfg
 
 # Left half of the panel: covers the longest (8-char) character names and
@@ -545,40 +532,10 @@ def _parse_qwen_panel_message(
 
 async def _qwen_ocr_panel(crop: Image.Image, cfg: dict) -> list[dict]:
     """One qwen3.5-ocr call over the panel crop.  Returns ``[{y, text}]``."""
-    buf = io.BytesIO()
-    crop.save(buf, format="PNG")
-    data_uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
-    body = {
-        "model": cfg.get("model") or _QWEN_OCR_MODEL,
-        "temperature": cfg.get("temperature", 0.0),
-        "max_tokens": cfg.get("max_tokens", 2048),
-        "messages": [{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": _PROMPT_PANEL},
-                {"type": "image_url", "image_url": {"url": data_uri}},
-            ],
-        }],
-    }
-    headers = {
-        "Authorization": f"Bearer {cfg['api_key']}",
-        "Content-Type": "application/json",
-    }
-    url = f"{cfg['api_base']}/chat/completions"
     for attempt in range(3):
         try:
-            async with httpx.AsyncClient() as http:
-                resp = await http.post(
-                    url, headers=headers, json=body, timeout=_QWEN_OCR_TIMEOUT
-                )
-                if resp.status_code == 429 and attempt < 2:
-                    await asyncio.sleep(3.0 * (attempt + 1))
-                    continue
-                resp.raise_for_status()
-                result = resp.json()
-            return _parse_qwen_panel_message(
-                result["choices"][0]["message"], crop.size[0], crop.size[1],
-            )
+            message = await request_ocr(crop, cfg, _PROMPT_PANEL, timeout=_QWEN_OCR_TIMEOUT)
+            return _parse_qwen_panel_message(message, *crop.size)
         except Exception as e:
             if attempt >= 2:
                 # Raw {e} can carry the OCR endpoint URL / HTTP details;
@@ -586,7 +543,8 @@ async def _qwen_ocr_panel(crop: Image.Image, cfg: dict) -> list[dict]:
                 raise ToolError(
                     "unavailable", "OCR 服务调用失败，请稍后重试。"
                 ) from e
-            await asyncio.sleep(2.0 * (attempt + 1))
+            limited = isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 429
+            await asyncio.sleep((3.0 if limited else 2.0) * (attempt + 1))
     return []
 
 
