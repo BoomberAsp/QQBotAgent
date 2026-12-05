@@ -7,6 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 import test_group_behavior as fixtures
+from PIL import Image
 
 from agent import bili_card_lookup, conversation_events, group_runtime, shared_cards
 from agent.group_state import scope_for
@@ -62,7 +63,7 @@ def test_bili_cover_match_requires_a_unique_cover_and_verified_author(monkeypatc
     assert not bili_card_lookup._cover_url("https://i0.hdslb.com.example.com/archive/a.jpg")
     candidates = [("BV1xx411c7mD", "42", "cover1"), ("BV2xx411c7mD", "43", "cover2")]
     monkeypatch.setattr(bili_card_lookup, "_read", AsyncMock(return_value=b"cover"))
-    monkeypatch.setattr(bili_card_lookup, "_read_preview", lambda _: ("author", object()))
+    monkeypatch.setattr(bili_card_lookup, "_read_preview", AsyncMock(return_value=("author", object())))
     monkeypatch.setattr(bili_card_lookup, "_author_covers", AsyncMock(return_value=candidates))
     tied = [(0.997, 0.002, candidates[0][0], "42"), (0.996, 0.002, candidates[1][0], "43")]
     monkeypatch.setattr(bili_card_lookup, "_scores", lambda *_: tied)
@@ -75,6 +76,52 @@ def test_bili_cover_match_requires_a_unique_cover_and_verified_author(monkeypatc
     assert asyncio.run(bili_card_lookup._lookup(PREVIEW)) is None
     detail.return_value["owner"]["mid"] = 42
     assert asyncio.run(bili_card_lookup._lookup(PREVIEW)) == bili_card_lookup.Video(candidates[0][0], "标题", "Author", "摘要")
+
+
+def test_bili_missing_ocr_dependencies_warn_once_without_fetching(monkeypatch):
+    warning = unittest.mock.Mock()
+    lookup = AsyncMock()
+    monkeypatch.setattr(bili_card_lookup, "logger", SimpleNamespace(warning=warning))
+    monkeypatch.setattr(bili_card_lookup, "find_spec", lambda name: None)
+    monkeypatch.setattr(bili_card_lookup.ocr_client, "configured_ocr", lambda: None)
+    monkeypatch.setattr(bili_card_lookup, "_next_ocr_warning", 0.0)
+    monkeypatch.setattr(bili_card_lookup, "_lookup", lookup)
+    for url in (PREVIEW, PREVIEW + "-other"):
+        assert asyncio.run(bili_card_lookup.recover(url)) is None
+    lookup.assert_not_called()
+    warning.assert_called_once()
+    assert warning.call_args.args[1] == "OCR_MODEL unconfigured; missing easyocr, torch"
+
+
+def test_card_preview_prefers_configured_ocr_and_sends_only_the_name_crop(monkeypatch):
+    name = Image.new("L", (100, 50), 255)
+    cover = object()
+    monkeypatch.setattr(bili_card_lookup, "_preview_parts", lambda _: (name, cover))
+    request = AsyncMock(side_effect=[
+        {"ocr_result": {"processed_text": " 萤映__\n"}},
+        {"content": '```json\n[{"text":"拉瑞安"},{"text":"工作室"}]\n```'},
+    ])
+    monkeypatch.setattr(bili_card_lookup.ocr_client, "request_ocr", request)
+    monkeypatch.setattr(bili_card_lookup, "find_spec", lambda name: None)
+    config = {"model": "qwen3.5-ocr"}
+    assert asyncio.run(bili_card_lookup._read_preview(b"preview", config)) == ("萤映", cover)
+    assert asyncio.run(bili_card_lookup._read_preview(b"preview", config)) == ("拉瑞安工作室", cover)
+    args, options = request.await_args
+    assert args[0].size == (200, 100) and args[1] is config
+    assert options == {"timeout": 6, "max_tokens": 160}
+    assert bili_card_lookup._qwen_nickname({"content": "https://example.org"}) == ""
+
+
+def test_card_preview_keeps_local_ocr_as_fallback(monkeypatch):
+    name = Image.new("L", (100, 50), 255)
+    cover = object()
+    monkeypatch.setattr(bili_card_lookup, "_preview_parts", lambda _: (name, cover))
+    monkeypatch.setattr(bili_card_lookup.ocr_client, "request_ocr", AsyncMock(return_value={"content": "无法识别"}))
+    monkeypatch.setattr(bili_card_lookup, "_missing_local_ocr", lambda: [])
+    local = unittest.mock.Mock(return_value="本机作者")
+    monkeypatch.setattr(bili_card_lookup, "_recognize_local", local)
+    assert asyncio.run(bili_card_lookup._read_preview(b"preview", {"model": "qwen3.5-ocr"})) == ("本机作者", cover)
+    local.assert_called_once_with(name)
 
 
 def test_resolved_preview_upgrades_the_same_card_and_keeps_its_original_url(tmp_path, monkeypatch):

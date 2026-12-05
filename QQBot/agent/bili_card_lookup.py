@@ -5,6 +5,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 import hashlib
 from html import unescape
+from importlib.util import find_spec
 from io import BytesIO
 import json
 from pathlib import PurePosixPath
@@ -15,8 +16,11 @@ import unicodedata
 from urllib.parse import urlencode, urlsplit
 
 import httpx
+from nonebot import logger
 import numpy as np
 from PIL import Image, ImageOps
+
+from lib import ocr_client
 
 
 _API = "https://api.bilibili.com/"
@@ -33,10 +37,12 @@ _PREVIEW_SIZE = (716, 528)
 _COMPARE_SIZE = (160, 90)
 _MAX_IMAGE_BYTES = 2 * 1024 * 1024
 _MAX_COVERS = 9
+_AUTHOR_PROMPT = "逐字转写这张图中唯一一行 B 站 UP 主昵称，保留下划线等符号，只输出昵称。看不清时输出空文本。"
 _OCR_LOCK = Lock()
 _LOOKUP_LOCK = asyncio.Lock()
 _CACHE = OrderedDict()
 _wbi_cache = (0.0, "")
+_next_ocr_warning = 0.0
 
 
 @dataclass(frozen=True)
@@ -145,31 +151,103 @@ def _pixels(image):
     return np.asarray(ImageOps.fit(image, _COMPARE_SIZE), dtype=np.float32) / 255
 
 
-def _read_preview(body):
+def _warn_ocr_unavailable(reason):
+    global _next_ocr_warning
+    now = time.monotonic()
+    if now >= _next_ocr_warning:
+        _next_ocr_warning = now + 600
+        logger.warning("[bili_card] Preview OCR unavailable ({}). Check OCR_MODEL or the local EasyOCR installation.", reason)
+
+
+def _preview_parts(body):
     image = _open_image(body)
     if image is None or image.width < 320 or abs(image.width / image.height - 716 / 528) > 0.04:
-        return "", None
+        return None, None
     image = image.resize(_PREVIEW_SIZE, Image.Resampling.LANCZOS)
     strip = np.asarray(image.crop((92, 49, 550, 94)))
     pink = (strip[:, :, 0] > 225) & (strip[:, :, 1] < 180) & (strip[:, :, 2] > 75)
     columns = np.flatnonzero(pink.sum(axis=0) > 16)
     if not len(columns) or columns[0] < 22:
-        return "", None
+        return None, None
     name = image.crop((92, 49, 88 + int(columns[0]), 94)).convert("L")
     name = ImageOps.expand(name, border=4, fill=255)
+    return name, _pixels(image.crop((29, 111, 686, 481)))
+
+
+def _nickname(value):
+    if not isinstance(value, str):
+        return ""
+    value = unicodedata.normalize("NFKC", value.strip())
+    if (not re.fullmatch(r"[\w .·・-]{2,50}", value)
+            or value.casefold() in {"无法识别", "看不清", "未识别", "没有文字", "null", "none"}):
+        return ""
+    author = _author_key(value)
+    return author if 2 <= len(author) <= 35 else ""
+
+
+def _qwen_nickname(message):
+    if not isinstance(message, dict):
+        return ""
+    result = message.get("ocr_result")
+    processed = result.get("processed_text") if isinstance(result, dict) else None
+    for value in (processed, message.get("content")):
+        if not isinstance(value, str) or len(value) > 8000:
+            continue
+        value = value.strip()
+        if fenced := re.fullmatch(r"```(?:json|text)?\s*(.*?)\s*```", value, re.I | re.S):
+            value = fenced[1]
+        if value.startswith("["):
+            try:
+                entries = json.loads(value)
+            except ValueError:
+                continue
+            if not 1 <= len(entries) <= 4 or not all(
+                isinstance(row, dict) and isinstance(row.get("text"), str) for row in entries
+            ):
+                continue
+            value = "".join(row["text"] for row in entries)
+        if nickname := _nickname(value):
+            return nickname
+    return ""
+
+
+def _missing_local_ocr():
+    return [package for package in ("easyocr", "torch") if find_spec(package) is None]
+
+
+def _recognize_local(name):
     from lib.ocr_engine import _get_reader
     if not _OCR_LOCK.acquire(blocking=False):
-        return "", None
+        return ""
     try:
         rows = _get_reader(download_enabled=False).recognize(np.asarray(name), detail=1)
+    except (ImportError, OSError, RuntimeError) as exc:
+        _warn_ocr_unavailable(type(exc).__name__)
+        return ""
     finally:
         _OCR_LOCK.release()
     if len(rows) != 1 or rows[0][2] < 0.45:
+        return ""
+    return _nickname(rows[0][1])
+
+
+async def _read_preview(body, config):
+    name, cover = await asyncio.to_thread(_preview_parts, body)
+    if name is None:
         return "", None
-    author = _author_key(rows[0][1])
-    if not 2 <= len(author) <= 35:
-        return "", None
-    return author, _pixels(image.crop((29, 111, 686, 481)))
+    if config:
+        try:
+            crop = name.resize((name.width * 2, name.height * 2), Image.Resampling.LANCZOS)
+            response = await ocr_client.request_ocr(crop, config, _AUTHOR_PROMPT, timeout=6, max_tokens=160)
+            if author := _qwen_nickname(response):
+                return author, cover
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError) as exc:
+            if _missing_local_ocr():
+                _warn_ocr_unavailable("OCR_MODEL " + type(exc).__name__)
+                return "", None
+    if not _missing_local_ocr():
+        return await asyncio.to_thread(_recognize_local, name), cover
+    return "", None
 
 
 async def _author_covers(client, author):
@@ -216,11 +294,11 @@ def _scores(preview, covers):
     return sorted(scores, reverse=True)
 
 
-async def _lookup(url):
+async def _lookup(url, ocr_config=None):
     async with httpx.AsyncClient(headers=_HEADERS, trust_env=False, follow_redirects=False, timeout=4,
                                  limits=httpx.Limits(max_connections=4)) as client:
         body = await _read(client, url, "image/", _MAX_IMAGE_BYTES)
-        author, preview = await asyncio.to_thread(_read_preview, body)
+        author, preview = await _read_preview(body, ocr_config)
         if not author:
             return None
         candidates = await _author_covers(client, author)
@@ -258,8 +336,12 @@ async def recover(url):
                 if cached and cached[0] > time.monotonic():
                     _CACHE.move_to_end(url)
                     return cached[1]
+                config = ocr_client.configured_ocr()
+                if not config and (missing := _missing_local_ocr()):
+                    _warn_ocr_unavailable("OCR_MODEL unconfigured; missing " + ", ".join(missing))
+                    return None
                 try:
-                    result = await _lookup(url)
+                    result = await _lookup(url, config)
                 except (httpx.HTTPError, ValueError, TypeError, RuntimeError, OSError):
                     result = None
                 _CACHE[url] = (time.monotonic() + (600 if result else 30), result)
