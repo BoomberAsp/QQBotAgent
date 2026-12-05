@@ -55,6 +55,17 @@ class Video:
     category: str = ""
 
 
+@dataclass(frozen=True)
+class _Candidate:
+    video: Video
+    owner_id: str
+    cover_url: str
+
+
+class _DetailsBlocked(Exception):
+    """Bilibili's public video detail endpoint is restricted or rate-limited."""
+
+
 def _https_url(value):
     if not isinstance(value, str) or len(value) > 2048 or "\\" in value:
         return None
@@ -89,8 +100,10 @@ def _cover_url(value):
     return url._replace(path=path + "@320w.webp", query="", fragment="").geturl()
 
 
-async def _read(client, url, content_type, limit):
+async def _read(client, url, content_type, limit, *, report_block=False):
     async with client.stream("GET", url) as response:
+        if report_block and response.status_code in (412, 429):
+            raise _DetailsBlocked
         if response.status_code != 200 or not response.headers.get("content-type", "").lower().startswith(content_type):
             return b""
         data = bytearray()
@@ -101,10 +114,15 @@ async def _read(client, url, content_type, limit):
         return bytes(data)
 
 
-async def _api(client, path, query="", *, guest_nav=False):
-    body = await _read(client, _API + path + ("?" + query if query else ""), "application/json", 512 * 1024)
+async def _api(client, path, query="", *, guest_nav=False, report_block=False):
+    body = await _read(client, _API + path + ("?" + query if query else ""), "application/json",
+                       512 * 1024, report_block=report_block)
     payload = json.loads(body) if body else {}
-    if isinstance(payload, dict) and (payload.get("code") == 0 or guest_nav):
+    if not isinstance(payload, dict):
+        return {}
+    if report_block and payload.get("code") in (-412, -429):
+        raise _DetailsBlocked
+    if payload.get("code") == 0 or guest_nav:
         data = payload.get("data")
         if isinstance(data, dict):
             return data
@@ -250,6 +268,17 @@ async def _read_preview(body, config):
     return "", None
 
 
+def _duration(value):
+    if type(value) is int:
+        return max(value, 0)
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,4}(?::[0-9]{1,2}){1,2}", value):
+        return 0
+    seconds = 0
+    for part in value.split(":"):
+        seconds = seconds * 60 + int(part)
+    return seconds
+
+
 async def _author_covers(client, author):
     key = await _wbi_key(client)
     if not key:
@@ -258,8 +287,8 @@ async def _author_covers(client, author):
     query = urlencode(sorted(params.items()))
     signature = hashlib.md5((query + key).encode(), usedforsecurity=False).hexdigest()
     search = await _api(client, "x/web-interface/wbi/search/type", query + "&w_rid=" + signature)
-    users = [row for row in (search.get("result") or []) if isinstance(row, dict)
-             and row.get("mid") and _author_key(row.get("uname")) == author]
+    users = [row for row in (search.get("result") or []) if isinstance(row, dict) and row.get("mid")
+             and isinstance(row.get("uname"), str) and _author_key(row["uname"]) == author]
     if not 1 <= len(users) <= 3:
         return []
     covers = {}
@@ -270,7 +299,10 @@ async def _author_covers(client, author):
             bvid = str(row.get("bvid") or "")
             url = _cover_url(row.get("pic"))
             if _BV.fullmatch(bvid) and url:
-                covers.setdefault(bvid, (bvid, str(user["mid"]), url))
+                title = row.get("title")
+                video = Video(bvid, title.strip() if isinstance(title, str) else "", user["uname"],
+                              row.get("desc") or "", _duration(row.get("duration")))
+                covers.setdefault(bvid, _Candidate(video, str(user["mid"]), url))
     return list(covers.values())[:_MAX_COVERS]
 
 
@@ -284,14 +316,14 @@ def _scores(preview, covers):
     if target.std() <= 0.01:
         return []
     scores = []
-    for (bvid, owner, _), body in covers:
+    for candidate, body in covers:
         image = _open_image(body)
         if image is None:
             continue
         sample = _pixels(image)[mask].ravel()
         if sample.std() > 0.01:
-            scores.append((float(np.corrcoef(target, sample)[0, 1]), float(np.abs(target - sample).mean()), bvid, owner))
-    return sorted(scores, reverse=True)
+            scores.append((float(np.corrcoef(target, sample)[0, 1]), float(np.abs(target - sample).mean()), candidate))
+    return sorted(scores, key=lambda score: score[0], reverse=True)
 
 
 async def _lookup(url, ocr_config=None):
@@ -304,24 +336,31 @@ async def _lookup(url, ocr_config=None):
         candidates = await _author_covers(client, author)
         if len(candidates) < 2:
             return None
-        bodies = await asyncio.gather(*(_read(client, item[2], "image/", _MAX_IMAGE_BYTES) for item in candidates),
+        bodies = await asyncio.gather(*(_read(client, item.cover_url, "image/", _MAX_IMAGE_BYTES) for item in candidates),
                                       return_exceptions=True)
         available = [(item, data) for item, data in zip(candidates, bodies) if isinstance(data, bytes)]
         ranked = await asyncio.to_thread(_scores, preview, available)
         if len(ranked) != len(candidates):
             return None
-        score, error, bvid, owner = ranked[0]
+        score, error, selected = ranked[0]
         if score < 0.98 or error > 0.04 or score - ranked[1][0] < 0.1:
             return None
-        video = await _api(client, "x/web-interface/view", urlencode({"bvid": bvid}))
+        bvid = selected.video.bvid
+        try:
+            video = await _api(client, "x/web-interface/view", urlencode({"bvid": bvid}), report_block=True)
+        except _DetailsBlocked:
+            # The exact author and unique cover already match a video in Bilibili's public results.
+            if not selected.video.title:
+                return None
+            logger.info("[bili_card] Video details restricted; using the matched author's public video record")
+            return selected.video
         account = video.get("owner") or {}
         title = video.get("title")
-        if (not isinstance(account, dict) or video.get("bvid") != bvid or str(account.get("mid")) != owner
+        if (not isinstance(account, dict) or video.get("bvid") != bvid or str(account.get("mid")) != selected.owner_id
                 or not isinstance(title, str) or not title.strip() or _author_key(account.get("name")) != author):
             return None
-        duration = video.get("duration")
         return Video(bvid, title, account["name"], video.get("desc") or "",
-                     duration if type(duration) is int and duration > 0 else 0, video.get("tname") or "")
+                     _duration(video.get("duration")), video.get("tname") or "")
 
 
 async def recover(url):

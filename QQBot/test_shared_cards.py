@@ -6,6 +6,8 @@ import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+import httpx
+import pytest
 import test_group_behavior as fixtures
 from PIL import Image
 
@@ -56,26 +58,61 @@ def test_shortlink_requires_resolved_origin_and_extracts_metadata(monkeypatch):
     assert asyncio.run(shared_cards.resolve(link)).url == ""
 
 
+def test_bili_h5_dynamic_preserves_origin_without_a_video_player(monkeypatch):
+    short = "https://b23.tv/h5"
+    opus = "https://www.bilibili.com/opus/1278016060696559640"
+    rendered = "[卡片消息] 图文H5\ntag: 哔哩哔哩\ntitle: 动态标题\ndesc: 动态摘要\njump_url: " + short
+    card = shared_cards.from_ark(None, rendered)
+    assert (card.title, card.summary, card.url) == ("动态标题", "动态摘要", short)
+    fetch = AsyncMock(return_value=(b"", 200, "text/html", opus + "?tracking=1", 0))
+    monkeypatch.setattr(builtin_tools, "_fetch_raw", fetch)
+    result = asyncio.run(shared_cards.resolve(card))
+    assert result.url == opus and not shared_cards.playback_url(result.url)
+    assert "原站：" + opus in shared_cards.preview(result)
+    fetch.return_value = "[WebFetch] timeout"
+    direct = shared_cards.from_ark({"ark_type": "tuwen", "fields": {"jump_url": opus + "?spm_id_from=x"}})
+    assert asyncio.run(shared_cards.resolve(direct)).url == opus
+
+
 def test_bili_cover_match_requires_a_unique_cover_and_verified_author(monkeypatch):
     assert bili_card_lookup._cover_url("http://i0.hdslb.com/bfs/archive/a.jpg@50w.webp?key=track") == (
         "https://i0.hdslb.com/bfs/archive/a.jpg@320w.webp"
     )
     assert not bili_card_lookup._cover_url("https://i0.hdslb.com.example.com/archive/a.jpg")
-    candidates = [("BV1xx411c7mD", "42", "cover1"), ("BV2xx411c7mD", "43", "cover2")]
+    candidates = [
+        bili_card_lookup._Candidate(bili_card_lookup.Video("BV1xx411c7mD", "搜索标题", "Author", "搜索摘要", 181), "42", "cover1"),
+        bili_card_lookup._Candidate(bili_card_lookup.Video("BV2xx411c7mD", "另一个标题", "another", ""), "43", "cover2"),
+    ]
     monkeypatch.setattr(bili_card_lookup, "_read", AsyncMock(return_value=b"cover"))
     monkeypatch.setattr(bili_card_lookup, "_read_preview", AsyncMock(return_value=("author", object())))
     monkeypatch.setattr(bili_card_lookup, "_author_covers", AsyncMock(return_value=candidates))
-    tied = [(0.997, 0.002, candidates[0][0], "42"), (0.996, 0.002, candidates[1][0], "43")]
+    tied = [(0.997, 0.002, candidates[0]), (0.996, 0.002, candidates[1])]
     monkeypatch.setattr(bili_card_lookup, "_scores", lambda *_: tied)
-    detail = AsyncMock(return_value={"bvid": candidates[0][0], "title": "标题", "desc": "摘要",
+    detail = AsyncMock(return_value={"bvid": candidates[0].video.bvid, "title": "标题", "desc": "摘要",
                                      "owner": {"mid": 43, "name": "Author"}})
     monkeypatch.setattr(bili_card_lookup, "_api", detail)
     assert asyncio.run(bili_card_lookup._lookup(PREVIEW)) is None
     detail.assert_not_called()
-    tied[1] = (0.301, 0.27, candidates[1][0], "43")
+    tied[1] = (0.301, 0.27, candidates[1])
     assert asyncio.run(bili_card_lookup._lookup(PREVIEW)) is None
     detail.return_value["owner"]["mid"] = 42
-    assert asyncio.run(bili_card_lookup._lookup(PREVIEW)) == bili_card_lookup.Video(candidates[0][0], "标题", "Author", "摘要")
+    assert asyncio.run(bili_card_lookup._lookup(PREVIEW)) == bili_card_lookup.Video(candidates[0].video.bvid, "标题", "Author", "摘要")
+    detail.side_effect = bili_card_lookup._DetailsBlocked
+    assert asyncio.run(bili_card_lookup._lookup(PREVIEW)) == candidates[0].video
+    detail.side_effect = None
+    detail.return_value = {}
+    assert asyncio.run(bili_card_lookup._lookup(PREVIEW)) is None
+
+
+def test_bili_detail_distinguishes_restrictions_from_missing_videos():
+    async def scenario():
+        responses = iter((httpx.Response(412, text="restricted", headers={"content-type": "text/html"}),
+                          httpx.Response(200, json={"code": -404})))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: next(responses))) as client:
+            with pytest.raises(bili_card_lookup._DetailsBlocked):
+                await bili_card_lookup._api(client, "x/web-interface/view", report_block=True)
+            assert await bili_card_lookup._api(client, "x/web-interface/view", report_block=True) == {}
+    asyncio.run(scenario())
 
 
 def test_bili_missing_ocr_dependencies_warn_once_without_fetching(monkeypatch):
