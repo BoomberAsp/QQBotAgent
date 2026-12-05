@@ -55,7 +55,8 @@ DEFAULTS = dict(persona="assistant", mode="mention", receive_all=False,
                 quiet="", active_enabled=True, status="active",
                 cooldown=120, auto_daily_cap=100, follow_seconds=120,
                 follow_limit=2, scheduled_push_enabled=False, features={"gacha":True,"image":True,"voice":True},
-                memo="",persona_pending=None,platform_full_events="unknown",proactive_stickers=False)
+                memo="",persona_pending=None,platform_full_events="unknown",proactive_stickers=False,
+                card_auto_preview=True)
 
 
 class GroupStore:

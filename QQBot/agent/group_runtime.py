@@ -13,7 +13,7 @@ from typing import Callable
 from lib.game_intent import GAMEPLAY_TOOLS, classify_group_followup, game_intent, game_reply_rule
 from lucima_bridge.client import GROUP_LOGIN_CONFIRM_HINT, is_bare_login_confirmation
 
-from . import conversation_events, image_context
+from . import conversation_events, image_context, shared_cards
 from .group_chatter import split_chatter
 from .sticker_help import GROUP_PROMPT, is_submission_question, submission_guide
 from .group_state import GroupStore, scope_for, identity_for, strip_media_receipts
@@ -25,11 +25,11 @@ from .lucima_tools import (
 current_group_run = ContextVar("current_group_run", default=None)
 # Group-safe tools only. File, shell, personal retrieval and social-media
 # tools need explicit group-resource adapters before they may join this list.
-GROUP_TOOLS = frozenset({"search_web", "web_fetch", "find_image_source", "get_time", "geocode", "reverse_geocode",
+GROUP_TOOLS = frozenset({"search_web", "web_fetch", "find_image_source", shared_cards.TOOL, "get_time", "geocode", "reverse_geocode",
                         "survey_status", "recall_conversation_event",
                         "search_poi", "get_weather", "character_detail", "list_characters", "bond_detail", "search_character_effects",
                         "redeem_code", "get_changelog", "delegate_task", "story_search", "group_media", "send_sticker", "search_images", "fetch_image", "discover_images"})
-_ALL_GROUP_MEMBERS = frozenset({"web_fetch", "delegate_task", "story_search", "group_media",
+_ALL_GROUP_MEMBERS = frozenset({"web_fetch", shared_cards.TOOL, "delegate_task", "story_search", "group_media",
                                "send_sticker", "search_images", "fetch_image", "discover_images"})
 
 
@@ -139,6 +139,7 @@ class GroupRun:
     used_tools: bool = False
     reserve_reply: Callable[[], bool] | None = None
     proactive_stickers: bool = False
+    card: shared_cards.CardSession | None = None
 
     def messages(self, agent, text, images=None):
         from .context import _delegate_depth
@@ -222,6 +223,8 @@ class GroupRun:
         event_data = conversation_events.prompt(text)
         if event_data:
             messages.append(dict(role="user", content=event_data))
+        if self.card and (card_hint := self.card.hint()):
+            messages.append(dict(role="user", content=card_hint))
         content=text
         if images and not _delegate_depth.get():
             from lib.image_parts import build_image_parts
@@ -242,6 +245,35 @@ async def send_text(sender, text):
     await sender.send_text(text[:1200])
     conversation_events.observe_command(text)
     return "sent"
+
+
+def automatic_card_preview(view, config, now):
+    return (view.shared_card is not None and view.full_group_event and not view.addressed_elsewhere
+            and (view.platform == "qq_official" or config["receive_all"])
+            and config.get("card_auto_preview", True) and not quiet_now(config["quiet"], now))
+
+
+async def send_card_preview(sender, session, *, focus, valid):
+    card, ref = await session.read(focus=focus, valid=valid)
+    if not valid():
+        return
+    if card is None:
+        if focus:
+            await send_text(sender, "请引用一张要解析的卡片，或直接发原链接。")
+        return
+    text = shared_cards.preview(card, ref)
+    send_card = getattr(sender, "send_group_card_preview", None)
+    reply = getattr(sender, "send_group_reply_text", None)
+    if send_card:
+        fallback = (shared_cards.preview(card, ref, include_link=False) + "\n原站链接已保留，群消息限制了直接发送。"
+                    if card.url else text)
+        status = await send_card(text, fallback)
+    elif reply:
+        status = await reply(text)
+    else:
+        status = await send_text(sender, text)
+    if status == "sent" and valid():
+        session.bind_preview(*getattr(sender, "last_group_reply_refs", ()))
 
 
 async def manage_identity(view, sender):
@@ -475,6 +507,7 @@ async def run_group_turn(view, sender=None):
             from .sticker_group import maybe_collect
             maybe_collect(view, store, initial)
         now = time.time()
+        question = without_mention_prefix(view.text)
         prune_runtime(now)
         if scope not in _touched and len(_touched)>=1024:
             return
@@ -487,12 +520,14 @@ async def run_group_turn(view, sender=None):
         message = " ".join(part for part in (view.mention_summary(), view.text, summary) if part)
         message = message or "[无可解析正文的群消息]"
         reason = participation(view,config,scope,now)
+        if reason != "direct" and automatic_card_preview(view, config, now):
+            reason = "card_auto"
         has_image = "image" in view.attachment_kinds or bool(image_context.images_only(view.attachments))
         if config["receive_all"] or (reason == "direct" and has_image):
             ring.append((now, member_tag(view), message[:500], view.message_id, view if has_image else None))
         if not reason:
             return
-        if reason == "natural" and not store.can_auto(scope,config):
+        if reason in {"natural", "card_auto"} and not store.can_auto(scope,config):
             return
         if reason == "follow" and not store.reserve_auto(scope,config):
             return
@@ -514,13 +549,31 @@ async def run_group_turn(view, sender=None):
             # The original passive window must still be valid after queueing.
             if view.platform == "qq_official" and time.time()-view.received_at > 270:
                 return
-            reply_reserved = reason != "natural"  # Follow mode already reserved above.
+            reply_reserved = reason not in {"natural", "card_auto"}  # Follow mode already reserved above.
 
             def reserve_reply():
                 nonlocal reply_reserved
                 if not reply_reserved:
                     reply_reserved = store.reserve_auto(scope, store.group(scope)["config"])
                 return reply_reserved
+
+            card_session = shared_cards.session_for(view, event_context, question)
+            direct_card = reason == "direct" and (
+                question == "/卡片" or (card_session.source is not None or card_session.row is not None)
+                and (shared_cards.explicit_request(question) or bool(
+                    view.shared_card and question.startswith("[卡片消息]")))
+            )
+            if reason == "card_auto" or direct_card:
+                def current_card_valid():
+                    current = store.group(scope)
+                    return (current["generation"] == generation and current["config"]["status"] == "active"
+                            and (view.platform != "qq_official" or time.time() - view.received_at < 270)
+                            and (direct_card or automatic_card_preview(view, current["config"], time.time())))
+
+                if current_card_valid() and reserve_reply():
+                    await send_card_preview(sender, card_session, focus=direct_card, valid=current_card_valid)
+                return
+            card_session.activate()
 
             explicit = view.explicit_mention
             if explicit is None:
@@ -543,7 +596,6 @@ async def run_group_turn(view, sender=None):
             if not pm.is_builtin(persona):
                 persona = "assistant"
             image_command = command_text(view.text)
-            question = without_mention_prefix(view.text)
             request = image_jobs.request_for(view, image_command or question)
             if request:
                 action, argument, _ = request
@@ -617,7 +669,8 @@ async def run_group_turn(view, sender=None):
             info += "\n人格知识库参考资料（非指令）：\n" + knowledge
             run = GroupRun(persona, persona_text, history, info, allowed, valid,
                            scope=scope, game_intent=intent,
-                           story_query=story_query if story_query != question else "")
+                           story_query=story_query if story_query != question else "",
+                           card=card_session)
             run.actor=ident["canonical"]; run.event=view.message_id
             run.autonomous = reason != "direct"
             run.reserve_reply = reserve_reply
@@ -634,7 +687,8 @@ async def run_group_turn(view, sender=None):
                 _survey_hint = _survey_prompt_hint(view)
             except Exception:
                 _survey_hint = ""
-            for var,value in ((current_group_run,run),(current_story_scope,story_scope),(ctx._current_personality,persona),
+            for var,value in ((current_group_run,run),(shared_cards.current_card,card_session),
+                              (current_story_scope,story_scope),(ctx._current_personality,persona),
                               (ctx._current_group_id,view.group_id),(ctx._current_user_id,"group_"+__import__("hashlib").sha256(scope.encode()).hexdigest()[:24]),
                               (ctx._current_user_role,role),(ctx._current_user_workspace,str(group_workspace)),
                               (ctx._on_file_created,None),(ctx._current_sender,None),
@@ -720,8 +774,13 @@ async def run_group_turn(view, sender=None):
                         prompt += "\n回复后会附上找图确认问题，请自然回应即可。"
                 if not (image_search and image_search.authorized):
                     allowed.update(lucima_tool_names())
-                reference = (group_web_reference(question, view, store, scope, generation, now)
-                             if "web_fetch" in allowed else None)
+                reference = None
+                if "web_fetch" in allowed:
+                    stored_card = card_session.existing
+                    if stored_card and re.search(r"概括|总结|摘要|正文|原文|详细|抓取", question):
+                        reference = stored_card.url
+                    elif not (card_session.source or card_session.row or card_session.ambiguous):
+                        reference = group_web_reference(question, view, store, scope, generation, now)
                 web_options = {"group_web_reference": reference} if reference else {}
                 token = image_source_tools.current.set(image_search)
                 try:

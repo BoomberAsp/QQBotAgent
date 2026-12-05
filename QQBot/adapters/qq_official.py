@@ -36,6 +36,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from nonebot import logger
 from nonebot.adapters.qq import Bot as QQBot, MessageSegment
@@ -51,7 +52,9 @@ from nonebot.adapters.qq.exception import (
     RateLimitException,
 )
 from nonebot.adapters.qq.message import Message
+from nonebot.adapters.qq.models.qq import QQReplyMessage
 
+from agent import shared_cards
 from agent.inbound import QQ_MEMBER_MENTION, Attachment, InboundMessage
 from agent.outbound import OutAudio, OutImage, OutKeyboard
 from lib.button_spec import clip_rows, to_text
@@ -541,6 +544,14 @@ def _group_mentions(event: GroupMessageCreateEvent, self_id: str, text: str) -> 
     return mentioned, tuple(names)
 
 
+def _shared_card(event, text):
+    ark = getattr(event, "ark_data", None) or getattr(event, "ark", None)
+    message_type = getattr(event, "message_type", None)
+    if message_type == 3 or (ark and message_type != 103):
+        return shared_cards.from_ark(ark, text)
+    return None
+
+
 def build_view(bot: QQBot, event: QQMessageEvent) -> InboundMessage:
     """QQ official event -> platform-agnostic view (attachments stay lazy)."""
     is_group = isinstance(event, GroupMessageCreateEvent)
@@ -552,6 +563,15 @@ def build_view(bot: QQBot, event: QQMessageEvent) -> InboundMessage:
     if is_group:
         mentioned, other_mentions = _group_mentions(event, str(bot.self_id), text)
         text = QQ_MEMBER_MENTION.sub(" ", text).strip()
+    scene = _scene_ext(event)
+    ref_idx = scene.get("ref_msg_idx", "")
+    elements = getattr(event, "msg_elements", None) or []
+    matched = [item for item in elements if ref_idx and getattr(item, "msg_idx", None) == ref_idx]
+    # For cards, an ambiguous or unrelated nested element must never be used.
+    selected = matched[0] if len(matched) == 1 else None
+    if not ref_idx and event.reply is not None:
+        selected = event.reply
+    quoted_text = getattr(selected, "content", "") or ""
     return InboundMessage(
         user_id=str(user_id),
         is_group=is_group,
@@ -578,6 +598,12 @@ def build_view(bot: QQBot, event: QQMessageEvent) -> InboundMessage:
         resolver=QQOfficialAttachmentResolver(event, quoted),
         platform="qq_official",
         raw=event,
+        shared_card=_shared_card(event, text) if is_group else None,
+        quoted_card=_shared_card(selected, quoted_text) if is_group and selected is not None else None,
+        card_message_refs=shared_cards.references(event.id, scene.get("msg_idx"), getattr(event, "msg_idx", None)),
+        card_quote_refs=shared_cards.references(ref_idx, getattr(selected, "msg_idx", None), getattr(selected, "id", None)),
+        card_preview_ref=shared_cards.preview_ref(quoted_text),
+        full_group_event=is_group and not isinstance(event, GroupAtMessageCreateEvent),
     )
 
 
@@ -838,10 +864,14 @@ class QQOfficialSender:
     def group_reply_slots(self) -> int:
         return max(0, self.max_messages_per_turn - self._sent) if self._is_group else 0
 
-    async def send_group_reply_text(self, text: str, *, mention_user: str | None = None) -> str:
+    @staticmethod
+    def _plain_group_reply(text: str) -> str:
         # Only the adapter may generate a mention. Strip model-generated tags
         # so a plain-text fallback never displays their internal IDs.
-        text = re.sub(r"<@!?[\w-]+>|<qqbot-at-(?:user|everyone)\b[^>]*>", "", text, flags=re.I).strip()
+        return re.sub(r"<@!?[\w-]+>|<qqbot-at-(?:user|everyone)\b[^>]*>", "", text, flags=re.I).strip()
+
+    async def send_group_reply_text(self, text: str, *, mention_user: str | None = None) -> str:
+        text = self._plain_group_reply(text)
         if not text:
             return "failed"
         plain = MessageSegment.text(text)
@@ -863,18 +893,28 @@ class QQOfficialSender:
             return "failed"
         return await self._send_group_reply(segment)
 
-    async def _send_group_reply(self, segment: MessageSegment, *, fallback: MessageSegment | None = None) -> str:
+    async def send_group_card_preview(self, text: str, without_url: str) -> str:
+        text = self._plain_group_reply(text)
+        without_url = self._plain_group_reply(without_url)
+        fallback = MessageSegment.text(without_url) if without_url != text else None
+        return await self._send_group_reply(MessageSegment.text(text), fallback=fallback, link_fallback=True)
+
+    async def _send_group_reply(self, segment: MessageSegment, *, fallback: MessageSegment | None = None,
+                                link_fallback: bool = False) -> str:
+        self.last_group_reply_refs = ()
         messages = (segment, fallback) if fallback is not None else (segment,)
         for message in messages:
             if not self.group_reply_slots:
                 return "dropped"
             self._event._reply_seq += 1
             try:
-                await self._bot.send_to_group(
+                result = await self._bot.send_to_group(
                     group_openid=self._event.group_openid, message=message,
                     msg_id=self._event.id, msg_seq=self._event._reply_seq,
                 )
             except ActionFailed as exc:
+                if link_fallback and message is segment and fallback is not None and exc.code == 40054010:
+                    continue
                 if message.type == "markdown" and exc.code in _MD_REJECT_CODES:
                     _md_record_reject()
                     continue
@@ -882,6 +922,9 @@ class QQOfficialSender:
             except Exception:
                 return "uncertain"
             self._sent += 1
+            self.last_group_reply_refs = shared_cards.references(
+                getattr(result, "id", None), getattr(getattr(result, "ext_info", None), "ref_idx", None)
+            )
             if message.type == "markdown":
                 _md_record_success()
             return "sent"
@@ -1440,5 +1483,26 @@ async def send_active_group(bot: QQBot, group_openid: str, text: str,
 # and the intent config (c2c_group_at_messages) must agree on this set.
 # Some adapter releases define the full-message class without registering it.
 from nonebot.adapters.qq.event import register_event_class
-register_event_class(GroupMessageCreateEvent)
+
+from adapters.qq_card_diagnostics import register_card_diagnostics
+
+class _ReplyWithCard(QQReplyMessage):
+    ark_data: Any = None
+    ark: Any = None
+
+
+class _FullGroupEventWithCards(GroupMessageCreateEvent):
+    msg_elements: list[_ReplyWithCard] | None = None
+    reply: _ReplyWithCard | None = None
+
+
+class _MentionGroupEventWithCards(GroupAtMessageCreateEvent):
+    msg_elements: list[_ReplyWithCard] | None = None
+    reply: _ReplyWithCard | None = None
+
+
+_CARD_EVENTS = (_FullGroupEventWithCards, _MentionGroupEventWithCards)
+for _event_class in _CARD_EVENTS:
+    register_event_class(_event_class)
+register_card_diagnostics(event_classes=_CARD_EVENTS)
 HANDLED_EVENTS = (C2CMessageCreateEvent, GroupMessageCreateEvent)

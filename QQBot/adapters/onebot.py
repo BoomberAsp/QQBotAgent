@@ -39,6 +39,7 @@ from nonebot.adapters.onebot.v11 import (
 from agent.context import _current_user_workspace
 from agent.inbound import Attachment, InboundMessage
 from agent.outbound import OutAudio, OutImage, SendFailed
+from agent import shared_cards
 from agent.turn import _AGENT_DIR, _recent_files
 from tools.builtin_tools import _ensure_workspace_dirs
 
@@ -95,13 +96,16 @@ class OneBotSender:
         return await self._send_group_reply(segment, mention_user)
 
     async def _send_group_reply(self, segment: Message | MessageSegment, mention_user: str | None) -> str:
+        self.last_group_reply_refs = ()
         try:
             message = (MessageSegment.at(int(mention_user)) + MessageSegment.text(" ") + segment
                        if mention_user else segment)
         except (TypeError, ValueError):
             return "failed"
         try:
-            await self._matcher.send(message)
+            result = await self._matcher.send(message)
+            if isinstance(result, dict):
+                self.last_group_reply_refs = shared_cards.references(result.get("message_id"))
             return "sent"
         except ActionFailed:
             return "failed"
@@ -385,6 +389,14 @@ def build_view(bot: Bot, event: MessageEvent) -> InboundMessage:
         resolver=OneBotAttachmentResolver(bot, event),
         platform="onebot",
         raw=event,
+        shared_card=shared_cards.from_onebot(event.message) if is_group else None,
+        quoted_card=shared_cards.from_onebot(getattr(reply, "message", None)) if is_group else None,
+        card_message_refs=shared_cards.references(event.message_id),
+        card_quote_refs=shared_cards.references(reply_id),
+        card_preview_ref=shared_cards.preview_ref(
+            getattr(reply, "message", Message()).extract_plain_text()
+        ) if is_group and reply and author == str(event.self_id) else "",
+        full_group_event=is_group,
     )
 
 

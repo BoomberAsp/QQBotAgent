@@ -166,7 +166,7 @@ def record(kind, summary, detail=None, *, event_key="", public=False, context=No
         return ""
 
 
-def _visible_rows(context, *, ref=None, limit=24):
+def _visible_rows(context, *, ref=None, kind=None, limit=24):
     with media_ledger.db() as conn:
         _init(conn)
         sql = """SELECT e.ref,e.actor,e.name,e.kind,e.summary,e.detail,e.updated,n.name
@@ -176,7 +176,27 @@ def _visible_rows(context, *, ref=None, limit=24):
         if ref is not None:
             sql += " AND e.ref=?"
             args.append(ref)
+        if kind is not None:
+            sql += " AND e.kind=?"
+            args.append(kind)
         return conn.execute(sql + " ORDER BY e.updated DESC LIMIT ?", (*args, limit)).fetchall()
+
+
+def update_card_aliases(context, ref, aliases):
+    """Bind a delivered preview to its existing card, in the same generation."""
+    try:
+        with media_ledger.db() as conn:
+            _init(conn)
+            row = conn.execute("""SELECT detail FROM conversation_events
+                WHERE scope=? AND ref=? AND kind='shared_card' AND public=1""",
+                (context.scope, ref)).fetchone()
+            if row:
+                detail = json.loads(row[0])
+                detail["aliases"] = list(dict.fromkeys((*detail.get("aliases", ()), *aliases)))[:16]
+                conn.execute("UPDATE conversation_events SET detail=? WHERE scope=? AND ref=?",
+                             (json.dumps(detail, ensure_ascii=False), context.scope, ref))
+    except (OSError, ValueError, media_ledger.sqlite3.Error):
+        logger.warning("Could not bind group card preview")
 
 
 def has_sent_images(context=None):
@@ -203,6 +223,8 @@ def prompt(text, context=None):
         rows.sort(key=lambda row: {"image": 0, "image_search": 1}.get(row[3], 2))
     result = []
     for ref, actor, name, kind, summary, _, when, latest_name in rows[:5]:
+        if kind == "shared_card_focus":
+            continue
         event = {"发起者": _tag(actor), "当时昵称": name, "当前昵称": latest_name or name,
                  "类别": kind, "摘要": summary, "引用": ref,
                  "时间": time.strftime("%m-%d %H:%M", time.localtime(when))}
@@ -286,6 +308,8 @@ def recall_event(ref: str, image_number: int = 0) -> str:
         return "找不到当前会话可回查的记录。"
     _, _, original_name, kind, summary, raw, _, _ = rows[0]
     detail = json.loads(raw)
+    if kind == "shared_card":
+        detail = detail.get("card", {})
     if kind == "search" and detail.get("archive_id"):
         from .search_archive import get_default_archive
         archive = get_default_archive().recall(context.archive_owner, detail["archive_id"])

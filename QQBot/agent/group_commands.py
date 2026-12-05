@@ -33,6 +33,8 @@ COMMANDS=(*IMAGE_JOB_COMMANDS,
  GroupCommand('/群面板','group_or_bot','打开管理卡片',('/toggle',)),
  GroupCommand('/群功能',usage='gacha|image|voice 开|关'),GroupCommand('/群参与',usage='仅召唤|跟随|自然'),
  GroupCommand('/群接收',usage='开|关'),GroupCommand('/群安静',usage='22:00-08:00|关'),
+ GroupCommand('/群卡片预览',usage='开|关，全量群自动附上原站和预览'),
+ GroupCommand('/卡片','any','引用分享卡片并 @ 机器人，查看原站和预览'),
  GroupCommand('/群主动贴图',usage='开|关'),
  GroupCommand(SUBMIT_COMMAND,'any','[用途] [描述：文字]，附一张图或引用自己发的图投稿'),
  GroupCommand(GUIDE_COMMAND,'any','查看表情包投稿用法'),
@@ -94,6 +96,7 @@ def status(config):
             '平台全量事件：'+{'unknown':'未知/尚未观测','on':'已观测到全量消息','off':'已关闭'}.get(config.get('platform_full_events','unknown'),'未知'),
             '群主需在机器人设置中开启全量推送；本地开关无法代替。',
             '安静时段：'+(config['quiet'] or '未设置'),
+            '卡片自动预览：'+('开启' if config['card_auto_preview'] else '关闭'),
             '功能策略：'+ '、'.join(k+('开' if v else '关') for k,v in config['features'].items()),
             '功能策略开启不代表尚未接入的工具已可用；私人会话与邮箱请私聊。']
 
@@ -126,7 +129,7 @@ async def dispatch(view,sender,role,store):
     from .group_games import GAMES,dispatch_game
     if text is None:
         return await dispatch_game(view,sender,store)
-    if text.split(maxsplit=1)[0] in {command.name for command in IMAGE_JOB_COMMANDS}:
+    if text == "/卡片" or text.split(maxsplit=1)[0] in {command.name for command in IMAGE_JOB_COMMANDS}:
         return False  # The group turn applies participation and reply quotas.
     if not(view.mentioned or view.reply_to_bot):
         if text=='/取消' and store.group(scope_for(view))['config']['receive_all']:
@@ -244,6 +247,7 @@ async def dispatch(view,sender,role,store):
                 feature,flag=rest.split();patch={'features':{feature:onoff(flag)}}
             elif name=='/群参与':patch={'mode':{'仅召唤':'mention','跟随':'follow','自然':'natural'}[rest]}
             elif name=='/群接收':patch={'receive_all':onoff(rest)}
+            elif name=='/群卡片预览':patch={'card_auto_preview':onoff(rest)}
             elif name=='/群主动贴图':patch={'proactive_stickers':onoff(rest)}
             elif name=='/群安静':patch={'quiet':'' if rest=='关' else rest}
             service.patch(scope,patch,actor,effective,rev)

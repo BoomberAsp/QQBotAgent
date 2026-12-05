@@ -92,6 +92,12 @@ class InboundMessage:
     other_mentions: tuple[str, ...] = ()  # display names, empty when QQ only identifies the target
     sender_name: str = ""
     mentioned_names: tuple[tuple[str, str], ...] = ()
+    shared_card: object | None = None
+    quoted_card: object | None = None
+    card_message_refs: tuple[str, ...] = ()
+    card_quote_refs: tuple[str, ...] = ()
+    card_preview_ref: str = ""
+    full_group_event: bool = False
 
     @property
     def addressed_elsewhere(self) -> bool:
