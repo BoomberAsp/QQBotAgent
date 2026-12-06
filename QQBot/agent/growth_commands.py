@@ -1,13 +1,19 @@
 """Commands for group growth; platform IDs and prices are supplied by the service."""
 import asyncio
+import io
 import json
+import logging
+import re
 
 from lib.button_spec import Btn
 
 from . import group_growth as growth, growth_gacha, growth_collection as collection, growth_profiles as profiles
-from . import growth_receipts as receipts
+from . import growth_receipts as receipts, growth_render as render
 from .group_reply import GroupReply
 from .group_state import identity_for, scope_for
+from .outbound import OutImage, SendFailed
+
+log = logging.getLogger(__name__)
 
 
 def draw_lines(record):
@@ -93,6 +99,40 @@ async def recruit_tool(pool, count=1, up=""):
     return "抽卡预览已建立，未确认送达。业务尚未扣币。"
 
 
+def _collection_png(store, owner, label, page, pages, rows):
+    characters, bonds = [], []
+    for key, card, element in rows:
+        if card["kind"] == "bond":
+            bonds.append(card)
+        else:
+            icon, art = collection.portrait_sources(store, owner, key, card)
+            characters.append((card, element, icon, art))
+    with render.collection_image(label, page, pages, characters, bonds) as image, io.BytesIO() as buffer:
+        image.save(buffer, format="PNG", optimize=True)
+        return buffer.getvalue()
+
+
+async def _send_collection_picture(store, view, sender, owner, label, page, pages, rows):
+    if view.is_group:
+        if not store.group(scope_for(view))["config"]["features"].get("image", True):
+            return False
+        slots = getattr(sender, "group_reply_slots", None)
+        if isinstance(slots, int) and slots < 2:
+            return False
+        send = getattr(sender, "send_group_reply_image", None)
+    else:
+        send = getattr(sender, "send_media_confirmed", None) or getattr(sender, "send_image", None)
+    if send is None:
+        return False
+    try:
+        data = await asyncio.to_thread(_collection_png, store, owner, label, page, pages, rows)
+        result = await send(OutImage(label="我的仓库", data=data))
+        return result in ("sent", None)
+    except (OSError, ValueError, RuntimeError, SendFailed):
+        log.warning("Could not send QQ collection snapshot", exc_info=True)
+        return False
+
+
 async def collection_command(store, view, sender, command, text):
     scope = scope_for(view)
     owner = store.identity(view)["canonical"]
@@ -113,13 +153,24 @@ async def collection_command(store, view, sender, command, text):
             raise ValueError("页码至少为 1，星级可选 3 至 6")
         entries = [(key, card) for key, card in entries.items()
                    if (not kind or card["kind"] == kind) and (not rarity or card["rarity"] == rarity)]
-        entries.sort(key=lambda row: (-row[1]["rarity"], row[1]["name"]))
-        page_size = 12
-        pages = max(1, (len(entries) + page_size - 1) // page_size)
+        ordered = await asyncio.to_thread(collection.sorted_entries, entries)
+        page_size = 24
+        pages = max(1, (len(ordered) + page_size - 1) // page_size)
         page = min(page, pages)
         first = (page - 1) * page_size
-        lines = [f"{ident} · ★{card['rarity']} {card['name']} ×{card['count']}"
-                 for ident, card in entries[first:first + page_size]] or ["本页没有收藏"]
+        rows = ordered[first:first + page_size]
+        label = "全部" if category == "列表" else category
+        if rarity:
+            label += f" · {rarity} 星"
+        guide = "发送 /收藏 藏品名称 查看详情"
+        if rows and await _send_collection_picture(store, view, sender, owner, label, page, pages, rows):
+            lines = [guide]
+        elif rows:
+            lines = [f"{card['name']} · {card['rarity']} 星 · {element or collection.KIND_LABELS[card['kind']]} ×{card['count']}"
+                     for _, card, element in rows]
+            lines.insert(0, guide)
+        else:
+            lines = ["本页没有收藏"]
         if view.is_group:
             suffix = f" {rarity}" if rarity else ""
             filters = [Btn(label, f"/收藏 {target} 1{suffix}", reply=True)
@@ -129,38 +180,37 @@ async def collection_command(store, view, sender, command, text):
                      for label, target in (("上一页", page - 1), ("下一页", page + 1))
                      if 1 <= target <= pages]
             links.append(Btn("返回主页", "/主页", reply=True))
-            await reply(GroupReply(f"个人收藏 · {page}/{pages} 页", lines,
+            await reply(GroupReply(f"我的仓库 · {label} · {page}/{pages} 页", lines,
                                    [filters, links], command_fallback=True))
         else:
             lines.append("/收藏 列表|角色|羁绊 [页码] [星级]")
-            await reply(GroupReply(f"个人收藏 · {page}/{pages} 页", lines))
+            await reply(GroupReply(f"我的仓库 · {label} · {page}/{pages} 页", lines))
         return
-    if not text:
-        raise ValueError("请从 /收藏 列表选择收藏编号")
-    parts = text.split(maxsplit=3)
-    if command == "/收藏":
-        target, _, suffix = text.rpartition(" ")
-        parts = [target, suffix] if target and suffix in ("0", "1", "2", "3") else [text]
-    ident, card = await asyncio.to_thread(collection.owned, store, owner, parts[0])
-    artwork = collection.variants(owner, ident)
-    slot = int(parts[1]) if len(parts) > 1 else artwork.get("cover", 0)
     if command == "/收藏编辑":
-        operations = {"改名", "封面", "删除"}
-        if len(parts) < 3 or parts[2] not in operations or parts[2] == "改名" and len(parts) < 4:
-            raise ValueError("用法 /收藏编辑 收藏编号 槽位 改名|封面|删除 [名称]")
+        match = re.fullmatch(r"(.+?)\s+([0-3])\s+(改名|封面|删除)(?:\s+(.+))?", text)
+        if not match or (match[3] == "改名" and not match[4]):
+            raise ValueError("用法 /收藏编辑 藏品名称 槽位 改名|封面|删除 [名称]")
+        name, number, operation, new_name = match.groups()
+        ident, _ = await asyncio.to_thread(collection.owned, store, owner, name)
+        slot = int(number)
         await asyncio.to_thread(collection.set_variant, owner, ident, slot,
-                                name=parts[3] if parts[2] == "改名" else "",
-                                cover=parts[2] == "封面", delete=parts[2] == "删除")
-        profiles.invalidate_art(store, owner, ident, slot, clear=parts[2] == "删除")
+                                name=new_name if operation == "改名" else "",
+                                cover=operation == "封面", delete=operation == "删除")
+        profiles.invalidate_art(store, owner, ident, slot, clear=operation == "删除")
         await reply(GroupReply("立绘已更新"))
         return
+    target, _, suffix = text.rpartition(" ")
+    has_slot = target and suffix in ("0", "1", "2", "3")
+    ident, card = await asyncio.to_thread(collection.owned, store, owner, target if has_slot else text)
+    artwork = collection.variants(owner, ident)
+    slot = int(suffix) if has_slot else artwork.get("cover", 0)
     if slot not in (0, 1, 2, 3):
         raise ValueError("请选择 0 至 3 号立绘槽位")
-    pic = collection.image_for(store, owner, ident, card, slot)
+    pic = collection.image_for(store, owner, ident, card, slot) if card["kind"] == "character" else None
     if pic and (not view.is_group or store.group(scope)["config"]["features"].get("image", True)):
         await profiles.send_picture(sender, pic, card["name"], group=view.is_group)
     slots = [f"{i} · {entry['name']}" for i, entry in artwork.get("slots", {}).items()]
-    lines = [f"{ident} · ★{card['rarity']} · 持有 {card['count']} 张", "0 · 原画", *slots]
+    lines = [f"{collection.KIND_LABELS[card['kind']]} · {card['rarity']} 星 · 持有 {card['count']} 张", "0 · 原图", *slots]
     await reply(GroupReply(card["name"], lines))
 
 

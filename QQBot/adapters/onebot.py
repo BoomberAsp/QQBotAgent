@@ -88,9 +88,16 @@ class OneBotSender:
     async def send_group_reply_text(self, text: str, *, mention_user: str | None = None) -> str:
         return await self._send_group_reply(MessageSegment.text(text), mention_user)
 
+    @staticmethod
+    def _image_segment(img: OutImage) -> MessageSegment:
+        source = img.data if img.data is not None else Path(img.path) if img.path else img.url
+        if source is None:
+            raise ValueError(f"OutImage has no image source (label={img.label!r})")
+        return MessageSegment.image(source)
+
     async def send_group_reply_image(self, img: OutImage, *, mention_user: str | None = None) -> str:
         try:
-            segment = MessageSegment.image(Path(img.path) if img.path else img.url)
+            segment = self._image_segment(img)
         except (TypeError, ValueError, OSError):
             return "failed"
         return await self._send_group_reply(segment, mention_user)
@@ -114,18 +121,13 @@ class OneBotSender:
 
     async def send_images_confirmed(self, images: list[OutImage], *, mention_user: str | None = None) -> str:
         try:
-            message = Message([MessageSegment.image(Path(img.path)) for img in images])
+            message = Message([self._image_segment(img) for img in images])
         except (TypeError, ValueError, OSError):
             return "failed"
         return await self._send_group_reply(message, mention_user)
 
     async def send_image(self, img: OutImage) -> None:
-        if img.path:
-            seg = MessageSegment.image(Path(img.path))
-        elif img.url:
-            seg = MessageSegment.image(img.url)
-        else:
-            raise ValueError(f"OutImage has neither path nor url (label={img.label!r})")
+        seg = self._image_segment(img)
         try:
             await self._matcher.send(seg)
         except ActionFailed as e:
