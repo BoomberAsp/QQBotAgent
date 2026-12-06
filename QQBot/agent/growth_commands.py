@@ -1,0 +1,194 @@
+"""Commands for group growth; platform IDs and prices are supplied by the service."""
+import asyncio
+import json
+
+from lib.button_spec import Btn
+
+from . import group_growth as growth, growth_gacha, growth_collection as collection, growth_profiles as profiles
+from .group_reply import GroupReply
+from .group_state import identity_for, scope_for
+
+
+def draw_lines(record):
+    items = json.loads(record["result"])
+    lines = [f"{record['pool']} · {len(items)} 抽 · 消耗 {record['cost']} 群币"]
+    lines += [f"★{item['rarity']} {item['name']} · {'羁绊' if item['kind'] == 'bond' else '角色'}"
+              for item in items]
+    return lines
+
+
+async def recruit(view, sender, store, pool, up, count, *, confirm=False, token=""):
+    scope, actor = scope_for(view), identity_for(view)
+    order = ("offer:" + token) if token else ("event:" + view.message_id)
+    record = growth.existing_draw(store, scope, actor, order) if not confirm else None
+    if not record:
+        growth._allow_draw(store.group(scope)["config"])
+        expected = growth.confirm_offer(store, scope, actor, token) if token else None
+        if expected:
+            pool, up, count = expected["pool"], expected["up"], expected["count"]
+        if up:
+            from tools.name_resolver import get_resolver
+            up = get_resolver().resolve_character(up) or up
+        banner = await asyncio.to_thread(growth_gacha.snapshot, store, pool, up)
+        if confirm:
+            ident, cost, balance = growth.offer(store, scope, actor, banner, count)
+            command = f"/确认抽卡 {ident}"
+            title = f"{banner.pool} · {count} 抽"
+            lines = [f"需 {cost} 群币，当前 {balance} 群币", f"UP {banner.up}" if banner.up else "", command]
+            return await GroupReply(title, [line for line in lines if line],
+                                    [[Btn("确认抽卡", command, reply=True)]]).send(sender)
+        store.identity(view)
+        record = growth.draw(store, scope, actor, order, banner, count, expected=expected)
+    try:
+        await asyncio.to_thread(collection.inventory, store, store.resolve(actor)["canonical"])
+    except (OSError, ValueError):
+        # The collection is rebuilt on the next access from the committed order.
+        pass
+    profiles.schedule(store, scope, actor)
+    if store.group(scope)["config"]["features"].get("image", True):
+        from tools.legacy_tools import play_gacha_animation_for_sender
+        try:
+            await play_gacha_animation_for_sender(sender, max(i["rarity"] for i in json.loads(record["result"])),
+                                                  is_single=len(json.loads(record["result"])) == 1)
+        except Exception:
+            # Animation is optional; the receipt is always recoverable.
+            pass
+    return await GroupReply("抽卡结果", draw_lines(record)).send(sender)
+
+
+async def lookup_tool(nickname=""):
+    from .group_runtime import current_group_run, get_store
+    run = current_group_run.get()
+    if not run or not run.valid():
+        return "群主页查询只能在原群会话中进行。"
+    await profiles.lookup(get_store(), run.growth_view, run.growth_sender, nickname)
+    return "已向当前群发送查询结果或同名确认选项，请简短告知用户查看。"
+
+
+async def recruit_tool(pool, count=1, up=""):
+    from .group_runtime import current_group_run, get_store
+    run = current_group_run.get()
+    if not run or run.autonomous or not run.valid():
+        return "请由群成员在原群明确召唤机器人发起抽卡。"
+    try:
+        await recruit(run.growth_view, run.growth_sender, get_store(), pool, up, count, confirm=True)
+    except ValueError as exc:
+        return str(exc)
+    return "已发送预览，请用户核对币数并亲自确认。"
+
+
+async def collection_command(store, view, sender, command, text):
+    scope = scope_for(view)
+    owner = store.identity(view)["canonical"]
+
+    async def reply(message):
+        if view.is_group:
+            await message.send(sender)
+        else:
+            await sender.send_text(message.plain())
+    words = text.split()
+    if command == "/收藏" and (not words or words[0] in {"列表", "角色", "羁绊"}):
+        entries = await asyncio.to_thread(collection.inventory, store, owner)
+        kind = {"角色": "character", "羁绊": "bond"}.get(words[0]) if words else None
+        page = int(words[1]) if len(words) > 1 else 1
+        rarity = int(words[2]) if len(words) > 2 else 0
+        if page < 1 or rarity not in (0, 3, 4, 5, 6):
+            raise ValueError("页码至少为 1，星级可选 3 至 6")
+        entries = [(key, card) for key, card in entries.items()
+                   if (not kind or card["kind"] == kind) and (not rarity or card["rarity"] == rarity)]
+        entries.sort(key=lambda row: (-row[1]["rarity"], row[1]["name"]))
+        first = (page - 1) * 12
+        lines = [f"{ident} · ★{card['rarity']} {card['name']} ×{card['count']}"
+                 for ident, card in entries[first:first + 12]]
+        lines = (lines or ["本页没有收藏"]) + ["/收藏 列表|角色|羁绊 [页码] [星级]"]
+        await reply(GroupReply(f"个人收藏 · 第 {page} 页", lines))
+        return
+    if not text:
+        raise ValueError("请从 /收藏 列表选择收藏编号")
+    parts = text.split(maxsplit=3)
+    if command == "/收藏":
+        target, _, suffix = text.rpartition(" ")
+        parts = [target, suffix] if target and suffix in ("0", "1", "2", "3") else [text]
+    ident, card = await asyncio.to_thread(collection.owned, store, owner, parts[0])
+    artwork = collection.variants(owner, ident)
+    slot = int(parts[1]) if len(parts) > 1 else artwork.get("cover", 0)
+    if command == "/收藏编辑":
+        operations = {"改名", "封面", "删除"}
+        if len(parts) < 3 or parts[2] not in operations or parts[2] == "改名" and len(parts) < 4:
+            raise ValueError("用法 /收藏编辑 收藏编号 槽位 改名|封面|删除 [名称]")
+        await asyncio.to_thread(collection.set_variant, owner, ident, slot,
+                                name=parts[3] if parts[2] == "改名" else "",
+                                cover=parts[2] == "封面", delete=parts[2] == "删除")
+        profiles.invalidate_art(store, owner, ident, slot, clear=parts[2] == "删除")
+        await reply(GroupReply("立绘已更新"))
+        return
+    if slot not in (0, 1, 2, 3):
+        raise ValueError("请选择 0 至 3 号立绘槽位")
+    pic = collection.image_for(store, owner, ident, card, slot)
+    if pic and (not view.is_group or store.group(scope)["config"]["features"].get("image", True)):
+        await profiles.send_picture(sender, pic, card["name"], group=view.is_group)
+    slots = [f"{i} · {entry['name']}" for i, entry in artwork.get("slots", {}).items()]
+    lines = [f"{ident} · ★{card['rarity']} · 持有 {card['count']} 张", "0 · 原画", *slots]
+    await reply(GroupReply(card["name"], lines))
+
+
+async def dispatch(view, sender, store, command, text):
+    scope, actor = scope_for(view), identity_for(view)
+    if command == "/群签到":
+        award = growth.reward(store, view, "checkin")
+        profiles.schedule(store, scope, actor)
+        if not award:
+            reply = GroupReply("本群签到暂未启用")
+        elif award.get("coins") or award.get("exp"):
+            lines = [f"群币 +{award['coins']} · 余额 {award['balance']}" if award["coins"] else "",
+                     f"好感经验 +{award['exp']}" if award["exp"] else ""]
+            if award.get("level_up"):
+                lines.append(f"好感升至{award['level_up']}")
+            reply = GroupReply("今日签到成功", [line for line in lines if line])
+        else:
+            reply = GroupReply("今天已经签到")
+    elif command == "/群好感":
+        persona = store.group(scope)["config"]["persona"]
+        level, title, exp, following = growth.relationship(store, scope, actor, persona)
+        lines = [f"{persona} · Lv{level} {title}", f"经验 {exp}"]
+        if following is not None:
+            lines[-1] += f" / {following}"
+        reply = GroupReply("本群好感", lines)
+    elif command == "/抽卡记录":
+        records = growth.history(store, scope, actor, 3)
+        lines = [" · ".join(draw_lines(record)) for record in records]
+        reply = GroupReply("最近三笔抽卡", lines or ["还没有收藏抽卡记录"])
+    elif command == "/确认抽卡":
+        if not text:
+            raise ValueError("请从抽卡预览获取确认指令")
+        await recruit(view, sender, store, "", "", 0, token=text)
+        return
+    elif command == "/抽卡预览":
+        parts = text.split(maxsplit=2)
+        if len(parts) < 2 or parts[0] not in ("1", "10"):
+            raise ValueError("用法 /抽卡预览 1|10 卡池 [UP角色]")
+        await recruit(view, sender, store, parts[1], parts[2] if len(parts) == 3 else "",
+                      int(parts[0]), confirm=True)
+        return
+    elif command == "/主页":
+        await profiles.lookup(store, view, sender, text)
+        return
+    elif command == "/主页确认":
+        await profiles.confirm_target(store, view, sender, text)
+        return
+    elif command == "/主页编辑":
+        await profiles.preview_edit(store, view, sender, text)
+        return
+    elif command == "/发布主页":
+        profiles.publish(store, view, text)
+        reply = GroupReply("主页已发布", ["发送 /主页 查看"])
+    elif command == "/群榜":
+        await profiles.rank(store, view, sender, text)
+        return
+    elif command in ("/收藏", "/收藏编辑"):
+        await collection_command(store, view, sender, command, text)
+        return
+    else:
+        raise ValueError("未知群养成命令")
+    await reply.send(sender)
+

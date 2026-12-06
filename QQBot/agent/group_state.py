@@ -100,7 +100,9 @@ class GroupStore:
               event TEXT,status TEXT,created REAL);
             CREATE INDEX IF NOT EXISTS deliveries_sent_by_event ON deliveries(scope,event) WHERE status='sent';
             ''')
-            db.execute('BEGIN IMMEDIATE')
+            from .group_growth import init as init_growth
+            init_growth(db)
+            db.execute("BEGIN IMMEDIATE")
             if 'source_persona' not in {r[1] for r in db.execute('PRAGMA table_info(facts)')}:
                 db.execute("ALTER TABLE facts ADD COLUMN source_persona TEXT NOT NULL DEFAULT ''")
             db.execute("CREATE INDEX IF NOT EXISTS facts_scope_persona ON facts(scope,source_persona,identity)")

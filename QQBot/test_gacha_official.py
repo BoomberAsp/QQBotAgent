@@ -164,14 +164,18 @@ class GachaCommandTests(unittest.IsolatedAsyncioTestCase):
                 text=text)
 
         with tempfile.TemporaryDirectory() as tmp:
+            from agent.group_state import scope_for
+
             store = GroupStore(tmp)
+            request = make_view("/抽卡")
+            store.configure(scope_for(request), features={"wallet": True})
             sender = Sender()
             try:
-                await dispatch_game(make_view("/抽卡"), sender, store, "/抽卡", "")
+                await dispatch_game(request, sender, store, "/抽卡", "")
                 self.assertEqual(len(sender.keyboards), 1)
                 rows = sender.keyboards[0][1]
                 data = [btn.data for row in rows for btn in row]
-                self.assertEqual(data[0], "/抽卡 常规招募")
+                self.assertEqual(data[0].strip(), "/抽卡预览 1 常规招募")
                 self.assertEqual(len(data), 4)
             finally:
                 _pending.clear()
@@ -411,10 +415,10 @@ class GachaStarTests(unittest.IsolatedAsyncioTestCase):
 
 
 class GroupGachaAnimationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_group_pull_triggers_gif(self):
-        from agent import context as ctx
+    async def _collectible_pull(self, images):
+        from agent import group_growth, growth_gacha
         from agent.group_games import _pending, dispatch_game
-        from agent.group_state import GroupStore
+        from agent.group_state import GroupStore, identity_for, scope_for
         from agent.inbound import InboundMessage
         from tools import legacy_tools
 
@@ -424,81 +428,39 @@ class GroupGachaAnimationTests(unittest.IsolatedAsyncioTestCase):
 
             async def send_group_text(self, text):
                 self.texts.append(text)
-
-        def make_view(text):
-            return InboundMessage(
-                user_id="u1", group_id="g1", is_group=True, self_id="bot",
-                platform="qq_official", message_id="m1", mentioned=True,
-                text=text)
-
-        async def fake_pull(*args, **kwargs):
-            ctx._last_gacha_star.set(5)
-            return "十连抽结果: 测试"
+                return "sent"
 
         with tempfile.TemporaryDirectory() as tmp:
             store = GroupStore(tmp)
+            view = InboundMessage(user_id="u1", group_id="g1", is_group=True, self_id="bot",
+                                  platform="qq_official", message_id="m1", mentioned=True,
+                                  text="/十连抽 银河招募")
+            scope, actor = scope_for(view), identity_for(view)
+            store.configure(scope, features={"gacha": True, "wallet": True, "image": images})
+            store.identity(view)
+            with store.db() as db:
+                group_growth.observe_member(db, scope, actor, "测试成员")
+                group_growth._wallet(db, scope, actor, "fund", "test", 50, 1)
+            card = dict(id="test", name="测试角色", kind="character", rarity=6, art="x")
+            snapshot = growth_gacha.Snapshot("银河招募", "", "sample", 1.0, (card,), (1.0,))
             sender = Sender()
-            try:
-                with patch.object(
-                        legacy_tools, "gacha_pull",
-                        new=AsyncMock(side_effect=fake_pull)), \
-                     patch.object(
-                        legacy_tools, "play_gacha_animation_for_sender",
-                        new=AsyncMock(return_value="[Gacha] ok")) as anim:
-                    await dispatch_game(
-                        make_view("/十连抽 银河招募"), sender, store,
-                        "/十连抽", "银河招募")
-                anim.assert_awaited_once()
-                args = anim.await_args.args
-                self.assertIs(args[0], sender)
-                self.assertEqual(args[1], 5)
-                self.assertFalse(anim.await_args.kwargs.get("is_single", False))
-                self.assertTrue(sender.texts)
-            finally:
-                _pending.clear()
+            self.addCleanup(_pending.clear)
+            with patch.object(growth_gacha, "snapshot", return_value=snapshot), \
+                 patch("agent.growth_collection.inventory", return_value={}), \
+                 patch("agent.growth_profiles.schedule"), \
+                 patch.object(legacy_tools, "play_gacha_animation_for_sender", new=AsyncMock()) as anim:
+                self.assertTrue(await dispatch_game(view, sender, store, "/十连抽", "银河招募"))
+            self.assertEqual(group_growth.profile(store, scope, actor)["balance"], 0)
+            self.assertIn("测试角色", sender.texts[-1])
+            return sender, anim
+
+    async def test_group_pull_triggers_gif(self):
+        sender, anim = await self._collectible_pull(True)
+        anim.assert_awaited_once_with(sender, 6, is_single=False)
 
     async def test_group_image_off_skips_gif(self):
-        from agent import context as ctx
-        from agent.group_games import _pending, dispatch_game
-        from agent.group_state import GroupStore, scope_for
-        from agent.inbound import InboundMessage
-        from tools import legacy_tools
-
-        class Sender:
-            def __init__(self):
-                self.texts = []
-
-            async def send_group_text(self, text):
-                self.texts.append(text)
-
-        view = InboundMessage(
-            user_id="u1", group_id="g1", is_group=True, self_id="bot",
-            platform="qq_official", message_id="m1", mentioned=True,
-            text="/十连抽 银河招募")
-
-        async def fake_pull(*args, **kwargs):
-            ctx._last_gacha_star.set(5)
-            return "十连抽结果: 测试"
-
-        with tempfile.TemporaryDirectory() as tmp:
-            store = GroupStore(tmp)
-            store.configure(scope_for(view),
-                            features={"gacha": True, "image": False,
-                                      "voice": True})
-            sender = Sender()
-            try:
-                with patch.object(
-                        legacy_tools, "gacha_pull",
-                        new=AsyncMock(side_effect=fake_pull)), \
-                     patch.object(
-                        legacy_tools, "play_gacha_animation_for_sender",
-                        new=AsyncMock(return_value="[Gacha] ok")) as anim:
-                    await dispatch_game(
-                        view, sender, store, "/十连抽", "银河招募")
-                anim.assert_not_awaited()
-                self.assertTrue(sender.texts)
-            finally:
-                _pending.clear()
+        _, anim = await self._collectible_pull(False)
+        anim.assert_not_awaited()
 
     async def test_explicit_sender_uses_confirmed_media(self):
         from tools import legacy_tools

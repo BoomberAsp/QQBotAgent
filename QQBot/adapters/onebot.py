@@ -378,6 +378,10 @@ def build_view(bot: Bot, event: MessageEvent) -> InboundMessage:
         explicit_mention=explicit_mention,
         other_mentions=other_mentions,
         sender_name=card or getattr(author_display, "nickname", "") or "",
+        sender_avatar=f"https://q.qlogo.cn/headimg_dl?dst_uin={event.user_id}&spec=100",
+        mentioned_ids=tuple(str(seg.data["qq"]) for seg in event.message
+                            if seg.type == "at" and str(seg.data.get("qq", "")).isdigit()
+                            and str(seg.data["qq"]) != str(bot.self_id)),
         reply_context="" if is_group else build_reply_context(event),
         reply_message_id=reply_id,
         reply_author_id=author,

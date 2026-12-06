@@ -12,11 +12,14 @@ class GroupReply:
     async def send(self,sender):
         from .conversation_events import observe_command
 
-        plain = self.plain()
+        from .group_growth import take_notice
+        note = take_notice()
+        reply = GroupReply(self.title, [note, *self.lines], self.rows) if note else self
+        plain = reply.plain()
         if self.rows and hasattr(sender, 'send_group_keyboard'):
-            result = await sender.send_group_keyboard(self.markdown(), self.rows, plain)
+            result = await sender.send_group_keyboard(reply.markdown(), self.rows, plain)
         elif hasattr(sender, 'send_group_markdown'):
-            result = await sender.send_group_markdown(self.markdown(), plain)
+            result = await sender.send_group_markdown(reply.markdown(), plain)
         elif direct := getattr(sender, 'send_group_text', None):
             result = await direct(plain)
         else:

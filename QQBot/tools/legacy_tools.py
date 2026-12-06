@@ -56,6 +56,10 @@ async def gacha_pull(pool_type: str, count: int = 1, up_character: str = None) -
         count: Number of pulls (1 or 10).
         up_character: Rate-up character name (optional, supports fuzzy matching).
     """
+    from agent.context import _current_group_id
+    if _current_group_id.get():
+        return "群抽卡请走原群的抽卡命令或群抽卡确认工具。"
+
     from plugins.pullingMonitor import draw_cards, format_result
 
     try:

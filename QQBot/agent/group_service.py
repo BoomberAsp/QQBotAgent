@@ -39,7 +39,7 @@ class GroupService:
         if 'quiet' in patch and (not isinstance(patch['quiet'],str) or (patch['quiet'] and not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d',patch['quiet']))):raise ValueError('安静时段格式错误')
         if 'features' in patch:
             f=patch['features']
-            if not isinstance(f,dict) or set(f)-{'image','voice','gacha'} or any(type(v) is not bool for v in f.values()):raise ValueError('功能开关无效')
+            if not isinstance(f,dict) or set(f)-{'image','voice','gacha','wallet','bond'} or any(type(v) is not bool for v in f.values()):raise ValueError('功能开关无效')
         def apply(db,c,m,row):
             old=c['persona'];new=patch.get('persona',old)
             for k,v in patch.items():
