@@ -12,6 +12,7 @@ from lib.button_spec import Btn
 
 from . import group_growth as growth, growth_collection as collection, growth_render as render
 from .durable import atomic_json, locked
+from . import growth_receipts as receipts
 from .group_reply import GroupReply
 from .group_state import identity_for, key, scope_for
 from .outbound import OutImage
@@ -115,14 +116,18 @@ def schedule(store, scope, actor):
     return task
 
 
-async def send_picture(sender, path, title, *, group=True):
+async def send_picture_status(sender, path, title, *, group=True):
     try:
         img = OutImage(path=str(path), label=title)
         method = (getattr(sender, "send_group_reply_image", None) if group else None) or sender.send_image
         outcome = await method(img)
-        return outcome in (None, "sent")
+        return "sent" if outcome is None else outcome
     except (AttributeError, OSError, RuntimeError, ValueError):
-        return False
+        return "uncertain"
+
+
+async def send_picture(sender, path, title, *, group=True):
+    return await send_picture_status(sender, path, title, group=group) == "sent"
 
 
 async def send_profile(store, view, sender, target):
@@ -289,6 +294,9 @@ def publish(store, view, token):
     scope, actor = scope_for(view), identity_for(view)
     with store.db() as db:
         db.execute("BEGIN IMMEDIATE")
+        handle = receipts.find(db, scope, actor, "profile", token)
+        if handle:
+            return handle
         pending = db.execute("SELECT * FROM growth_edits WHERE scope=? AND actor=? AND token=? AND expires>=?",
                              (scope, actor, token, time.time())).fetchone()
         if not pending:
@@ -297,7 +305,11 @@ def publish(store, view, token):
                    (pending["badges"], pending["art"], scope, actor))
         db.execute("DELETE FROM growth_edits WHERE scope=? AND actor=?", (scope, actor))
         growth.touch(db, scope, actor)
+        handle = receipts.record(db, scope, actor, "profile", token, "completed",
+                                 {"主页布局": "已发布", "查看方式": "/主页",
+                                  "主页图片": "缓存由后台刷新"})
     schedule(store, scope, actor)
+    return handle
 
 
 def invalidate_art(store, owner, ident, slot, *, clear=False):

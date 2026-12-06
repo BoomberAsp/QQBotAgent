@@ -14,6 +14,9 @@
 <label><input id="proactive_stickers" type="checkbox">群主动贴图</label>
 <p>功能策略（开启不代表尚未接入的工具已经可用）</p>
 <label><input id="image" type="checkbox">图片</label><label><input id="gacha" type="checkbox">抽卡</label><label><input id="voice" type="checkbox">语音</label>
+<label><input id="wallet" type="checkbox" aria-describedby="growth-feature-help">群币</label>
+<label><input id="bond" type="checkbox" aria-describedby="growth-feature-help">群好感</label>
+<p id="growth-feature-help" class="muted">群币和群好感独立设置。收藏抽卡需要同时开启「群币」和「抽卡」。关闭后仍保留余额和好感进度。</p>
 <label>剧情进度（JSON，库ID→章节整数）<textarea id="story_progress" rows="3"></textarea></label><p id="kb-list" class="muted"></p>
 <fieldset><legend>本群自动参与配额</legend>
 <label>每日自动发言上限<input type="number" id="auto_daily_cap" min="0" max="100000" required></label>

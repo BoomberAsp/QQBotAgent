@@ -58,6 +58,12 @@ User Message
 - `/璐茜玛 切换账号 <编号>` 只影响后续操作，已提交的任务归原槽位。退出当前账号会停用授权，并保留绑定和已记住的登录。解绑会删除绑定及保存的授权。
 - 私聊直接说，群聊 @ 机器人或引用回复机器人。用法和绑定规则可以直接解释。智能体代发起查询本人账号、扫码、修改账号及游戏任务时，先由璐茜玛工具生成待确认卡，由本人在原会话点击按钮或发送 `/璐茜玛 执行 <卡片编号>`。操作卡确认和扫码后的网页核对是两个步骤。用户问的是操作卡时，引导使用原卡。
 
+## 群主页与个人工作区
+
+- QQ 机器人群主页也称个人主页或徽章墙，展示本群成员公开的头像、群币、徽章和立绘。私聊中有人想看群主页时，引导对方回到目标群发送 `/主页`。
+- 「我的工作区」指本人用于上传、仓库和输出的私有文件空间。查看目录、用量或配额时用 `get_user_info`，管理入口为私聊 `/管理工作区`。
+- 用户只说「我的空间」且上下文无法确定时，先确认指的是群主页还是个人工作区。
+
 ## Workspace Constraints (from WORKSPACE.md)
 
 All file operations MUST stay within the user's workspace (`{USER_DATA_ROOT}/{uid}/workspace/`; root overridable via `QQBOT_WORKSPACE`, legacy shared `data/workspace/` only as a fallback).

@@ -22,7 +22,7 @@ IMAGE_JOB_COMMANDS = (
     GroupCommand('/发送已通过', 'any', '[编号]，发送自己的搜图结果'),
 )
 
-COMMANDS=(*IMAGE_JOB_COMMANDS,
+GROWTH_COMMANDS = (
  GroupCommand('/抽卡','any','[卡池] [UP角色]，单抽',('/单抽',)),
  GroupCommand('/十连抽','any','[卡池] [UP角色]'),
  GroupCommand('/群签到','any','领取本群每日奖励'),
@@ -45,9 +45,12 @@ COMMANDS=(*IMAGE_JOB_COMMANDS,
  GroupCommand('/确认生图','any','<预览编号>，使用追加配额'),
  GroupCommand('/立绘结果','any','<作业编号>'),
  GroupCommand('/保存立绘','any','<作业编号> <槽位> [替换]'),
+)
+
+COMMANDS = (*IMAGE_JOB_COMMANDS, *GROWTH_COMMANDS,
  GroupCommand('/乱速','any','[速度1 速度2]',('/luansu',)),
  GroupCommand('/测速','any','[行动值模板或两张截图]',('/测个速','/cesu','/compute speed')),
- GroupCommand('/群状态','any','查看本群状态',('/status','/群信息','/groupinfo','/ginfo')),GroupCommand('/群帮助','any','查看命令',('/帮助','/help','/命令','/介绍','/hello','/Hello','/你是谁')),
+ GroupCommand('/群状态','any','查看本群状态',('/status','/群信息','/groupinfo','/ginfo')),GroupCommand('/群帮助','any','[养成]，查看群命令',('/帮助','/help','/命令','/介绍','/hello','/Hello','/你是谁')),
  GroupCommand(MANUAL_COMMAND,'any','查看 Lucima 概览与完整版手册',MANUAL_ALIASES),
  GroupCommand('/群人格','admin','内置名|默认',('/toggle personality',)),
  GroupCommand('/群面板','group_or_bot','打开管理卡片',('/toggle',)),
@@ -191,14 +194,26 @@ async def dispatch(view,sender,role,store):
         try:
             await growth_commands.dispatch(view, sender, store, cmd.name, rest)
         except ValueError as exc:
-            await GroupReply('操作未完成', [str(exc)]).send(sender)
+            reply = GroupReply('操作未完成', [str(exc)])
+            operation = {'/确认抽卡': 'draw', '/抽卡预览': 'draw', '/发布主页': 'profile'}.get(cmd.name)
+            if operation:
+                from . import growth_receipts
+                await growth_receipts.reject(store, view, operation, reply, sender, exc)
+            else:
+                await reply.send(sender)
         return True
     if cmd.name in {'/群商店', '/兑换生图', '/生图', '/立绘生成', '/立绘改词', '/确认生图', '/立绘结果', '/保存立绘'}:
         from . import growth_media
         try:
             await growth_media.dispatch(view, sender, store, cmd.name, rest)
         except ValueError as exc:
-            await GroupReply('操作未完成', [str(exc)]).send(sender)
+            reply = GroupReply('操作未完成', [str(exc)])
+            if cmd.name in {'/兑换生图', '/生图', '/立绘生成', '/立绘改词', '/确认生图'}:
+                from . import growth_receipts
+                operation = 'quota' if cmd.name == '/兑换生图' else 'image'
+                await growth_receipts.reject(store, view, operation, reply, sender, exc)
+            else:
+                await reply.send(sender)
         return True
     if cmd.name == GUIDE_COMMAND or (cmd.name == SUBMIT_COMMAND and not (
         view.attachments or view.attachment_kinds or view.has_image_quote or view.reply_message_id
@@ -253,7 +268,18 @@ async def dispatch(view,sender,role,store):
     service.expire_pending(scope);state=store.group(scope);rev=state['config_revision'];name=cmd.name
     reply=GroupReply('设置已更新')
     try:
-        if name=='/群帮助':reply=GroupReply('群命令',[c.name+' '+c.usage+('（仅机管）' if c.who=='admin' else '') for c in COMMANDS if c.name!='/群操作']+['身份与个人事实：/绑定身份、/记住 我……；管理个人记忆请私聊。'])
+        if name == '/群帮助':
+            if rest == '养成':
+                lines = [f'{c.name} {c.usage}' for c in GROWTH_COMMANDS]
+                lines.extend(['/群功能 群币|群好感 开|关（群管理员）',
+                              '看群友主页时发送 @机器人 /主页 @群成员。'])
+                reply = GroupReply('群聊养成命令', lines)
+            else:
+                lines = ['/群帮助 养成 · 签到、抽卡、主页、收藏、排行及生图']
+                lines.extend(c.name + ' ' + c.usage + ('（仅机管）' if c.who == 'admin' else '')
+                             for c in COMMANDS if c not in GROWTH_COMMANDS and c.name != '/群操作')
+                lines.append('身份与个人事实可用 /绑定身份 和 /记住 我……。管理个人记忆请私聊。')
+                reply = GroupReply('群命令', lines)
         elif name=='/群状态':
             reply=GroupReply('本群状态',status(state['config']))
             if not service.personas.is_builtin(state['config']['persona']):reply.lines.append('配置人格无效，运行时使用assistant；请机器人管理员重新设置。')
