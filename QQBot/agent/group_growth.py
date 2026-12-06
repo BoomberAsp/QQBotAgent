@@ -5,6 +5,7 @@ import time
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 
+from . import growth_receipts as receipts
 from .group_state import identity_for, scope_for
 
 current_award = ContextVar("group_growth_award", default="")
@@ -92,6 +93,7 @@ def init(db):
     );
     CREATE INDEX IF NOT EXISTS growth_media_owner_day ON growth_media(owner, day, state);
     """)
+    receipts.init(db)
 
 
 def _config(db, scope):
@@ -163,6 +165,9 @@ def reward(store, view, kind, *, when=None):
         config = _config(db, scope)
         feature = config.get("features", {})
         if config.get("status", "active") != "active" or not any(feature.get(k) for k in ("wallet", "bond")):
+            if kind == "checkin" and not receipts.find(db, scope, actor, kind, view.message_id):
+                receipts.record(db, scope, actor, kind, view.message_id, "rejected",
+                                {"原因": "本群签到暂未启用"}, when=when)
             return {}
         if kind == "interaction" and not qualifies(view, config.get("mode", "mention")):
             return {}
@@ -203,6 +208,10 @@ def reward(store, view, kind, *, when=None):
                                 (*persona_key, exp)).fetchone()[0]
             level_up = next((title for threshold, title in reversed(LEVELS)
                              if points - exp < threshold <= points), "")
+        if kind == "checkin":
+            status = "completed" if coins or exp else "already_claimed"
+            receipts.record(db, scope, actor, kind, view.message_id, status,
+                            {"本次获得群币": coins, "本次好感经验": exp}, when=when)
         member = _member(db, scope, actor)
         return {"coins": coins, "exp": exp, "balance": member["balance"], "turns": turns, "level_up": level_up}
 
@@ -252,6 +261,9 @@ def offer(store, scope, actor, snapshot, count):
         db.execute("DELETE FROM growth_draw_offers WHERE expires<?", (now - 86400,))
         db.execute("INSERT INTO growth_draw_offers VALUES (?,?,?,?,?,?,?,?,?)",
                    (token, scope, actor, snapshot.pool, snapshot.up, count, cost, snapshot.version, now + 600))
+        receipts.record(db, scope, actor, "draw", "offer:" + token, "waiting",
+                        {"卡池": snapshot.pool, "抽数": count, "预计消耗群币": cost, "已扣群币": 0},
+                        deadline=now + 600, when=now)
     return token, cost, balance
 
 
@@ -295,6 +307,9 @@ def draw(store, scope, actor, order_id, snapshot, count, *, expected=None):
                   snapshot.chance, json.dumps(result, ensure_ascii=False), now)
         db.execute("INSERT INTO growth_draws VALUES (?,?,?,?,?,?,?,?,?,?,?)", record)
         _wallet(db, scope, actor, order_id, "draw", -cost, now)
+        receipts.record(db, scope, actor, "draw", order_id, "completed",
+                        {"卡池": snapshot.pool, "抽数": count, "已扣群币": cost,
+                         "查结果": "/抽卡记录"}, when=now)
         if any(item["rarity"] >= 5 for item in result):
             _badge(db, scope, actor, "rare", now, order_id)
         return dict(db.execute("SELECT * FROM growth_draws WHERE scope=? AND order_id=?",

@@ -13,6 +13,7 @@ from lib import media_gen
 from lib.button_spec import Btn
 
 from . import group_growth as growth, growth_collection as collection, growth_profiles as profiles
+from . import growth_receipts as receipts
 from .group_reply import GroupReply
 from .group_state import identity_for, scope_for
 
@@ -48,15 +49,19 @@ def _available(config, *, purchase=False):
 def _charge(store, scope, actor, event):
     with store.db() as db:
         db.execute("BEGIN IMMEDIATE")
-        _available(growth._config(db, scope), purchase=True)
-        record = db.execute("SELECT 1 FROM growth_ledger WHERE scope=? AND actor=? AND event=? AND kind='image'",
-                            (scope, actor, event)).fetchone()
-        if not record:
+        purchase = db.execute("SELECT amount FROM growth_ledger WHERE scope=? AND actor=? AND event=? AND kind='image'",
+                              (scope, actor, event)).fetchone()
+        if purchase:
+            price = -purchase["amount"]
+        else:
+            _available(growth._config(db, scope), purchase=True)
             price = _price()
             if growth._member(db, scope, actor)["balance"] < price:
                 raise ValueError(f"一次额外生图配额需 {price} 群币，余额不足")
             growth._wallet(db, scope, actor, event, "image", -price, time.time())
             _add_quota(db, scope, actor)
+        receipts.record(db, scope, actor, "quota", event, "completed",
+                        {"已扣群币": price, "追加生图配额": 1})
         return db.execute("SELECT balance FROM growth_quota WHERE scope=? AND actor=? AND resource='image'", (scope, actor)).fetchone()[0]
 
 
@@ -73,6 +78,19 @@ def _finish(store, ident, success):
             db.execute("UPDATE growth_media SET state=? WHERE id=?", ("ready" if success else "failed", ident))
             if not success:
                 _add_quota(db, row["scope"], row["actor"])
+            _job_receipt(db, row, "ready" if success else "failed")
+
+
+def _job_receipt(db, job, state):
+    if state == "running":
+        return receipts.record(db, job["scope"], job["actor"], "image", job["id"], "running",
+                               {"生图配额": "已预留 1 次"}, deadline=job["created"] + LEASE)
+    if state == "failed":
+        return receipts.record(db, job["scope"], job["actor"], "image", job["id"], "failed",
+                               {"生图配额": "已返还预留的 1 次配额"})
+    return receipts.record(db, job["scope"], job["actor"], "image", job["id"], "completed",
+                           {"生图配额": "已使用 1 次", "预览": "已生成"},
+                           deadline=job["created"] + PREVIEW_TTL)
 
 
 def _valid_image(path):
@@ -178,7 +196,9 @@ def _reserve(store, scope, actor, offer, owner):
             raise ValueError("没有追加生图配额，可先用 /群商店 兑换")
         db.execute("INSERT INTO growth_media VALUES (?,?,?,?,?,?,?,?,?)",
                    (offer["id"], scope, actor, owner, day, "running", str(output), offer["item"], now))
-        return dict(db.execute("SELECT * FROM growth_media WHERE id=?", (offer["id"],)).fetchone()), True
+        job = db.execute("SELECT * FROM growth_media WHERE id=?", (offer["id"],)).fetchone()
+        _job_receipt(db, job, "running")
+        return dict(job), True
 
 
 async def _generate(store, job, label, expanded, reference):
@@ -232,7 +252,8 @@ async def dispatch(view, sender, store, command, text):
             raise ValueError(f"如需兑换一次 {_price()} 币配额，请发送 /兑换生图 确认")
         balance = _charge(store, scope, actor, view.message_id)
         profiles.schedule(store, scope, actor)
-        await GroupReply("兑换成功", [f"当前可用配额 {balance} 次"]).send(sender)
+        handle = receipts.get_handle(store, scope, actor, "quota", view.message_id)
+        await receipts.send(store, handle, GroupReply("兑换成功", [f"当前可用配额 {balance} 次"]), sender)
         return
     if command in ("/立绘生成", "/生图"):
         _available(store.group(scope)["config"])
@@ -249,11 +270,14 @@ async def dispatch(view, sender, store, command, text):
             raise ValueError("请输入想创作的画面")
         expanded = await _expand(brief, anchored=bool(card_id))
         token = secrets.token_urlsafe(10)
+        deadline = time.time() + 900
         with store.db() as db:
             db.execute("DELETE FROM growth_media_offers WHERE expires<?", (time.time() - PREVIEW_TTL,))
             db.execute("INSERT INTO growth_media_offers VALUES (?,?,?,?,?,?,?)",
-                       (token, scope, actor, card_id, slot, expanded, time.time() + 900))
-        await _preview(sender, token, expanded)
+                       (token, scope, actor, card_id, slot, expanded, deadline))
+            handle = receipts.record(db, scope, actor, "image", token, "waiting",
+                                     {"预览": "等待本人确认", "生图配额": "尚未预留"}, deadline=deadline)
+        await _preview(store, handle, sender, token, expanded)
         return
     if command in ("/立绘改词", "/确认生图"):
         terms = text.split(maxsplit=1)
@@ -266,15 +290,20 @@ async def dispatch(view, sender, store, command, text):
             _offer_for(store, scope, actor, token)
             expanded = terms[1][:1000]
             updated = secrets.token_urlsafe(10)
+            deadline = time.time() + 900
             with store.db() as db:
                 db.execute("BEGIN IMMEDIATE")
                 if db.execute("SELECT 1 FROM growth_media WHERE id=?", (token,)).fetchone():
                     raise ValueError("该作业已提交，请发起新的预览")
                 if not db.execute("""UPDATE growth_media_offers SET id=?,prompt=?,expires=?
                     WHERE id=? AND scope=? AND actor=? AND expires>=?""",
-                    (updated, expanded, time.time() + 900, token, scope, actor, time.time())).rowcount:
+                    (updated, expanded, deadline, token, scope, actor, time.time())).rowcount:
                     raise ValueError("这份生图预览已被更新")
-            await _preview(sender, updated, expanded)
+                receipts.record(db, scope, actor, "image", token, "superseded",
+                                {"预览": "提示词已更新，请使用新版预览"})
+                handle = receipts.record(db, scope, actor, "image", updated, "waiting",
+                                         {"预览": "等待本人确认", "生图配额": "尚未预留"}, deadline=deadline)
+            await _preview(store, handle, sender, updated, expanded)
             return
         job = _job_for(store, scope, actor, token)
         if job:
@@ -311,25 +340,39 @@ async def dispatch(view, sender, store, command, text):
         raise ValueError("未知生图命令")
 
 
-async def _preview(sender, token, prompt):
+async def _preview(store, handle, sender, token, prompt):
     confirm = f"/确认生图 {token}"
-    await GroupReply("图生图预览", [prompt, confirm, f"/立绘改词 {token} 新提示词"],
-                     [[Btn("确认生图", confirm, reply=True)]]).send(sender)
+    reply = GroupReply("图生图预览", [prompt, confirm, f"/立绘改词 {token} 新提示词"],
+                       [[Btn("确认生图", confirm, reply=True)]])
+    await receipts.send(store, handle, reply, sender)
 
 
 async def _deliver(store, sender, job):
     token = job["id"]
-    if job["state"] == "failed":
-        await GroupReply("生成未完成", ["已返还预留配额"]).send(sender)
-    elif job["state"] == "running":
-        await GroupReply("生图已排队", [f"/立绘结果 {token}"]).send(sender)
-    elif time.time() - job["created"] > PREVIEW_TTL:
+    # Read the current phase before attaching a delivery attempt. A late queued
+    # message may not update a receipt that has already moved to a final phase.
+    with store.db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        job = db.execute("SELECT * FROM growth_media WHERE id=? AND scope=? AND actor=?",
+                         (token, job["scope"], job["actor"])).fetchone()
+        if job is None:
+            return
+        state = job["state"]
+        handle = _job_receipt(db, job, state)
+    if state == "failed":
+        reply = GroupReply("生成未完成", ["已返还预留配额"])
+    elif state == "running":
+        reply = GroupReply("生图已排队", [f"/立绘结果 {token}"])
+    elif state == "expired" or time.time() - job["created"] > PREVIEW_TTL:
         await GroupReply("预览已过期").send(sender)
+        return
     else:
         if store.group(job["scope"])["config"]["features"].get("image", True):
-            await profiles.send_picture(sender, job["path"], "立绘预览")
+            outcome = await profiles.send_picture_status(sender, job["path"], "立绘预览")
+            receipts.delivered(store, handle, outcome, image=True)
         lines = [f"/立绘结果 {token}"]
         if job["item"]:
             lines.insert(0, f"/保存立绘 {token} 1|2|3 [替换]")
-        await GroupReply("图片已生成", lines).send(sender)
+        reply = GroupReply("图片已生成", lines)
+    await receipts.send(store, handle, reply, sender)
 

@@ -5,6 +5,7 @@ import json
 from lib.button_spec import Btn
 
 from . import group_growth as growth, growth_gacha, growth_collection as collection, growth_profiles as profiles
+from . import growth_receipts as receipts
 from .group_reply import GroupReply
 from .group_state import identity_for, scope_for
 
@@ -35,8 +36,9 @@ async def recruit(view, sender, store, pool, up, count, *, confirm=False, token=
             command = f"/确认抽卡 {ident}"
             title = f"{banner.pool} · {count} 抽"
             lines = [f"需 {cost} 群币，当前 {balance} 群币", f"UP {banner.up}" if banner.up else "", command]
-            return await GroupReply(title, [line for line in lines if line],
-                                    [[Btn("确认抽卡", command, reply=True)]]).send(sender)
+            handle = receipts.get_handle(store, scope, actor, "draw", "offer:" + ident)
+            reply = GroupReply(title, [line for line in lines if line], [[Btn("确认抽卡", command, reply=True)]])
+            return await receipts.send(store, handle, reply, sender)
         store.identity(view)
         record = growth.draw(store, scope, actor, order, banner, count, expected=expected)
     try:
@@ -53,7 +55,15 @@ async def recruit(view, sender, store, pool, up, count, *, confirm=False, token=
         except Exception:
             # Animation is optional; the receipt is always recoverable.
             pass
-    return await GroupReply("抽卡结果", draw_lines(record)).send(sender)
+    handle = receipts.get_handle(store, scope, actor, "draw", order)
+    if handle is None:
+        with store.db() as db:
+            # Replays can originate from orders committed before structured receipts.
+            handle = receipts.record(db, scope, actor, "draw", order, "completed",
+                                     {"卡池": record["pool"], "抽数": len(json.loads(record["result"])),
+                                      "已扣群币": record["cost"], "查结果": "/抽卡记录"},
+                                     when=record["created"])
+    return await receipts.send(store, handle, GroupReply("抽卡结果", draw_lines(record)), sender)
 
 
 async def lookup_tool(nickname=""):
@@ -70,11 +80,15 @@ async def recruit_tool(pool, count=1, up=""):
     run = current_group_run.get()
     if not run or run.autonomous or not run.valid():
         return "请由群成员在原群明确召唤机器人发起抽卡。"
+    store = get_store()
     try:
-        await recruit(run.growth_view, run.growth_sender, get_store(), pool, up, count, confirm=True)
+        outcome = await recruit(run.growth_view, run.growth_sender, store, pool, up, count, confirm=True)
     except ValueError as exc:
+        receipts.record_rejection(store, run.growth_view, "draw", exc)
         return str(exc)
-    return "已发送预览，请用户核对币数并亲自确认。"
+    if outcome == "sent":
+        return "QQ 接口已确认发送抽卡预览，请用户核对币数并亲自确认。业务尚未扣币。"
+    return "抽卡预览已建立，未确认送达。业务尚未扣币。"
 
 
 async def collection_command(store, view, sender, command, text):
@@ -137,6 +151,7 @@ async def dispatch(view, sender, store, command, text):
     if command == "/群签到":
         award = growth.reward(store, view, "checkin")
         profiles.schedule(store, scope, actor)
+        receipt = receipts.get_handle(store, scope, actor, "checkin", view.message_id)
         if not award:
             reply = GroupReply("本群签到暂未启用")
         elif award.get("coins") or award.get("exp"):
@@ -147,6 +162,8 @@ async def dispatch(view, sender, store, command, text):
             reply = GroupReply("今日签到成功", [line for line in lines if line])
         else:
             reply = GroupReply("今天已经签到")
+        await receipts.send(store, receipt, reply, sender)
+        return
     elif command == "/群好感":
         persona = store.group(scope)["config"]["persona"]
         level, title, exp, following = growth.relationship(store, scope, actor, persona)
@@ -180,8 +197,9 @@ async def dispatch(view, sender, store, command, text):
         await profiles.preview_edit(store, view, sender, text)
         return
     elif command == "/发布主页":
-        profiles.publish(store, view, text)
-        reply = GroupReply("主页已发布", ["发送 /主页 查看"])
+        handle = profiles.publish(store, view, text)
+        await receipts.send(store, handle, GroupReply("主页已发布", ["发送 /主页 查看"]), sender)
+        return
     elif command == "/群榜":
         await profiles.rank(store, view, sender, text)
         return

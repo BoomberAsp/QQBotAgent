@@ -203,3 +203,170 @@ def test_official_group_decode_preserves_avatar_in_both_event_modes():
         assert view.sender_avatar == url
         assert view.sender_name == "小林"
 
+
+@pytest.mark.asyncio
+async def test_checkin_receipt_survives_send_failure_and_scope_isolation(group, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from agent import growth_commands, growth_receipts, group_runtime
+
+    store, scope, view, actor = group
+    monkeypatch.setattr(growth_profiles, "schedule", lambda *_: None)
+    sender = SimpleNamespace(send_group_text=AsyncMock(return_value="failed"))
+    await growth_commands.dispatch(view, sender, store, "/群签到", "")
+    first = growth_receipts.query(store, scope, actor, "签到")[0]
+    assert first["业务状态"] == "已完成"
+    assert first["业务摘要"] == {"本次获得群币": 10, "本次好感经验": 5}
+    assert first["回执投递"] == "发送失败或被丢弃"
+    ref = first["回执引用"]
+    assert not growth_receipts.query(store, scope, identity_for(replace(view, user_id="another")), ref=ref)
+    assert not growth_receipts.query(store, scope_for(replace(view, group_id="another")), actor, ref=ref)
+
+    monkeypatch.setattr(group_runtime, "get_store", lambda: store)
+    run = SimpleNamespace(growth_view=view, autonomous=False, valid=lambda: True)
+    absent_context = growth_receipts.lookup_tool("签到")
+    assert "原群" in absent_context
+    context = group_runtime.current_group_run.set(run)
+    try:
+        assert json.loads(growth_receipts.lookup_tool("签到", ref))[0] == first
+        assert growth.profile(store, scope, actor)["balance"] == 10
+        run.autonomous = True
+        assert "原群" in growth_receipts.lookup_tool("签到", ref)
+    finally:
+        group_runtime.current_group_run.reset(context)
+
+    sender.send_group_text.return_value = "sent"
+    await growth_commands.dispatch(replace(view, message_id="repeat"), sender, store, "/群签到", "")
+    assert growth_receipts.query(store, scope, actor, "签到")[0]["业务状态"] == "今日已领取"
+
+
+@pytest.mark.asyncio
+async def test_draw_receipt_separates_preview_and_committed_order(group, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from agent import growth_commands, growth_receipts
+
+    store, scope, view, actor = group
+    store.configure(scope, features={"wallet": True, "gacha": True, "image": False})
+    growth.reward(store, view, "checkin", when=WHEN)
+    card = dict(id="private_card", name="角色", kind="character", rarity=5, art="a" * 64)
+    banner = growth_gacha.Snapshot("常规招募", "", "test", 1., (card,), (1.,))
+    monkeypatch.setattr(growth_gacha, "snapshot", lambda *_: banner)
+    monkeypatch.setattr(growth_profiles, "schedule", lambda *_: None)
+    sender = SimpleNamespace(send_group_text=AsyncMock(return_value="sent"))
+    await growth_commands.recruit(view, sender, store, "常规招募", "", 1, confirm=True)
+    preview = growth_receipts.query(store, scope, actor, "抽卡")[0]
+    assert preview["业务状态"] == "等待本人确认"
+    assert preview["业务摘要"]["已扣群币"] == 0
+    assert preview["回执投递"] == "QQ 接口已确认发送"
+    token = sender.send_group_text.call_args.args[0].split("/确认抽卡 ")[-1].strip()
+    assert token and token not in json.dumps(preview, ensure_ascii=False)
+    stale = growth_receipts.get_handle(store, scope, actor, "draw", "offer:" + token)
+
+    sender.send_group_text.return_value = "failed"
+    await growth_commands.recruit(replace(view, message_id="confirm"), sender, store, "", "", 0, token=token)
+    growth_receipts.delivered(store, stale, "sent")
+    result = growth_receipts.query(store, scope, actor, "抽卡", preview["回执引用"])[0]
+    assert result["业务状态"] == "已完成"
+    assert result["业务摘要"]["已扣群币"] == 1
+    assert result["回执投递"] == "发送失败或被丢弃"
+    assert growth.profile(store, scope, actor)["balance"] == 9
+    assert len(growth.history(store, scope, actor)) == 1
+
+    sender.send_group_text.return_value = "sent"
+    await growth_commands.recruit(replace(view, message_id="retry"), sender, store, "", "", 0, token=token)
+    assert growth_receipts.query(store, scope, actor, "抽卡")[0]["回执投递"] == "QQ 接口已确认发送"
+    assert len(growth.history(store, scope, actor)) == 1
+
+
+@pytest.mark.asyncio
+async def test_publish_receipt_and_quota_purchase_record_unknown_and_confirmed_delivery(group, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from agent import growth_commands, growth_receipts
+
+    store, scope, view, actor = group
+    monkeypatch.setattr(growth_profiles, "schedule", lambda *_: None)
+    monkeypatch.setattr(growth_media.media_gen, "is_image_available", lambda: True)
+    monkeypatch.setenv("GROWTH_IMAGE_PRICE", "35")
+    growth.reward(store, view, "checkin", when=WHEN)
+    with store.db() as db:
+        growth._wallet(db, scope, actor, "test-funding", "test", 40, WHEN)
+    _, _, token = growth_profiles._edit_layout(store, view, "徽章 1 初次报到")
+    sender = SimpleNamespace(send_group_text=AsyncMock(return_value="uncertain"))
+    await growth_commands.dispatch(replace(view, message_id="publish"), sender, store, "/发布主页", token)
+    row = growth_receipts.query(store, scope, actor, "发布主页")[0]
+    assert row["业务状态"] == "已完成" and row["回执投递"] == "送达情况未确认"
+    assert row["业务摘要"]["主页布局"] == "已发布"
+    assert token not in json.dumps(row, ensure_ascii=False)
+    assert growth.profile(store, scope, actor)["badges_layout"][0] == "checkin"
+
+    sender.send_group_text.return_value = "sent"
+    purchase = replace(view, message_id="buy")
+    await growth_media.dispatch(purchase, sender, store, "/兑换生图", "确认")
+    await growth_media.dispatch(purchase, sender, store, "/兑换生图", "确认")
+    row = growth_receipts.query(store, scope, actor, "兑换配额")[0]
+    assert row["业务状态"] == "已完成"
+    assert row["业务摘要"] == {"已扣群币": 35, "追加生图配额": 1}
+    assert row["回执投递"] == "QQ 接口已确认发送"
+    assert growth.profile(store, scope, actor)["balance"] == 15
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("final_state", ["ready", "failed"])
+async def test_image_receipt_reports_final_phase_independent_of_late_queue_notice(group, monkeypatch, final_state):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from agent import growth_receipts
+
+    store, scope, view, actor = group
+    monkeypatch.setattr(growth_media.media_gen, "is_image_available", lambda: True)
+    with store.db() as db:
+        growth_media._add_quota(db, scope, actor)
+        db.execute("INSERT INTO growth_media_offers VALUES (?,?,?,?,?,?,?)",
+                   ("secret-confirmation-token", scope, actor, "", 0, "private prompt", 4102444800))
+    offer = growth_media._offer_for(store, scope, actor, "secret-confirmation-token")
+    job, _ = growth_media._reserve(store, scope, actor, offer, actor)
+    running = growth_receipts.get_handle(store, scope, actor, "image", job["id"])
+    sender = SimpleNamespace(send_group_text=AsyncMock(return_value="sent"),
+                             send_group_reply_image=AsyncMock(return_value="failed"))
+    pending = growth_receipts.query(store, scope, actor, "生图")[0]
+    assert pending["业务状态"] == "处理中"
+    await growth_media._deliver(store, sender, job)
+    growth_media._finish(store, job["id"], final_state == "ready")
+    growth_receipts.delivered(store, running, "sent")
+    current = growth_receipts.query(store, scope, actor, "生图")[0]
+    assert current["回执引用"] == pending["回执引用"]
+    assert current["回执投递"] == "尚未确认发送"
+    assert current["业务状态"] == ("已完成" if final_state == "ready" else "执行失败")
+    assert "secret-confirmation-token" not in json.dumps(current, ensure_ascii=False)
+    assert "private prompt" not in json.dumps(current, ensure_ascii=False)
+    await growth_media._deliver(store, sender, job)
+    final = growth_receipts.query(store, scope, actor, "生图")[0]
+    assert final["回执投递"] == "QQ 接口已确认发送"
+    if final_state == "ready":
+        assert final["图片投递"] == "发送失败或被丢弃"
+    else:
+        assert "返还" in final["业务摘要"]["生图配额"]
+
+
+@pytest.mark.asyncio
+async def test_rejected_receipt_keeps_raw_confirmation_out_of_summary(group):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from agent import growth_receipts
+    from agent.group_reply import GroupReply
+
+    store, scope, view, actor = group
+    sender = SimpleNamespace(send_group_text=AsyncMock(return_value="sent"))
+    text = "确认码 opaque-secret or other private material"
+    await growth_receipts.reject(store, view, "draw", GroupReply("未执行"), sender, ValueError(text))
+    result = growth_receipts.query(store, scope, actor, "抽卡")[0]
+    assert result["业务状态"] == "未执行"
+    assert text not in json.dumps(result, ensure_ascii=False)
+

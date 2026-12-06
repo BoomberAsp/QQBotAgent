@@ -508,11 +508,25 @@ def _build_tool_registry() -> ToolRegistry:
     )
 
     from .growth_commands import lookup_tool, recruit_tool
+    from .growth_receipts import lookup_tool as growth_receipt_tool
+
+    registry.register(
+        "group_growth_receipt", growth_receipt_tool,
+        "在原群只读查询当前成员自己的养成回执。用户问签到、抽卡扣币、发布主页、兑换配额或生图是否完成时使用。"
+        "分别返回业务状态和 QQ 投递状态。可查最近回执或按回执引用查。此工具不执行命令，也不重试付款、发图或作业。",
+        {"type": "object", "properties": {
+            "operation": {"type": "string", "enum": ["签到", "抽卡", "发布主页", "兑换配额", "生图"]},
+            "ref": {"type": "string", "description": "可选，之前查询返回的回执引用，和确认码不同。"},
+        }},
+    )
 
     registry.register(
         "group_growth_profile", lookup_tool,
-        "查看当前群里某位成员的公开主页。只有群主页查询使用，支持成员昵称或用户明确 @ 的目标。",
-        {"type": "object", "properties": {"nickname": {"type": "string"}}},
+        "查看当前群成员的公开群主页（也称机器人个人主页或徽章墙），展示头像、群币、徽章和立绘。"
+        "用于群主页查询。工作区文件、磁盘配额和个人设置应按私聊的系统信息流程处理。",
+        {"type": "object", "properties": {"nickname": {
+            "type": "string", "description": "群成员昵称，查看自己时留空。用户真实 @ 的目标优先。"
+        }}},
     )
     registry.register(
         "group_growth_recruit", recruit_tool,
@@ -2066,9 +2080,9 @@ _tool_registry.register(
     "get_user_info", _get_user_info,
     "获取当前用户的系统信息，包括：权限级别、特殊会话列表、工作区用量与目录快照"
     "（含 repos 仓库清单、uploads 文件清单）、可用工具范围、代码执行限制（如有）。"
-    "当用户询问「我的设置」「我的权限」「我的工作区」「查看工作区」「工作区里有什么」"
-    "「我的会话」「我能用什么工具」或类似用户自身信息相关问题时，应调用此工具。"
-    "此工具返回结构化系统数据，可避免 LLM 在系统信息类问题上浪费推理 token。",
+    "用于私聊的系统信息查询，例如「我的设置」「我的权限」「我的工作区」「查看工作区」"
+    "「工作区里有什么」「我的会话」或「我能用什么工具」。"
+    "机器人个人主页、徽章墙和群币属于群养成，提醒用户回到对应群使用 /主页。",
     {"type": "object", "properties": {}, "required": []},
 )
 

@@ -299,11 +299,28 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         for name in ('_locks','_buffers','_follow','_jobs','_confirmations'):
             getattr(runtime,name).clear()
 
+    async def test_group_growth_help_lists_all_commands(self):
+        from agent.group_commands import GROWTH_COMMANDS
+
+        request = view(message='growth-help-index')
+        request.text = '/群帮助'
+        await runtime.run_group_turn(request, self.sender)
+        self.assertIn('/群帮助 养成', self.sender.send_group_text.await_args.args[0])
+
+        request = view(message='growth-help-section')
+        request.text = '/群帮助 养成'
+        await runtime.run_group_turn(request, self.sender)
+        help_text = self.sender.send_group_text.await_args.args[0]
+        for command in GROWTH_COMMANDS:
+            self.assertIn(command.name + ' ' + command.usage, help_text)
+        self.assertIn('/群功能 群币|群好感 开|关', help_text)
+
     async def test_members_share_only_group_history_and_dedup(self):
         await runtime.run_group_turn(view(),self.sender)
         await runtime.run_group_turn(view(user='b',message='n'),self.sender)
         self.assertEqual(len(self.calls[1].history),2)
         self.assertNotIn('read_file',self.calls[1].tools)
+        self.assertIn('group_growth_receipt', self.calls[1].tools)
         await runtime.run_group_turn(view(user='b',message='n'),self.sender)
         self.assertEqual(len(self.calls),2)
         await runtime.run_group_turn(view(group='other',message='x'),self.sender)
