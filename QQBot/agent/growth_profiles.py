@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 _jobs = {}
 RANKS = {"余额": "持有群币", "累计": "累计获得群币", "好感": "好感经验",
          "收藏": "抽卡收藏", "好运": "抽卡好运"}
+RANK_SWITCH_CATEGORIES = ("余额", "累计", "好感", "收藏")
 
 
 def observe(store, view):
@@ -155,12 +156,14 @@ async def send_profile(store, view, sender, target):
     slots = getattr(sender, "group_reply_slots", None)
     if (cache is not None and store.group(scope)["config"]["features"].get("image", True)
             and (not isinstance(slots, int) or slots >= 2)):
-        if task and (not cache.is_file() or _read_version(meta) < 0):
+        if task and (not cache.is_file() or _read_version(meta) < info["profile_cache_min"]):
             try:
                 await asyncio.wait_for(asyncio.shield(task), timeout=4)
             except asyncio.TimeoutError:
                 pass  # The refresh continues for the next request.
-        if cache.is_file() and _read_version(meta) >= 0 and await send_picture(sender, cache, "群主页"):
+        current = growth.profile(store, scope, target)
+        if (current and cache.is_file() and _read_version(meta) >= current["profile_cache_min"]
+                and await send_picture(sender, cache, "群主页")):
             await GroupReply("主页操作", rows=[actions], command_fallback=True).send(sender)
             return
     layout = [growth.BADGES[badge][0] for badge in info["badges_layout"] if badge in growth.BADGES]
@@ -239,7 +242,7 @@ def _edit_layout(store, view, args):
     with store.db() as db:
         pending = db.execute("SELECT * FROM growth_edits WHERE scope=? AND actor=? AND expires>=?",
                              (scope, actor, time.time())).fetchone()
-    if pending:
+    if pending and pending["layout_version"] == info["layout_version"]:
         badges, art = json.loads(pending["badges"]), json.loads(pending["art"])
     owner = store.resolve(actor)["canonical"]
     if kind == "徽章" and 0 <= position < 9:
@@ -273,9 +276,10 @@ def _edit_layout(store, view, args):
         raise ValueError("徽章格位为 1 至 9，立绘展区请使用 1 号画框")
     token = secrets.token_urlsafe(10)
     with store.db() as db:
-        db.execute("INSERT OR REPLACE INTO growth_edits VALUES (?,?,?,?,?,?)",
+        db.execute("""INSERT OR REPLACE INTO growth_edits
+            (scope,actor,token,badges,art,expires,layout_version) VALUES (?,?,?,?,?,?,?)""",
                    (scope, actor, token, json.dumps(badges, ensure_ascii=False),
-                    json.dumps(art, ensure_ascii=False), time.time() + 600))
+                    json.dumps(art, ensure_ascii=False), time.time() + 600, info["layout_version"]))
     info["badges_layout"], info["art_layout"] = badges, art
     return owner, info, token
 
@@ -284,9 +288,23 @@ async def preview_edit(store, view, sender, args):
     if not args:
         info = growth.profile(store, scope_for(view), identity_for(view))
         names = "、".join(growth.BADGES[k][0] for k in (info or {}).get("badges", {})) or "暂无"
-        await GroupReply("编辑主页", [f"已获徽章 {names}", "/主页编辑 徽章 1 徽章名",
-            "/主页编辑 立绘 1 藏品名称 0 完整", "主页展示 1 幅立绘。原画用 0，个人图用 1 至 3，可选 完整 或 裁切 50 20",
-            "将徽章名或藏品名称换成 清空 可清除所选展位"]).send(sender)
+        from . import profile_editor
+
+        lines = [f"已获徽章 {names}", "/主页编辑 徽章 1 徽章名",
+                 "/主页编辑 立绘 1 藏品名称 0 完整", "主页展示 1 幅立绘。原画用 0，个人图用 1 至 3，可选 完整 或 裁切 50 20",
+                 "将徽章名或藏品名称换成 清空 可清除所选展位"]
+        actions = []
+        if origin := profile_editor.editor_origin():
+            try:
+                url = await asyncio.to_thread(profile_editor.issue_link, store, view, origin)
+            except profile_editor.Unauthorized as exc:
+                raise ValueError(str(exc)) from exc
+            lines.insert(0, "打开编辑器后，在这个群里发送网页给出的授权命令。")
+            if url.startswith("https://"):
+                actions = [[Btn("网页编辑", url, action="url")]]
+            else:
+                lines.insert(1, url)
+        await GroupReply("编辑主页", lines, actions, command_fallback=bool(actions)).send(sender)
         return
     owner, info, token = _edit_layout(store, view, args)
     command = f"/发布主页 {token}"
@@ -312,6 +330,21 @@ async def preview_edit(store, view, sender, args):
     await GroupReply("主页预览", [*names, portrait, command], [[Btn("发布主页", command, reply=True)]]).send(sender)
 
 
+class LayoutConflict(ValueError):
+    pass
+
+
+def commit_layout(db, scope, actor, token, version, badges, art):
+    changed = db.execute("""UPDATE growth_members SET badges_layout=?,art_layout=?,
+        layout_version=layout_version+1,profile_version=profile_version+1
+        WHERE scope=? AND actor=? AND layout_version=?""",
+        (json.dumps(badges, ensure_ascii=False), json.dumps(art, ensure_ascii=False), scope, actor, version))
+    if not changed.rowcount:
+        raise LayoutConflict("主页布局已在另一端发布，请重新载入后编辑。")
+    return receipts.record(db, scope, actor, "profile", token, "completed",
+                           {"主页布局": "已发布", "查看方式": "/主页", "主页图片": "缓存由后台刷新"})
+
+
 def publish(store, view, token):
     scope, actor = scope_for(view), identity_for(view)
     with store.db() as db:
@@ -323,13 +356,9 @@ def publish(store, view, token):
                              (scope, actor, token, time.time())).fetchone()
         if not pending:
             raise ValueError("预览已过期或不属于本人")
-        db.execute("UPDATE growth_members SET badges_layout=?,art_layout=? WHERE scope=? AND actor=?",
-                   (pending["badges"], pending["art"], scope, actor))
+        handle = commit_layout(db, scope, actor, token, pending["layout_version"],
+                               json.loads(pending["badges"]), json.loads(pending["art"]))
         db.execute("DELETE FROM growth_edits WHERE scope=? AND actor=?", (scope, actor))
-        growth.touch(db, scope, actor)
-        handle = receipts.record(db, scope, actor, "profile", token, "completed",
-                                 {"主页布局": "已发布", "查看方式": "/主页",
-                                  "主页图片": "缓存由后台刷新"})
     schedule(store, scope, actor)
     return handle
 
@@ -350,7 +379,7 @@ def invalidate_art(store, owner, ident, slot, *, clear=False):
             if clear:
                 for pos in positions:
                     layout[pos] = None
-                db.execute("UPDATE growth_members SET art_layout=? WHERE scope=? AND actor=?",
+                db.execute("UPDATE growth_members SET art_layout=?,layout_version=layout_version+1 WHERE scope=? AND actor=?",
                            (json.dumps(layout), scope, actor))
                 db.execute("DELETE FROM growth_edits WHERE scope=? AND actor=?", (scope, actor))
             growth.touch(db, scope, actor)
@@ -433,12 +462,17 @@ async def rank(store, view, sender, args):
         value = (f"{score:.1f} · {extra}" if category == "好运" else
                  f"{score} 分 · {extra}" if category == "收藏" else extra)
         rows.append((position, name, avatar, value))
-    if config["features"].get("image", True) and rows and await _send_ranking(store, sender, title, rows):
-        if own is not None:
-            await GroupReply(f"你的本群排名为第 {own} 位").send(sender)
+    buttons = []
+    if category in RANK_SWITCH_CATEGORIES:
+        buttons = [[Btn(f"{other}榜", f"/群榜 {other}", reply=True)
+                    for other in RANK_SWITCH_CATEGORIES if other != category]]
+    message = f"你的本群排名为第 {own} 位" if own is not None else "你暂未上榜"
+    slots = getattr(sender, "group_reply_slots", None)
+    if (rows and config["features"].get("image", True)
+            and (not isinstance(slots, int) or slots >= 2)
+            and await _send_ranking(store, sender, title, rows)):
+        await GroupReply(message, rows=buttons, command_fallback=bool(buttons)).send(sender)
         return
-    lines = [f"{number}. {name} · {value}" for number, name, _, value in rows]
-    if own is not None:
-        lines.append(f"你的排名 第 {own} 位")
-    await GroupReply(title, lines or ["暂无上榜记录"]).send(sender)
+    lines = [f"{number}. {name} · {value}" for number, name, _, value in rows] or ["本页暂无上榜记录"]
+    await GroupReply(title, [*lines, message], buttons, command_fallback=bool(buttons)).send(sender)
 

@@ -37,6 +37,8 @@ def init(db):
         earned INTEGER NOT NULL DEFAULT 0,
         badges_layout TEXT NOT NULL DEFAULT '[]', art_layout TEXT NOT NULL DEFAULT '[]',
         profile_version INTEGER NOT NULL DEFAULT 0,
+        layout_version INTEGER NOT NULL DEFAULT 0,
+        profile_cache_min INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(scope, actor)
     );
     CREATE INDEX IF NOT EXISTS growth_member_names ON growth_members(scope, name);
@@ -75,8 +77,29 @@ def init(db):
     );
     CREATE TABLE IF NOT EXISTS growth_edits (
         scope TEXT, actor TEXT, token TEXT, badges TEXT, art TEXT, expires REAL,
+        layout_version INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(scope, actor)
     );
+    CREATE TABLE IF NOT EXISTS growth_editor_links (
+        id TEXT PRIMARY KEY, scope TEXT NOT NULL, actor TEXT NOT NULL, owner TEXT NOT NULL,
+        identity_revision INTEGER NOT NULL, expires REAL NOT NULL, claimed INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS growth_editor_sessions (
+        token TEXT PRIMARY KEY, link TEXT NOT NULL, code TEXT UNIQUE,
+        approved INTEGER NOT NULL DEFAULT 0, expires REAL NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS growth_editor_sessions_link ON growth_editor_sessions(link, expires);
+    CREATE TABLE IF NOT EXISTS growth_editor_drafts (
+        scope TEXT NOT NULL, actor TEXT NOT NULL, token TEXT NOT NULL,
+        layout_version INTEGER NOT NULL, draft TEXT NOT NULL, owner TEXT NOT NULL,
+        PRIMARY KEY(scope, actor)
+    );
+    CREATE TABLE IF NOT EXISTS growth_editor_uploads (
+        id TEXT PRIMARY KEY, scope TEXT NOT NULL, actor TEXT NOT NULL, owner TEXT NOT NULL,
+        item TEXT NOT NULL, name TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '', created REAL NOT NULL, reviewed REAL
+    );
+    CREATE INDEX IF NOT EXISTS growth_editor_uploads_scope ON growth_editor_uploads(scope, actor, created);
     CREATE TABLE IF NOT EXISTS growth_quota (
         scope TEXT, actor TEXT, resource TEXT NOT NULL CHECK(resource IN ('image','video')),
         balance INTEGER NOT NULL DEFAULT 0 CHECK(balance >= 0),
@@ -94,6 +117,15 @@ def init(db):
     CREATE INDEX IF NOT EXISTS growth_media_owner_day ON growth_media(owner, day, state);
     """)
     receipts.init(db)
+    db.execute("BEGIN IMMEDIATE")
+    members = {row[1] for row in db.execute("PRAGMA table_info(growth_members)")}
+    if "layout_version" not in members:
+        db.execute("ALTER TABLE growth_members ADD COLUMN layout_version INTEGER NOT NULL DEFAULT 0")
+    if "profile_cache_min" not in members:
+        db.execute("ALTER TABLE growth_members ADD COLUMN profile_cache_min INTEGER NOT NULL DEFAULT 0")
+    if "layout_version" not in {row[1] for row in db.execute("PRAGMA table_info(growth_edits)")}:
+        db.execute("ALTER TABLE growth_edits ADD COLUMN layout_version INTEGER NOT NULL DEFAULT 0")
+    db.commit()
 
 
 def _config(db, scope):

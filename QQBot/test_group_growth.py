@@ -320,6 +320,52 @@ def test_profile_renders_all_current_achievement_images(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_rank_switch_buttons_follow_the_snapshot(group, monkeypatch):
+    store, _, view, actor = group
+    monkeypatch.setattr(growth_profiles, "scores", lambda *_: [(actor, {"name": "小林"}, 16, "16")])
+    order = []
+
+    async def image(_out):
+        order.append("snapshot")
+        return "sent"
+
+    async def keyboard(*_args, **_kwargs):
+        order.append("ranking")
+        return "sent"
+
+    sender = SimpleNamespace(send_group_reply_image=AsyncMock(side_effect=image),
+                             send_group_keyboard=AsyncMock(side_effect=keyboard), group_reply_slots=5)
+    ranks = ("余额", "累计", "好感", "收藏")
+    for current in ranks:
+        order.clear()
+        await growth_profiles.rank(store, view, sender, current)
+        assert order == ["snapshot", "ranking"]
+        sent = sender.send_group_keyboard.await_args
+        assert "你的本群排名为第 1 位" in sent.args[0]
+        expected = [f"/群榜 {name}" for name in ranks if name != current]
+        assert [button.data for button in sent.args[1][0]] == expected
+        assert all(command in sent.kwargs["fallback_markdown"] for command in expected)
+
+
+@pytest.mark.asyncio
+async def test_rank_keeps_navigation_for_empty_results_and_one_reply_slot(group, monkeypatch):
+    store, _, view, _ = group
+    monkeypatch.setattr(growth_profiles, "scores", lambda *_: [("other", {"name": "群友"}, 29, "29")])
+    sender = SimpleNamespace(send_group_reply_image=AsyncMock(return_value="sent"),
+                             send_group_text=AsyncMock(return_value="sent"), group_reply_slots=1)
+    await growth_profiles.rank(store, view, sender, "好感")
+    text = sender.send_group_text.await_args.args[0]
+    assert "群友" in text and "你暂未上榜" in text
+    assert all(f"/群榜 {category}" in text for category in ("余额", "累计", "收藏"))
+    sender.send_group_reply_image.assert_not_awaited()
+
+    monkeypatch.setattr(growth_profiles, "scores", lambda *_: [])
+    await growth_profiles.rank(store, view, sender, "收藏")
+    assert "本页暂无上榜记录" in sender.send_group_text.await_args.args[0]
+    assert "/群榜 好感" in sender.send_group_text.await_args.args[0]
+
+
+@pytest.mark.asyncio
 async def test_collection_buttons_keep_kind_and_rarity_on_page_turn(group, monkeypatch):
     from agent.growth_commands import collection_command
 

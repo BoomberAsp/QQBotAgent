@@ -6,6 +6,8 @@ from pathlib import Path
 
 from PIL import Image
 
+from lib.paths import user_data_root
+
 from .durable import atomic_json, locked
 
 ART_ID = re.compile(r"[a-f0-9]{64}")
@@ -14,9 +16,7 @@ ELEMENT_ORDER = {element: index for index, element in enumerate("光暗水火木
 
 
 def user_home(owner):
-    from .turn import _USER_DATA_ROOT
-
-    return Path(_USER_DATA_ROOT) / hashlib.sha256(owner.encode()).hexdigest()
+    return Path(user_data_root()) / hashlib.sha256(owner.encode()).hexdigest()
 
 
 def item_key(item):
@@ -105,7 +105,7 @@ class SlotOccupied(ValueError):
 
 
 def set_variant(owner, key, slot, *, source=None, name="", cover=False, delete=False,
-                allow_replace=False, expected_revision=""):
+                allow_replace=False, expected_revision="", reviewed_upload=None):
     if slot not in (1, 2, 3) and not (cover and slot == 0):
         raise ValueError("请选择 1 至 3 号立绘槽位，原画封面使用 0")
     index = user_home(owner) / "collection" / "variants.json"
@@ -135,12 +135,15 @@ def set_variant(owner, key, slot, *, source=None, name="", cover=False, delete=F
                         with Image.open(source) as image:
                             if image.width * image.height > 20_000_000:
                                 raise ValueError("图片尺寸超过个人立绘上限")
-                            image.convert("RGB").save(temp, format="PNG")
+                            mode = "RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB"
+                            image.convert(mode).save(temp, format="PNG")
                         temp.close()
                         path.replace(target)
                     finally:
                         path.unlink(missing_ok=True)
             slots[k] = {"art": digest, "name": name or f"作品 {slot}"}
+            if reviewed_upload:
+                slots[k]["reviewed_upload"] = reviewed_upload
         elif k not in slots and not (cover and slot == 0):
             raise ValueError("这个立绘槽位为空")
         elif delete:
@@ -165,6 +168,11 @@ def image_for(store, owner, key, card, slot=0):
     if slot:
         variant = variants(owner, key).get("slots", {}).get(str(slot), {})
         ident = variant.get("art", "")
+        if upload_id := variant.get("reviewed_upload"):
+            with store.db() as db:
+                if not db.execute("""SELECT 1 FROM growth_editor_uploads
+                    WHERE id=? AND owner=? AND item=? AND state='approved'""", (upload_id, owner, key)).fetchone():
+                    return None
         root = user_home(owner) / "collection" / "art" / key
     else:
         ident, root = card.get("art", ""), store.root / "growth_art"

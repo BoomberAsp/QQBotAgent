@@ -264,6 +264,16 @@ async def dispatch(view, sender, store, command, text):
     elif command == "/主页编辑":
         await profiles.preview_edit(store, view, sender, text)
         return
+    elif command == "/主页授权":
+        from . import profile_editor
+
+        if not profile_editor.editor_origin():
+            raise ValueError("网页版主页编辑器尚未配置。")
+        try:
+            await asyncio.to_thread(profile_editor.confirm_pair, store, view, text)
+        except profile_editor.Unauthorized as exc:
+            raise ValueError(str(exc)) from exc
+        reply = GroupReply("网页已授权", ["回到显示配对码的浏览器即可编辑本群主页。"])
     elif command == "/发布主页":
         handle = profiles.publish(store, view, text)
         await receipts.send(store, handle, GroupReply("主页已发布", ["发送 /主页 查看"]), sender)
