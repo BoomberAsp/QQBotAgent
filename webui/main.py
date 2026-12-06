@@ -79,6 +79,7 @@ PAGES = [
     ("/workspace", "工作区磁盘"),
     ("/characters", "角色管理"),
     ("/groups", "群管理"),
+    ("/profile-reviews", "立绘审核"),
     ("/knowledge", "知识库管理"),
     ("/stickers", "人格表情包"),
     ("/config", "配置热管理"),
@@ -96,7 +97,7 @@ _IMPLEMENTED = {"/", "/processes", "/logs", "/terminal",
                 "/tokens", "/audit", "/feedback", "/sessions",
                 "/tasks", "/workspace", "/config", "/memory", "/wiki",
                 "/playground", "/redeem", "/changelog", "/characters",
-                "/mail", "/knowledge", "/stickers", "/groups", "/model-plaza", "/lucima-trial"}
+                "/mail", "/knowledge", "/stickers", "/groups", "/profile-reviews", "/model-plaza", "/lucima-trial"}
 
 _PUBLIC_PREFIXES = ("/static/", "/api/auth/")
 _PUBLIC_PATHS = {"/login", "/favicon.ico"}

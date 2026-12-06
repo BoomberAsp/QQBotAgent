@@ -17,6 +17,7 @@ from . import growth_receipts as receipts, growth_render as render
 from .group_state import identity_for, scope_for
 
 UPLOAD_LIMIT = 10_000_000
+CUSTOM_TARGET = "profile"
 PAIR_TTL = 300
 SESSION_TTL = 1800
 UPLOAD_ID = re.compile(r"[a-f0-9]{32}")
@@ -173,9 +174,13 @@ def _upload_row(db, ident, scope, *, current=None):
 def upload_image(store, current, key, raw):
     if len(raw) > UPLOAD_LIMIT:
         raise ValueError("单张图片不能超过 10 MB。")
-    card = _item(store, current, key)
-    if card["kind"] != "character":
-        raise ValueError("上传立绘时请选择已持有的角色。")
+    if key == CUSTOM_TARGET:
+        key, name = "", "主页自定义立绘"
+    else:
+        card = _item(store, current, key)
+        if card["kind"] != "character":
+            raise ValueError("请选择已持有的角色，或上传为主页自定义立绘。")
+        name = card["name"]
     try:
         with Image.open(io.BytesIO(raw), formats=("PNG", "JPEG", "WEBP")) as source:
             if getattr(source, "is_animated", False) or source.width * source.height > 20_000_000:
@@ -206,24 +211,37 @@ def upload_image(store, current, key, raw):
             render.save_png(normalized, target)
             db.execute("""INSERT INTO growth_editor_uploads(id,scope,actor,owner,item,name,digest,state,created)
                 VALUES (?,?,?,?,?,?,?,'pending',?)""",
-                (ident, current.scope, current.actor, current.owner, key, card["name"], digest, now))
+                (ident, current.scope, current.actor, current.owner, key, name, digest, now))
     except Exception:
         target.unlink(missing_ok=True)
         raise
     return {"id": ident, "state": "pending"}
 
 
-def list_uploads(store, scope, *, current=None):
+def list_uploads(store, scope=None, *, current=None, pending_only=False):
     with store.db() as db:
         if current:
             rows = db.execute("""SELECT id,item,name,state,reason,created,reviewed FROM growth_editor_uploads
                 WHERE scope=? AND actor=? AND owner=? ORDER BY created DESC LIMIT 80""",
                 (scope, current.actor, current.owner))
         else:
-            rows = db.execute("""SELECT u.id,u.name,u.state,u.reason,u.created,u.reviewed,m.name AS submitter
+            rows = db.execute("""SELECT u.id,u.scope,u.name,u.state,u.reason,u.created,u.reviewed,m.name AS submitter
                 FROM growth_editor_uploads u LEFT JOIN growth_members m ON u.scope=m.scope AND u.actor=m.actor
-                WHERE u.scope=? ORDER BY (u.state='pending') DESC,u.created DESC LIMIT 80""", (scope,))
+                WHERE (? IS NULL OR u.scope=?) AND (NOT ? OR u.state='pending')
+                ORDER BY (u.state='pending') DESC,u.created DESC LIMIT 80""", (scope, scope, pending_only))
         return [dict(row) for row in rows]
+
+
+def approved_custom_path(store, scope, actor, owner, ident):
+    try:
+        path = _upload_path(store, ident)
+    except KeyError:
+        return None
+    with store.db() as db:
+        row = db.execute("""SELECT 1 FROM growth_editor_uploads
+            WHERE id=? AND scope=? AND actor=? AND owner=? AND item='' AND state='approved'""",
+            (ident, scope, actor, owner)).fetchone()
+    return path if row and path.is_file() else None
 
 
 def upload_preview(store, scope, ident, *, current=None):
@@ -275,7 +293,13 @@ def review_upload(store, scope, ident, action, reason):
         db.execute("UPDATE growth_editor_uploads SET state=?,reason=?,reviewed=? WHERE id=?",
                    (after, reason.strip(), time.time(), ident))
         if after == "revoked":
-            _touch_picture_users(db, row["owner"], row["item"], revoke=True)
+            if row["item"]:
+                _touch_picture_users(db, row["owner"], row["item"], revoke=True)
+            else:
+                db.execute("""UPDATE growth_members SET art_layout='[null]',layout_version=layout_version+1,
+                    profile_version=profile_version+1,profile_cache_min=profile_version+1
+                    WHERE scope=? AND actor=? AND EXISTS (SELECT 1 FROM json_each(art_layout) a
+                        WHERE json_extract(a.value,'$.upload')=?)""", (scope, row["actor"], ident))
     if after in ("rejected", "revoked"):
         path.unlink(missing_ok=True)
     return {"id": ident, "state": after}
@@ -344,10 +368,17 @@ def _validate_layout(store, db, current, layout):
     if not isinstance(portrait, dict):
         raise ValueError("立绘选项无效。")
     key, slot, fit, focus = (portrait.get(name) for name in ("key", "slot", "fit", "focus"))
-    if (type(slot) is not int or not 0 <= slot <= 3 or fit not in ("完整", "裁切")
-            or not isinstance(focus, list) or len(focus) != 2
+    if (fit not in ("完整", "裁切") or not isinstance(focus, list) or len(focus) != 2
             or any(type(point) not in (int, float) or not 0 <= point <= 1 for point in focus)):
-        raise ValueError("立绘槽位或裁切位置无效。")
+        raise ValueError("立绘取景无效。")
+    if key is None and (upload := portrait.get("upload")):
+        path = _upload_path(store, upload)
+        row = _upload_row(db, upload, current.scope, current=current)
+        if row["item"] or row["state"] != "approved" or not path.is_file():
+            raise ValueError("请选择审核通过的主页自定义立绘。")
+        return {"badges": badges, "portrait": {"upload": upload, "fit": fit, "focus": focus}}
+    if type(slot) is not int or not 0 <= slot <= 3:
+        raise ValueError("立绘槽位无效。")
     card = _item(store, current, key)
     result = {"key": key, "slot": slot, "fit": fit, "focus": focus}
     if upload := portrait.get("upload"):
@@ -394,10 +425,10 @@ def draft_preview(store, current):
         layout = _validate_layout(store, db, current, json.loads(draft["draft"])) if draft else _layout(info)
     info["badges_layout"] = layout["badges"]
     portrait = layout["portrait"]
-    if portrait and portrait.get("upload"):
+    if draft and portrait and portrait.get("key") and portrait.get("upload"):
         picture = (_upload_path(store, portrait["upload"]), portrait["fit"], portrait["focus"])
     else:
-        picture = profiles._picture(store, current.owner, [portrait])
+        picture = profiles._picture(store, current.owner, [portrait], scope=current.scope, actor=current.actor)
     with render.profile_image(store.root, info, picture) as image, io.BytesIO() as buffer:
         image.save(buffer, format="PNG")
         return buffer.getvalue()
@@ -416,7 +447,7 @@ def publish_draft(store, current, token):
             raise profiles.LayoutConflict("主页布局或草稿已更新，请重新载入。")
         layout = _validate_layout(store, db, current, json.loads(draft["draft"]))
         portrait = layout["portrait"]
-        if portrait and (upload_id := portrait.pop("upload", None)):
+        if portrait and portrait.get("key") and (upload_id := portrait.pop("upload", None)):
             revision = portrait.pop("replace", "")
             collection.set_variant(current.owner, portrait["key"], portrait["slot"],
                                    source=_upload_path(store, upload_id), name="审核立绘",

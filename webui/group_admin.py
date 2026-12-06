@@ -81,6 +81,29 @@ async def change_quotas(request:Request):
     note(request,'global-quotas',data.keys())
     return result
 
+def _profile_review_queue(store, gid, status):
+    with store.db() as db:
+        groups = {scope: {"gid": GroupService.gid(scope),
+                          "label": json.loads(config).get("memo") or json.loads(scope)[3]}
+                  for scope, config in db.execute("SELECT scope,config FROM groups")}
+    scope = next((scope for scope, group in groups.items() if group["gid"] == gid), None) if gid else None
+    if gid and scope is None:
+        raise KeyError(gid)
+    rows = profile_editor.list_uploads(store, scope, pending_only=(status == "pending"))
+    items = []
+    for row in rows:
+        if group := groups.get(row.pop("scope")):
+            items.append(dict(row, group=group))
+    return {"groups": sorted(groups.values(), key=lambda group: group["label"]), "items": items}
+
+
+@router.get("/profile-uploads")
+async def profile_review_queue(gid: str = "", status: str = "pending"):
+    if status not in ("pending", "all"):
+        raise HTTPException(400, "未知审核状态筛选")
+    return await call(_profile_review_queue, service().store, gid, status)
+
+
 @router.get('/{gid}')
 async def detail(gid:str):
     s=service();return await call(s.snapshot,await call(s.scope,gid))

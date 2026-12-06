@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
+<p><a class="btn" id="profile-review-link" href="/profile-reviews">主页立绘审核</a></p>
 <div class="row" style="align-items:flex-start;gap:16px;flex-wrap:wrap">
 <div class="card" style="min-width:240px;flex:1"><h2>群列表</h2><input id="group-search" placeholder="备注、群号、openid"><button class="btn" id="reload-groups">刷新</button><div id="group-list"></div></div>
 <div class="card" style="flex:3;min-width:350px"><h2 id="group-title">选择一个群</h2><pre id="group-status" role="status"></pre>
@@ -28,13 +29,6 @@
 <div id="group-detail" hidden>
 <h3>群公共记忆</h3><ul id="memory-list"></ul><textarea id="new-memory" maxlength="500" placeholder="最多500字"></textarea><button id="add-memory" class="btn">追加</button><button id="clear-memory" class="btn btn-danger">清空公共记忆</button>
 <h3>本群来源事实</h3><p>仅显示来源元数据，不显示私人画像或对话正文。删除会撤销本群来源事实及旧后台写入。</p><div id="group-facts"></div>
-<details id="profile-review">
-  <summary>主页立绘审核</summary>
-  <p class="muted">审核通过后，用户可以在网页编辑器选用立绘并发布。</p>
-  <button type="button" class="btn" id="profile-review-refresh">刷新列表</button>
-  <p id="profile-review-status" role="status"></p>
-  <div id="profile-review-list"></div>
-</details>
 <h3>最近投递</h3><pre id="group-deliveries" style="max-height:300px;overflow:auto"></pre>
 <h3>危险操作</h3><p>重置仅清除对话、切换提示及待确认操作；清除数据还撤销公共记忆和本群来源事实。好感度保留。</p><button id="reset-group" class="btn btn-danger">重置会话</button><button id="clear-group" class="btn btn-danger">清除群数据</button>
 </div></div></div>
@@ -42,6 +36,5 @@
 <div class="card"><h3>群命令说明</h3><pre id="command-help"></pre></div>
 <div class="card"><h3>全局发言与媒体配额</h3><p>对所有群生效。媒体限额也适用于使用同一媒体服务的私聊。次数上限设为0会禁止相应操作，去重条数和冷却设为0会关闭相应限制。保存不会重置已用额度。</p>
 <form id="quota-form"><div id="quota-fields"></div><button class="btn btn-primary">保存全局配额</button><button type="button" id="quota-refresh">刷新</button><output id="quota-status"></output></form></div>
-<script src="/static/profile_reviews.js"></script>
 <script src="/static/groups.js"></script>
 {% endblock %}
