@@ -507,6 +507,22 @@ def _build_tool_registry() -> ToolRegistry:
         },
     )
 
+    from .growth_commands import lookup_tool, recruit_tool
+
+    registry.register(
+        "group_growth_profile", lookup_tool,
+        "查看当前群里某位成员的公开主页。只有群主页查询使用，支持成员昵称或用户明确 @ 的目标。",
+        {"type": "object", "properties": {"nickname": {"type": "string"}}},
+    )
+    registry.register(
+        "group_growth_recruit", recruit_tool,
+        "用户明确要求群抽卡时生成一次群币抽卡预览，由用户亲自确认。工具不会提交扣款。",
+        {"type": "object", "properties": {
+            "pool": {"type": "string", "enum": ["常规招募", "几率up招募", "神秘招募", "银河招募"]},
+            "count": {"type": "integer", "enum": [1, 10]},
+            "up": {"type": "string"}},
+         "required": ["pool"]},
+    )
     # Legacy tools (game features)
     registry.register(
         "gacha_pull", gacha_pull,
@@ -2619,6 +2635,16 @@ async def run_agent_turn(view: InboundMessage):
         from .lucima_tools import lucima_private_turn
 
         sender = _turn_sender.get() or default_sender
+        collection_parts = view.text.strip().split(maxsplit=1)
+        if collection_parts and collection_parts[0] in ("/收藏", "/收藏编辑"):
+            from .growth_commands import collection_command
+            from .group_runtime import get_store
+            try:
+                await collection_command(get_store(), view, sender, collection_parts[0],
+                                         collection_parts[1] if len(collection_parts) == 2 else "")
+            except ValueError as exc:
+                await _safe_send(str(exc), sender=sender)
+            return
         image_request = image_jobs.request_for(view)
         if image_request and sender is not None:
             return await _run_private_image_job(view, scope, sender, image_request)

@@ -1050,11 +1050,16 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('乱速概率',self.sender.send_group_text.await_args.args[0])
         await say('a','/测速\n我方\n兔子 0 100 220\n敌方\n目标 0 88','a3')
         self.assertIn('193.6',self.sender.send_group_text.await_args.args[0])
-        with patch('tools.legacy_tools.gacha_pull',new_callable=AsyncMock,return_value='招募结果') as pull:
+        self.store.configure(scope_for(view()), features={"wallet": True})
+        with patch('agent.growth_commands.recruit', new_callable=AsyncMock) as preview, \
+             patch('agent.growth_profiles.schedule'):
             await say('a','/十连抽','a4')
             await say('a','几率UP','a5',False)
             await say('a','UP 夏妮','a6',False)
-            pull.assert_awaited_once_with('几率up招募',10,'夏妮')
+            preview.assert_awaited_once()
+            self.assertEqual(preview.call_args.args[-3:], ('几率up招募', '夏妮', 10))
+            self.assertTrue(preview.call_args.kwargs['confirm'])
+        self.store.configure(scope_for(view()), features={})
         await say('a','/测速','a7')
         await say('a','/取消','a8',False)
         self.assertFalse(_pending)

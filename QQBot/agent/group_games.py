@@ -100,6 +100,8 @@ async def dispatch_game(view,sender,store,command=None,argument=''):
     parts=text.split()
     pair=re.fullmatch(r'(\d{1,5})[\s,，]+(\d{1,5})',text)
     pool=next((p for p in POOLS if parts and parts[0].lower() in (p,p.removesuffix('招募'))),None)
+    if parts and parts[0].lower() in {'常规up', '常规up招募'}:
+        pool = '几率up招募'
     image='image' in view.attachment_kinds or any(a.kind=='image' for a in view.attachments)
     template=text.splitlines()[:1] in (['我方'],['我方成员'],['我方角色'])
     up_reply=dialog.pool and text.startswith('UP ') and bool(text[3:].strip())
@@ -115,9 +117,15 @@ async def dispatch_game(view,sender,store,command=None,argument=''):
         if game in ('/抽卡','/十连抽'):
             if not state['config']['features'].get('gacha',True):
                 result='本群已关闭抽卡。';finished=True
+            elif not state['config']['features'].get('wallet'):
+                result='收藏抽卡需要本群开启群币。';finished=True
             elif not pool and not up_reply:
-                result='请选择卡池：'+'、'.join(POOLS)+'。UP池可在池名后附角色名。'
-                rows=legacy_tools.gacha_pool_rows(ten=game=='/十连抽',as_command=True)
+                from lib.button_spec import Btn
+                count = 10 if game == '/十连抽' else 1
+                result = '请选择卡池，可发送 /抽卡预览 ' + str(count) + ' 卡池名 [UP角色]'
+                rows = [[Btn(p, f'/抽卡预览 {count} {p} ',
+                             enter=p not in ('几率up招募', '神秘招募'), reply=True)]
+                        for p in POOLS]
             else:
                 pool=pool or dialog.pool
                 name=text[3:].strip() if up_reply else ' '.join(parts[1:])
@@ -125,16 +133,15 @@ async def dispatch_game(view,sender,store,command=None,argument=''):
                     dialog.pool=pool
                     result='请回复 UP 角色名，或重新选择卡池。'
                 else:
-                    legacy_tools.reset_last_gacha_star()
-                    result=await legacy_tools.gacha_pull(pool,10 if game=='/十连抽' else 1,name or None)
-                    star=legacy_tools.last_gacha_star()
-                    if star in (3,4,5,6) and state['config']['features'].get('image',True):
-                        try:
-                            await legacy_tools.play_gacha_animation_for_sender(
-                                sender,star,is_single=(game=='/抽卡'))
-                        except Exception:  # 动画是增强，绝不影响文字结果
-                            pass
-                    finished=True
+                    from .growth_commands import recruit
+                    try:
+                        await recruit(view, sender, store, pool, name, 10 if game == '/十连抽' else 1,
+                                      confirm=not bool(command))
+                    except ValueError as exc:
+                        await GroupReply('抽卡未完成', [str(exc)]).send(sender)
+                    if _pending.get(key) is dialog:
+                        _pending.pop(key)
+                    return True
         elif game=='/乱速':
             if pair and min(map(int,pair.groups()))>0:
                 result=legacy_tools.compare_speed_probability(*map(int,pair.groups()))

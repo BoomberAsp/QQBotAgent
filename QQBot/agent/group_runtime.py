@@ -480,6 +480,19 @@ async def run_group_turn(view, sender=None):
             pass
     if config["status"] != "active":
         return
+    from . import group_growth as growth
+    growth_features = config["features"]
+    award = {}
+    if "wallet" in growth_features or "bond" in growth_features:
+        from . import growth_profiles
+        growth_profiles.observe(store, view)
+        if (growth_features.get("wallet") or growth_features.get("bond")) and growth.qualifies(view, config["mode"]):
+            award = growth.reward(store, view, "interaction")
+            growth_profiles.schedule(store, scope, identity_for(view))
+    notices = [f"互动 +{award['coins']} 群币"] if award.get("coins") else []
+    if award.get("level_up"):
+        notices.append(f"好感升至{award['level_up']}")
+    note = " · ".join(notices)
     addressed_elsewhere = view.addressed_elsewhere
     if not addressed_elsewhere and lucima_enabled() and is_bare_login_confirmation(without_mention_prefix(view.text)):
         if view.mentioned or view.reply_to_bot:
@@ -487,7 +500,8 @@ async def run_group_turn(view, sender=None):
         return
     image_scope = (scope, initial["generation"])
     event_context = conversation_events.context_for(view, scope, initial["generation"])
-    tokens = [(ctx._current_platform,ctx._current_platform.set(view.platform)),
+    tokens = [(growth.current_award, growth.current_award.set(note)),
+              (ctx._current_platform,ctx._current_platform.set(view.platform)),
               (conversation_events.current, conversation_events.current.set(event_context)),
               (conversation_events.recall_images, conversation_events.recall_images.set([]))]
     try:
@@ -616,8 +630,19 @@ async def run_group_turn(view, sender=None):
             allowed = allowed_group_tools(turn._perm_manager.get_allowed_tools(turn._perm_manager.get_role(view.user_id)))
             from .group_features import disabled_tools
             allowed -= disabled_tools(state["config"]["features"])
+            group_flags = state["config"]["features"]
+            if group_flags.get("wallet") or group_flags.get("bond"):
+                allowed.add("group_growth_profile")
+            if group_flags.get("wallet") and group_flags.get("gacha", True) and reason == "direct":
+                allowed.add("group_growth_recruit")
             facts = store.facts(ident["identity"],"group",scope)
-            level = turn._bond_manager.get_level(ident["bond_user"],persona)
+            features = state["config"]["features"]
+            if features.get("bond"):
+                level = growth.relationship(store, scope, ident["identity"], persona)[0]
+            elif 'bond' in features or 'wallet' in features:
+                level = 1
+            else:
+                level = turn._bond_manager.get_level(ident["bond_user"],persona)
             # Raw group chatter is data with author IDs, not system instructions.
             names = conversation_events.names_for(event_context)
             recent = [dict(member=m, name=names.get(m, ""), text=t)
@@ -672,6 +697,7 @@ async def run_group_turn(view, sender=None):
                            story_query=story_query if story_query != question else "",
                            card=card_session)
             run.actor=ident["canonical"]; run.event=view.message_id
+            run.growth_view, run.growth_sender = view, sender
             run.autonomous = reason != "direct"
             run.reserve_reply = reserve_reply
             run.proactive_stickers = state["config"].get("proactive_stickers", False)
@@ -912,7 +938,8 @@ async def run_group_turn(view, sender=None):
                 return bool(confirmed_parts) and valid()
 
             if not sticker_only and answer:
-                body = answer[:1200].strip()
+                bonus = growth.take_notice()
+                body = (answer + ("\n" + bonus if bonus else ""))[:1200].strip()
                 slots = getattr(sender, "group_reply_slots", 3)
                 if not isinstance(slots, int):
                     slots = 3
@@ -980,7 +1007,8 @@ async def run_group_turn(view, sender=None):
             elif reason == "follow":
                 actor,until,count = _follow[scope]
                 _follow[scope]=(actor,until,count+1)
-            if reason != "natural" and pm.get_mode(persona)=="split":
+            if ('bond' not in features and 'wallet' not in features
+                    and reason != "natural" and pm.get_mode(persona)=="split"):
                 turn._bond_manager.settle_turn(ident["bond_user"],persona,event_id=scope+view.message_id,channel="group")
             if reason != "natural" and valid():
                 await extract_self_fact(store,view,ident,generation,turn._model_router.flash_client)

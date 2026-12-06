@@ -91,6 +91,8 @@ class InboundMessage:
     explicit_mention: bool | None = None
     other_mentions: tuple[str, ...] = ()  # display names, empty when QQ only identifies the target
     sender_name: str = ""
+    sender_avatar: str = ""
+    mentioned_ids: tuple[str, ...] = ()
     mentioned_names: tuple[tuple[str, str], ...] = ()
     shared_card: object | None = None
     quoted_card: object | None = None

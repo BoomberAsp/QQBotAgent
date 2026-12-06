@@ -559,9 +559,23 @@ def build_view(bot: QQBot, event: QQMessageEvent) -> InboundMessage:
     user_id = author.member_openid if is_group else author.user_openid
     quoted = _quoted_message(event)
     text = _clean_content(event.content)
-    mentioned, other_mentions = False, ()
+    mentioned, other_mentions, mentioned_ids = False, (), ()
     if is_group:
-        mentioned, other_mentions = _group_mentions(event, str(bot.self_id), text)
+        bot_id = str(bot.self_id)
+        mentioned, other_mentions = _group_mentions(event, bot_id, text)
+        targets = {bot_id}
+        ordered = []
+        for item in getattr(event, "mentions", None) or ():
+            aliases = {str(i) for i in (getattr(item, "id", ""), getattr(item, "member_openid", "")) if i}
+            if aliases and targets.isdisjoint(aliases) and not getattr(item, "is_you", False):
+                ordered.append(str(getattr(item, "member_openid", None) or getattr(item, "id")))
+            targets.update(aliases)
+        for tag in QQ_MEMBER_MENTION.finditer(text):
+            target = tag.group(1) or tag.group(2)
+            if target not in targets:
+                ordered.append(target)
+                targets.add(target)
+        mentioned_ids = tuple(ordered)
         text = QQ_MEMBER_MENTION.sub(" ", text).strip()
     scene = _scene_ext(event)
     ref_idx = scene.get("ref_msg_idx", "")
@@ -583,6 +597,8 @@ def build_view(bot: QQBot, event: QQMessageEvent) -> InboundMessage:
         explicit_mention=mentioned,
         other_mentions=other_mentions,
         sender_name=(getattr(author, "member_nickname", None) or getattr(author, "username", None) or ""),
+        sender_avatar=str(getattr(author, "avatar", "") or ""),
+        mentioned_ids=mentioned_ids,
         mentioned_names=tuple((item.member_openid, item.username) for item in (getattr(event, "mentions", None) or ())
                               if getattr(item, "member_openid", None) and getattr(item, "username", None)
                               and not getattr(item, "is_you", False)),
@@ -1483,6 +1499,7 @@ async def send_active_group(bot: QQBot, group_openid: str, text: str,
 # and the intent config (c2c_group_at_messages) must agree on this set.
 # Some adapter releases define the full-message class without registering it.
 from nonebot.adapters.qq.event import register_event_class
+from nonebot.adapters.qq.models.qq import GroupMemberAuthor
 
 from adapters.qq_card_diagnostics import register_card_diagnostics
 
@@ -1491,12 +1508,20 @@ class _ReplyWithCard(QQReplyMessage):
     ark: Any = None
 
 
+class _GroupAuthorWithAvatar(GroupMemberAuthor):
+    # GroupUser sends these fields even when the adapter author model omits them.
+    avatar: str | None = None
+    member_nickname: str | None = None
+
+
 class _FullGroupEventWithCards(GroupMessageCreateEvent):
+    author: _GroupAuthorWithAvatar
     msg_elements: list[_ReplyWithCard] | None = None
     reply: _ReplyWithCard | None = None
 
 
 class _MentionGroupEventWithCards(GroupAtMessageCreateEvent):
+    author: _GroupAuthorWithAvatar
     msg_elements: list[_ReplyWithCard] | None = None
     reply: _ReplyWithCard | None = None
 
