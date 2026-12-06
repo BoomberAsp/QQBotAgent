@@ -34,7 +34,7 @@ GROWTH_COMMANDS = (
  GroupCommand('/主页确认','any','<候选编号>，确认同名成员'),
  GroupCommand('/主页编辑','any','编辑徽章和展示立绘',('/编辑徽章墙',)),
  GroupCommand('/发布主页','any','<预览编号>'),
- GroupCommand('/群榜','any','[余额|累计|好感|收藏|好运] [页码]'),
+ GroupCommand('/群榜','any','[余额|累计|好感|收藏|好运] [页码]',('/排行榜',)),
  GroupCommand('/收藏','any','[分类 页码 星级] 或 [藏品名称 立绘槽位]'),
  GroupCommand('/收藏编辑','any','<藏品名称> <槽位> <改名|封面|删除> [名称]'),
  GroupCommand('/群商店','any','查看媒体配额和价格'),
@@ -271,11 +271,12 @@ async def dispatch(view,sender,role,store):
         if name == '/群帮助':
             if rest == '养成':
                 lines = [f'{c.name} {c.usage}' for c in GROWTH_COMMANDS]
-                lines.extend(['/群功能 群币|群好感 开|关（群管理员）',
+                lines.extend(['/排行榜 同 /群榜', '/群功能 群币|群好感 开|关（群管理员）',
                               '看群友主页时发送 @机器人 /主页 @群成员。'])
                 reply = GroupReply('群聊养成命令', lines)
             else:
-                lines = ['/群帮助 养成 · 签到、抽卡、主页、收藏、排行及生图']
+                lines = ['/群帮助 养成 · 签到、抽卡、主页、收藏、排行及生图',
+                         '/群榜 或 /排行榜 · 查看本群排行榜']
                 lines.extend(c.name + ' ' + c.usage + ('（仅机管）' if c.who == 'admin' else '')
                              for c in COMMANDS if c not in GROWTH_COMMANDS and c.name != '/群操作')
                 lines.append('身份与个人事实可用 /绑定身份 和 /记住 我……。管理个人记忆请私聊。')
