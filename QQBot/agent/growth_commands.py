@@ -63,7 +63,9 @@ async def recruit(view, sender, store, pool, up, count, *, confirm=False, token=
                                      {"卡池": record["pool"], "抽数": len(json.loads(record["result"])),
                                       "已扣群币": record["cost"], "查结果": "/抽卡记录"},
                                      when=record["created"])
-    return await receipts.send(store, handle, GroupReply("抽卡结果", draw_lines(record)), sender)
+    actions = [[Btn("我的仓库", "/收藏", reply=True), Btn("抽卡记录", "/抽卡记录", reply=True)]]
+    reply = GroupReply("抽卡结果", draw_lines(record), actions, command_fallback=True)
+    return await receipts.send(store, handle, reply, sender)
 
 
 async def lookup_tool(nickname=""):
@@ -103,7 +105,8 @@ async def collection_command(store, view, sender, command, text):
     words = text.split()
     if command == "/收藏" and (not words or words[0] in {"列表", "角色", "羁绊"}):
         entries = await asyncio.to_thread(collection.inventory, store, owner)
-        kind = {"角色": "character", "羁绊": "bond"}.get(words[0]) if words else None
+        category = words[0] if words else "列表"
+        kind = {"角色": "character", "羁绊": "bond"}.get(category)
         page = int(words[1]) if len(words) > 1 else 1
         rarity = int(words[2]) if len(words) > 2 else 0
         if page < 1 or rarity not in (0, 3, 4, 5, 6):
@@ -111,11 +114,26 @@ async def collection_command(store, view, sender, command, text):
         entries = [(key, card) for key, card in entries.items()
                    if (not kind or card["kind"] == kind) and (not rarity or card["rarity"] == rarity)]
         entries.sort(key=lambda row: (-row[1]["rarity"], row[1]["name"]))
-        first = (page - 1) * 12
+        page_size = 12
+        pages = max(1, (len(entries) + page_size - 1) // page_size)
+        page = min(page, pages)
+        first = (page - 1) * page_size
         lines = [f"{ident} · ★{card['rarity']} {card['name']} ×{card['count']}"
-                 for ident, card in entries[first:first + 12]]
-        lines = (lines or ["本页没有收藏"]) + ["/收藏 列表|角色|羁绊 [页码] [星级]"]
-        await reply(GroupReply(f"个人收藏 · 第 {page} 页", lines))
+                 for ident, card in entries[first:first + page_size]] or ["本页没有收藏"]
+        if view.is_group:
+            suffix = f" {rarity}" if rarity else ""
+            filters = [Btn(label, f"/收藏 {target} 1{suffix}", reply=True)
+                       for target, label in (("列表", "全部"), ("角色", "角色"), ("羁绊", "羁绊"))
+                       if target != category]
+            links = [Btn(label, f"/收藏 {category} {target}{suffix}", reply=True)
+                     for label, target in (("上一页", page - 1), ("下一页", page + 1))
+                     if 1 <= target <= pages]
+            links.append(Btn("返回主页", "/主页", reply=True))
+            await reply(GroupReply(f"个人收藏 · {page}/{pages} 页", lines,
+                                   [filters, links], command_fallback=True))
+        else:
+            lines.append("/收藏 列表|角色|羁绊 [页码] [星级]")
+            await reply(GroupReply(f"个人收藏 · {page}/{pages} 页", lines))
         return
     if not text:
         raise ValueError("请从 /收藏 列表选择收藏编号")

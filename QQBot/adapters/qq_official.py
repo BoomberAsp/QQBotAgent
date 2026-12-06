@@ -851,16 +851,23 @@ class QQOfficialSender:
     async def send_group_markdown(self,text,plain=None):
         return await self.send_group_keyboard(text,[],plain)
 
-    async def send_group_keyboard(self,text,rows,plain=None,*,mention_user=None):
+    async def send_group_keyboard(self, text, rows, plain=None, *, mention_user=None,
+                                  fallback_markdown=None):
         if not self._is_group:return "dropped"
         plain=plain or text
         if mention_user and re.fullmatch(r"[A-Za-z0-9_-]+", mention_user):
             text = f'<qqbot-at-user id="{mention_user}" /> {text}'
-        candidates=[]
-        if rows and self.supports_keyboard:
-            validate_buttons(rows)
-            candidates.append(self._kb_message(text,rows))
-        if self.supports_markdown:candidates.append(MessageSegment.markdown(text))
+        candidates = []
+        slots = self.group_reply_slots
+        navigation = fallback_markdown is not None
+        if rows and self.supports_keyboard and (not navigation or slots > 1):
+            problems = validate_buttons(rows)
+            if not problems or not navigation:
+                candidates.append(self._kb_message(text, rows))
+        # Reserve a plain-text attempt for navigation even when the group
+        # reply budget cannot accommodate every enhanced presentation.
+        if self.supports_markdown and (not navigation or len(candidates) + 1 < slots):
+            candidates.append(MessageSegment.markdown(fallback_markdown if navigation else text))
         candidates.append(MessageSegment.text(plain))
         for message in candidates:
             if self._sent>=self.max_messages_per_turn:return "dropped"

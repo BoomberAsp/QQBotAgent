@@ -63,7 +63,14 @@ def variants(owner, key):
     return _read(user_home(owner) / "collection" / "variants.json").get(key, {})
 
 
-def set_variant(owner, key, slot, *, source=None, name="", cover=False, delete=False, allow_replace=False):
+class SlotOccupied(ValueError):
+    def __init__(self, slot, revision):
+        super().__init__(f"槽位 {slot} 已有立绘，确认后在命令末尾加上 替换")
+        self.revision = revision
+
+
+def set_variant(owner, key, slot, *, source=None, name="", cover=False, delete=False,
+                allow_replace=False, expected_revision=""):
     if slot not in (1, 2, 3) and not (cover and slot == 0):
         raise ValueError("请选择 1 至 3 号立绘槽位，原画封面使用 0")
     index = user_home(owner) / "collection" / "variants.json"
@@ -80,8 +87,11 @@ def set_variant(owner, key, slot, *, source=None, name="", cover=False, delete=F
                 raise ValueError("作品文件超过个人立绘上限")
             digest = hashlib.sha256(raw).hexdigest()
             target = folder / f"{digest}.png"
-            if k in slots and slots[k]["art"] != digest and not allow_replace:
-                raise ValueError(f"槽位 {slot} 已有立绘，确认后在命令末尾加上 替换")
+            existing = slots.get(k)
+            if existing and existing["art"] != digest:
+                revision = existing["art"][:16]
+                if not allow_replace or (expected_revision and revision != expected_revision):
+                    raise SlotOccupied(slot, revision)
             if not target.exists():
                 from tempfile import NamedTemporaryFile
                 with NamedTemporaryFile(dir=folder, delete=False) as temp:

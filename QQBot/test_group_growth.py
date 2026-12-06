@@ -3,6 +3,7 @@ import json
 from dataclasses import replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image
@@ -179,9 +180,87 @@ async def test_img2img_success_is_recoverable_and_saves_achievement(group, monke
     await growth_media._generate(store, job, card["name"], offer["prompt"], source)
     ready = growth_media._job_for(store, scope, actor, "portrait")
     assert ready["state"] == "ready"
-    growth_media._save(store, scope, actor, actor, ready, 1, False)
-    assert collection.image_for(store, actor, collection.item_key(card), card, 1).is_file()
+    monkeypatch.setattr(growth_profiles, "schedule", lambda *args: None)
+    sender = SimpleNamespace(send_group_text=AsyncMock(return_value="sent"),
+                             send_group_reply_image=AsyncMock(return_value="sent"))
+    await growth_media._deliver(store, sender, job)
+    assert "/立绘结果 portrait" in sender.send_group_text.await_args.args[0]
+    await growth_media._deliver(store, sender, ready)
+    assert "/保存立绘 portrait" in sender.send_group_text.await_args.args[0]
+
+    async def save(args):
+        await growth_media.dispatch(view, sender, store, "/保存立绘", args)
+        return sender.send_group_text.await_args.args[0]
+
+    key = collection.item_key(card)
+    collection.set_variant(actor, key, 1, source=source, name="旧作")
+    selection = await save("portrait")
+    assert "1 号槽 · 旧作" in selection and "/保存立绘 portrait 3" in selection
+    with pytest.raises(ValueError, match="没有找到本人的生图作业"):
+        await growth_media.dispatch(replace(view, user_id="another"), sender, store, "/保存立绘", "portrait")
+
+    revision = collection.variants(actor, key)["slots"]["1"]["art"][:16]
+    assert f"/保存立绘 portrait 1 替换 {revision}" in await save("portrait 1")
+    later = tmp_path / "later.png"
+    Image.new("RGB", (320, 480), "green").save(later)
+    collection.set_variant(actor, key, 1, source=later, name="后来保存的作品", allow_replace=True)
+    slot = collection.variants(actor, key)["slots"]["1"]
+    fresh_revision = slot["art"][:16]
+    assert f"/保存立绘 portrait 1 替换 {fresh_revision}" in await save(f"portrait 1 替换 {revision}")
+    assert collection.variants(actor, key)["slots"]["1"] == slot
+    assert "已保存" in await save(f"portrait 1 替换 {fresh_revision}")
+    assert collection.image_for(store, actor, key, card, 1).is_file()
     assert "art" in growth.profile(store, scope, actor)["badges"]
+
+
+@pytest.mark.asyncio
+async def test_profile_navigation_uses_viewer_and_falls_back_to_commands(group, monkeypatch):
+    store, scope, view, actor = group
+    growth.reward(store, view, "checkin", when=WHEN)
+    monkeypatch.setattr(growth_profiles, "schedule", lambda *args: None)
+    path, _ = growth_profiles._profile_paths(actor, scope, actor)
+    path.parent.mkdir(parents=True)
+    Image.new("RGB", (20, 20)).save(path)
+    sender = SimpleNamespace(send_group_keyboard=AsyncMock(return_value="sent"),
+                             send_group_reply_image=AsyncMock(return_value="sent"), group_reply_slots=4)
+
+    await growth_profiles.send_profile(store, view, sender, actor)
+    sender.send_group_reply_image.assert_awaited_once()
+    args = sender.send_group_keyboard.await_args
+    assert [button.data for button in args.args[1][0]] == ["/收藏", "/主页编辑"]
+    assert "/收藏" not in args.args[0] and "/收藏" in args.kwargs["fallback_markdown"]
+
+    visitor = replace(view, user_id="another")
+    await growth_profiles.send_profile(store, visitor, sender, actor)
+    assert [button.data for button in sender.send_group_keyboard.await_args.args[1][0]] == ["/主页"]
+
+    text = AsyncMock(return_value="sent")
+    await growth_profiles.send_profile(store, view, SimpleNamespace(send_group_text=text, group_reply_slots=1), actor)
+    assert all(value in text.await_args.args[0] for value in ("群币 10", "/收藏", "/主页编辑"))
+
+
+@pytest.mark.asyncio
+async def test_collection_buttons_keep_kind_and_rarity_on_page_turn(group, monkeypatch):
+    from agent.growth_commands import collection_command
+
+    store, _, view, actor = group
+
+    def inventory(_store, owner):
+        assert owner == actor
+        return {f"card{number}": dict(kind="character", rarity=5, name=f"角色{number:02}", count=1)
+                for number in range(13)}
+
+    monkeypatch.setattr(collection, "inventory", inventory)
+    sender = SimpleNamespace(send_group_keyboard=AsyncMock(return_value="sent"))
+    await collection_command(store, view, sender, "/收藏", "角色 1 5")
+    filters, links = sender.send_group_keyboard.await_args.args[1]
+    assert [button.data for button in filters] == ["/收藏 列表 1 5", "/收藏 羁绊 1 5"]
+    assert [(button.label, button.data) for button in links] == [("下一页", "/收藏 角色 2 5"), ("返回主页", "/主页")]
+
+    await collection_command(store, view, sender, "/收藏", "角色 2 5")
+    title, (_, links), _ = sender.send_group_keyboard.await_args.args
+    assert "2/2" in title and "角色12" in title
+    assert [(button.label, button.data) for button in links] == [("上一页", "/收藏 角色 1 5"), ("返回主页", "/主页")]
 
 
 def test_official_group_decode_preserves_avatar_in_both_event_modes():
