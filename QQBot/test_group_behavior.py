@@ -305,7 +305,9 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         request = view(message='growth-help-index')
         request.text = '/群帮助'
         await runtime.run_group_turn(request, self.sender)
-        self.assertIn('/群帮助 养成', self.sender.send_group_text.await_args.args[0])
+        index_text = self.sender.send_group_text.await_args.args[0]
+        self.assertIn('/群帮助 养成', index_text)
+        self.assertIn('/群榜 或 /排行榜', index_text)
 
         request = view(message='growth-help-section')
         request.text = '/群帮助 养成'
@@ -314,6 +316,34 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         for command in GROWTH_COMMANDS:
             self.assertIn(command.name + ' ' + command.usage, help_text)
         self.assertIn('/群功能 群币|群好感 开|关', help_text)
+        self.assertIn('/排行榜 同 /群榜', help_text)
+
+    async def test_leaderboard_alias_reaches_the_group_ranking(self):
+        from agent import group_growth as growth
+
+        seed = view()
+        scope, actor = scope_for(seed), identity_for(seed)
+        self.store.configure(scope, features={'image': False})
+        with self.store.db() as db:
+            growth.observe_member(db, scope, actor, '小林')
+            growth._wallet(db, scope, actor, 'rank-test-credit', 'test', 20, 1800000000)
+
+        for index, (command, title) in enumerate((('/群榜', '累计获得群币'), ('/排行榜 余额 1', '持有群币'))):
+            with self.subTest(command=command):
+                request = view(message=f'leaderboard-{index}', sender_name='小林')
+                request.text = f'<@bot> {command}'
+                await runtime.run_group_turn(request, self.sender)
+                reply = self.sender.send_group_text.await_args.args[0]
+                self.assertIn(title, reply)
+                self.assertIn('1. 小林 · 20', reply)
+        self.assertEqual(self.sender.send_group_text.await_count, 2)
+        self.assertEqual(self.calls, [])
+
+        unaddressed = view(message='leaderboard-unaddressed')
+        unaddressed.text = '/排行榜'
+        unaddressed.mentioned = False
+        await runtime.run_group_turn(unaddressed, self.sender)
+        self.assertEqual(self.sender.send_group_text.await_count, 2)
 
     async def test_members_share_only_group_history_and_dedup(self):
         await runtime.run_group_turn(view(),self.sender)
