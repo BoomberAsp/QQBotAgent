@@ -20,6 +20,10 @@ def repo_dir() -> str:
     return _QQBOT_DIR
 
 
+def user_data_root() -> str:
+    return os.environ.get("USER_DATA_ROOT", os.path.join(_QQBOT_DIR, "data", "users_store"))
+
+
 def wiki_cache_dir() -> str:
     """wiki 缓存根目录：``$WIKI_CACHE_DIR`` 或 ``QQBot/data/wiki_cache``。"""
     env = (os.environ.get("WIKI_CACHE_DIR") or "").strip()

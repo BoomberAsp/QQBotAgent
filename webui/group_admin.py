@@ -1,18 +1,27 @@
 """WebUI group administration using the same transactional service as chat."""
 import json
+import os
 from pathlib import Path
 from fastapi import APIRouter,Request,HTTPException
+from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 from . import config,audit
 from agent.group_state import GroupStore,Conflict
 from agent.group_service import GroupService
+from agent import profile_editor
+from agent.growth_profiles import LayoutConflict
+from lib.paths import user_data_root
 router=APIRouter(prefix='/api/groups')
 
-def service():return GroupService(GroupStore(Path(config.bot_env('GROUP_DATA_ROOT') or config.USER_DATA_ROOT.parent/'groups_store')))
+def service():
+    users = Path(os.environ.get("USER_DATA_ROOT") or config.bot_env("USER_DATA_ROOT") or user_data_root())
+    groups = os.environ.get("GROUP_DATA_ROOT") or config.bot_env("GROUP_DATA_ROOT") or users.parent / "groups_store"
+    return GroupService(GroupStore(groups))
 
 async def call(fn,*args,**kwargs):
     try:return await run_in_threadpool(fn,*args,**kwargs)
     except Conflict as e:raise HTTPException(409,dict(error=str(e),config_revision=e.revision))
+    except LayoutConflict as e:raise HTTPException(409,str(e))
     except KeyError:raise HTTPException(404,'群或条目不存在')
     except PermissionError as e:raise HTTPException(403,str(e))
     except (ValueError,TypeError) as e:raise HTTPException(400,str(e))
@@ -104,6 +113,31 @@ async def delete_fact(gid:str,fid:str,request:Request):
     if data!={'confirm':'删除'}:raise HTTPException(400,'请确认删除该群来源事实')
     s=service();scope=await call(s.scope,gid);await call(s.delete_fact,scope,fid,rev)
     note(request,gid,['fact']);return await call(s.snapshot,scope)
+
+@router.get("/{gid}/profile-uploads")
+async def profile_uploads(gid: str):
+    groups = service()
+    return await call(profile_editor.list_uploads, groups.store, await call(groups.scope, gid))
+
+
+@router.get("/{gid}/profile-uploads/{ident}/preview")
+async def profile_upload_preview(gid: str, ident: str):
+    groups = service()
+    content = await call(profile_editor.upload_preview, groups.store, await call(groups.scope, gid), ident)
+    return Response(content, media_type="image/png",
+                    headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.post("/{gid}/profile-uploads/{ident}/review")
+async def profile_upload_review(gid: str, ident: str, request: Request):
+    data, _ = await payload(request, revision=False)
+    groups = service()
+    scope = await call(groups.scope, gid)
+    result = await call(profile_editor.review_upload, groups.store, scope, ident,
+                        data.get("action"), data.get("reason", ""))
+    note(request, gid, ["profile-upload", result["state"], ident])
+    return result
+
 
 @router.get('/{gid}/deliveries')
 async def deliveries(gid:str):
