@@ -32,6 +32,7 @@ class OutImage:
     path: str | None = None      # local absolute path
     url: str | None = None       # public URL (or file:// URI)
     label: str = ""              # for logs / fallback text
+    data: bytes | None = None    # generated image with no persistent file
 
 
 @dataclass

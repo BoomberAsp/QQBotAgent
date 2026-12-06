@@ -1,4 +1,5 @@
 """Regression coverage for growth accounting, portrait eligibility and public walls."""
+import io
 import json
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -221,6 +222,8 @@ async def test_profile_navigation_uses_viewer_and_falls_back_to_commands(group, 
     path, _ = growth_profiles._profile_paths(actor, scope, actor)
     path.parent.mkdir(parents=True)
     Image.new("RGB", (20, 20)).save(path)
+    _, meta = growth_profiles._profile_paths(actor, scope, actor)
+    meta.write_text(json.dumps({"version": 0, "style": growth_profiles.render.PROFILE_RENDER_STYLE}), encoding="utf-8")
     sender = SimpleNamespace(send_group_keyboard=AsyncMock(return_value="sent"),
                              send_group_reply_image=AsyncMock(return_value="sent"), group_reply_slots=4)
 
@@ -240,6 +243,83 @@ async def test_profile_navigation_uses_viewer_and_falls_back_to_commands(group, 
 
 
 @pytest.mark.asyncio
+async def test_profile_rebuilds_legacy_cache_and_displays_one_frame(group, monkeypatch, tmp_path):
+    store, scope, view, actor = group
+    growth.reward(store, view, "checkin", when=WHEN)
+    pictures = {}
+    for name, color in (("secondary", "#6ba8de"), ("tertiary", "#ed9514")):
+        image = tmp_path / f"{name}.png"
+        Image.new("RGB", (120, 180), color).save(image)
+        pictures[name] = image
+    monkeypatch.setattr(collection, "inventory", lambda *_: {name: {"name": name} for name in pictures})
+    loaded = []
+
+    def image_for(_store, _owner, key, _card, _slot):
+        loaded.append(key)
+        return pictures[key]
+
+    monkeypatch.setattr(collection, "image_for", image_for)
+    layout = [None, {"key": "secondary", "slot": 0, "fit": "完整"},
+              {"key": "tertiary", "slot": 0, "fit": "完整"}]
+    with store.db() as db:
+        db.execute("UPDATE growth_members SET art_layout=? WHERE scope=? AND actor=?",
+                   (json.dumps(layout), scope, actor))
+    path, meta = growth_profiles._profile_paths(actor, scope, actor)
+    path.parent.mkdir(parents=True)
+    Image.new("RGB", (20, 20)).save(path)
+    version = growth.profile(store, scope, actor)["profile_version"]
+    meta.write_text(json.dumps({"version": version}), encoding="utf-8")
+    sender = SimpleNamespace(send_group_reply_image=AsyncMock(return_value="sent"),
+                             send_group_text=AsyncMock(return_value="sent"))
+
+    await growth_profiles.send_profile(store, view, sender, actor)
+    sender.send_group_reply_image.assert_awaited_once()
+    assert growth.profile(store, scope, actor)["art_layout"] == layout
+    assert json.loads(meta.read_text(encoding="utf-8"))["style"] == growth_profiles.render.PROFILE_RENDER_STYLE
+    with Image.open(path) as snapshot:
+        assert snapshot.size == (1440, 1080)
+        assert snapshot.getpixel((1100, 604)) == (107, 168, 222)
+        assert loaded == ["secondary"]
+        outer_frame_pixel = snapshot.getpixel((938, 604))
+
+    with pytest.raises(ValueError, match="1 号画框"):
+        growth_profiles._edit_layout(store, view, "立绘 2 tertiary")
+    _, _, token = growth_profiles._edit_layout(store, view, "立绘 1 清空")
+    growth_profiles.publish(store, view, token)
+    task = growth_profiles.schedule(store, scope, actor)
+    if task:
+        await task
+    assert growth.profile(store, scope, actor)["art_layout"] == [None]
+    with Image.open(path) as snapshot:
+        assert snapshot.getpixel((938, 604)) == outer_frame_pixel
+        assert snapshot.getpixel((1100, 604)) == (35, 42, 43)
+
+
+def test_profile_renders_all_current_achievement_images(tmp_path):
+    from agent import growth_render as render
+
+    keys = list(growth.BADGES)
+    asset_dir = render.PROFILE_ART / "badges"
+    assert {path.stem for path in asset_dir.glob("*.png")} == set(keys)
+    info = {"name": "展览示例", "avatar": "", "balance": 0,
+            "badges_layout": keys, "badges": {key: WHEN for key in keys}}
+    with render.profile_image(tmp_path, info, None) as wall:
+        for index, key in enumerate(keys):
+            with Image.open(asset_dir / f"{key}.png") as asset:
+                assert asset.mode == "RGBA"
+                assert asset.size == (512, 512)
+                assert asset.getpixel((0, 0))[3] == 0
+                assert asset.getpixel((256, 256))[3] >= 240
+                with asset.resize((128, 128), Image.Resampling.LANCZOS) as badge:
+                    *foreground, alpha = badge.getpixel((64, 64))
+                background = (38, 59, 70)  # The badge board beneath the artwork.
+                expected = tuple((fg * alpha + bg * (255 - alpha) + 127) // 255
+                                 for fg, bg in zip(foreground, background))
+            position = (209 + index % 3 * 256, 421 + index // 3 * 209)
+            assert wall.getpixel(position) == expected
+
+
+@pytest.mark.asyncio
 async def test_collection_buttons_keep_kind_and_rarity_on_page_turn(group, monkeypatch):
     from agent.growth_commands import collection_command
 
@@ -248,7 +328,7 @@ async def test_collection_buttons_keep_kind_and_rarity_on_page_turn(group, monke
     def inventory(_store, owner):
         assert owner == actor
         return {f"card{number}": dict(kind="character", rarity=5, name=f"角色{number:02}", count=1)
-                for number in range(13)}
+                for number in range(25)}
 
     monkeypatch.setattr(collection, "inventory", inventory)
     sender = SimpleNamespace(send_group_keyboard=AsyncMock(return_value="sent"))
@@ -259,8 +339,85 @@ async def test_collection_buttons_keep_kind_and_rarity_on_page_turn(group, monke
 
     await collection_command(store, view, sender, "/收藏", "角色 2 5")
     title, (_, links), _ = sender.send_group_keyboard.await_args.args
-    assert "2/2" in title and "角色12" in title
+    assert "2/2" in title and "角色24" in title and "card24" not in title
     assert [(button.label, button.data) for button in links] == [("上一页", "/收藏 角色 1 5"), ("返回主页", "/主页")]
+
+
+@pytest.mark.asyncio
+async def test_collection_snapshot_uses_local_portraits_and_sorted_text_bonds(group, monkeypatch, tmp_path):
+    from agent import growth_render
+    from agent.growth_commands import collection_command
+
+    store, scope, view, _ = group
+    wiki = tmp_path / "wiki"
+    (wiki / "icons").mkdir(parents=True)
+    monkeypatch.setenv("WIKI_CACHE_DIR", str(wiki))
+    monkeypatch.setenv("GAMEDATA_DIR", str(tmp_path / "unused"))
+    catalogue = {element: {"id": f"T{n}", "name_cn": f"{element}角色", "element_en": element}
+                 for n, element in enumerate(("Nature", "Flame", "Water", "Dark", "Light"))}
+    (wiki / "character_details.json").write_text(json.dumps({"data": catalogue}), encoding="utf-8")
+    Image.new("RGB", (120, 120), "#32ea75").save(wiki / "icons" / "T4.png")
+    digest = "d" * 64
+    art_dir = store.root / "growth_art"
+    art_dir.mkdir(exist_ok=True)
+    Image.new("RGB", (90, 150), "#22bdff").save(art_dir / f"{digest}.png")
+    entries = {f"internal-{n}": dict(id=f"T{n}", name=f"{element}角色", kind="character", rarity=5,
+                                    count=2, art=digest if n == 2 else "")
+               for n, element in enumerate("木火水暗光")}
+    entries["internal-rare"] = dict(id="no-local-record", name="高星角色", kind="character", rarity=6, count=1, art="")
+    entries["internal-bond"] = dict(id="no-bond-image", name="测试羁绊", kind="bond", rarity=5, count=3, art=digest)
+    monkeypatch.setattr(collection, "inventory", lambda *_: entries)
+    labels = []
+    caption = growth_render.caption
+
+    def track(draw, at, name, *args, **kwargs):
+        labels.append(name)
+        return caption(draw, at, name, *args, **kwargs)
+
+    monkeypatch.setattr(growth_render, "caption", track)
+    sender = SimpleNamespace(send_group_reply_image=AsyncMock(return_value="sent"),
+                             send_group_text=AsyncMock(return_value="sent"))
+    await collection_command(store, view, sender, "/收藏", "")
+    img = sender.send_group_reply_image.await_args.args[0]
+    with Image.open(io.BytesIO(img.data)) as snapshot:
+        assert snapshot.format == "PNG"
+        # The first two five-star rows contain the supplied icon and the archived fallback.
+        assert snapshot.getpixel((60, 430)) == (50, 234, 117)
+        assert snapshot.getpixel((60, 574)) == (34, 189, 255)
+    assert [label for label in labels if label.endswith("角色") and len(label) <= 4] == [
+        "高星角色", "光角色", "暗角色", "水角色", "火角色", "木角色",
+    ]
+    assert "羁绊" in labels and "测试羁绊" in labels and "5 星 · ×3" in labels
+    assert all("internal-" not in label for label in labels)
+    assert "/主页" in sender.send_group_text.await_args.args[0]
+
+    sender.send_group_reply_image.reset_mock()
+    sender.send_group_reply_image.return_value = "failed"
+    await collection_command(store, view, sender, "/收藏", "羁绊")
+    text = sender.send_group_text.await_args.args[0]
+    assert "测试羁绊" in text and "internal-" not in text
+    store.configure(scope, features={"image": False})
+    sender.send_group_reply_image.reset_mock()
+    await collection_command(store, view, sender, "/收藏", "")
+    assert "光角色" in sender.send_group_text.await_args.args[0]
+    sender.send_group_reply_image.assert_not_awaited()
+
+    store.configure(scope, features={"image": True})
+    await collection_command(store, view, sender, "/收藏", "测试羁绊")
+    sender.send_group_reply_image.assert_not_awaited()
+    assert "internal-" not in sender.send_group_text.await_args.args[0]
+
+
+def test_collection_disambiguates_by_name_without_showing_ids(group, monkeypatch):
+    store, _, _, actor = group
+    cards = {"legacy-a": dict(name="同名", kind="character", rarity=5),
+             "legacy-b": dict(name="同名", kind="bond", rarity=5)}
+    monkeypatch.setattr(collection, "inventory", lambda *_: cards)
+    with pytest.raises(ValueError, match="同名#1.*同名#2") as error:
+        collection.owned(store, actor, "同名")
+    assert "legacy-" not in str(error.value)
+    assert collection.owned(store, actor, "同名#2") == ("legacy-b", cards["legacy-b"])
+    assert collection.owned(store, actor, "legacy-a") == ("legacy-a", cards["legacy-a"])
 
 
 def test_official_group_decode_preserves_avatar_in_both_event_modes():

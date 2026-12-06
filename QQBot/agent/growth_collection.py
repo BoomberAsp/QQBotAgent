@@ -9,6 +9,8 @@ from PIL import Image
 from .durable import atomic_json, locked
 
 ART_ID = re.compile(r"[a-f0-9]{64}")
+KIND_LABELS = {"character": "角色", "bond": "羁绊"}
+ELEMENT_ORDER = {element: index for index, element in enumerate("光暗水火木")}
 
 
 def user_home(owner):
@@ -49,14 +51,47 @@ def inventory(store, owner):
     return entries
 
 
+def sorted_entries(entries):
+    from lib.wiki_catalog import WikiCatalog
+
+    elements = {}
+    if any(card["kind"] == "character" for _, card in entries):
+        catalog = WikiCatalog().query("char", groups={})
+        elements = {row["id"]: row["elements"][0] for row in catalog["items"] if row["elements"]}
+
+    rows = [(key, card, elements.get(str(card.get("id", "")).upper(), "") if card["kind"] == "character" else "")
+            for key, card in entries]
+    return sorted(rows, key=lambda row: (row[1]["kind"] == "bond", -row[1]["rarity"],
+                                         ELEMENT_ORDER.get(row[2], len(ELEMENT_ORDER)), row[1]["name"]))
+
+
 def owned(store, owner, name):
     entries = inventory(store, owner)
     if name in entries:
         return name, entries[name]
     matches = [(key, card) for key, card in entries.items() if card["name"] == name]
-    if len(matches) != 1:
-        raise ValueError("请使用 /收藏 中显示的唯一收藏编号")
-    return matches[0]
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        choices = [f"{name}#{index}（{KIND_LABELS[card['kind']]} · {card['rarity']} 星）"
+                   for index, (_, card) in enumerate(matches, 1)]
+        raise ValueError("有同名藏品，请使用 " + "、".join(choices))
+    base, mark, _ = name.rpartition("#")
+    if mark:
+        matches = [(key, card) for key, card in entries.items() if card["name"] == base]
+        if len(matches) > 1:
+            for index, match in enumerate(matches, 1):
+                if name == f"{base}#{index}":
+                    return match
+    raise ValueError("没有找到这个藏品，请用 /收藏 查找名称")
+
+
+def portrait_sources(store, owner, key, card):
+    from lib.paths import wiki_cache
+
+    ident = str(card.get("id") or "")
+    icon = Path(wiki_cache("icons", f"{ident}.png")) if re.fullmatch(r"[A-Za-z0-9_-]+", ident) else None
+    return icon, image_for(store, owner, key, card)
 
 
 def variants(owner, key):
@@ -132,7 +167,7 @@ def image_for(store, owner, key, card, slot=0):
         ident = variant.get("art", "")
         root = user_home(owner) / "collection" / "art" / key
     else:
-        ident, root = card["art"], store.root / "growth_art"
+        ident, root = card.get("art", ""), store.root / "growth_art"
     if not ART_ID.fullmatch(ident):
         return None
     path = root / f"{ident}.png"

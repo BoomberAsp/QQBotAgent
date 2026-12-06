@@ -268,7 +268,7 @@ async def dispatch(view, sender, store, command, text):
         if command == "/立绘生成":
             terms = text.split(maxsplit=2)
             if len(terms) != 3 or terms[1] not in ("0", "1", "2", "3"):
-                raise ValueError("用法 /立绘生成 收藏编号 参考槽位 场景描述。0 为原画")
+                raise ValueError("用法 /立绘生成 藏品名称 参考槽位 场景描述。0 为原画")
             card_id, card = await asyncio.to_thread(collection.owned, store, owner, terms[0])
             slot, brief = int(terms[1]), terms[2]
             if not collection.image_for(store, owner, card_id, card, slot):

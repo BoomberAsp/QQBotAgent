@@ -828,7 +828,8 @@ class QQOfficialSender:
         if self._sent >= self.max_messages_per_turn:
             return "dropped"
         try:
-            await self._bot.send(self._event,MessageSegment.file_image(Path(img.path)))
+            source = img.data if img.data is not None else Path(img.path)
+            await self._bot.send(self._event, MessageSegment.file_image(source))
             self._sent += 1
             return "sent"
         except ActionFailed:
@@ -911,7 +912,8 @@ class QQOfficialSender:
         if not self.group_reply_slots:
             return "dropped"
         try:
-            segment = MessageSegment.file_image(Path(img.path))
+            source = img.data if img.data is not None else Path(img.path)
+            segment = MessageSegment.file_image(source)
         except (TypeError, ValueError, OSError):
             return "failed"
         return await self._send_group_reply(segment)
@@ -1197,6 +1199,8 @@ class QQOfficialSender:
         return out
 
     def _image_segment(self, img: OutImage) -> MessageSegment | None:
+        if img.data is not None:
+            return MessageSegment.file_image(img.data)
         if img.path and os.path.isfile(img.path):
             # file_image(): bytes upload — the official API cannot read
             # local paths, and image(url) only accepts public URLs.

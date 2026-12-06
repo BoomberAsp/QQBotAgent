@@ -49,23 +49,32 @@ def _profile_paths(owner, scope, actor):
 
 def _read_version(meta):
     try:
-        return json.loads(meta.read_text(encoding="utf-8"))["version"]
-    except (OSError, ValueError, KeyError):
+        data = json.loads(meta.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return -1
+    if isinstance(data, dict) and data.get("style") == render.PROFILE_RENDER_STYLE:
+        version = data.get("version")
+        if isinstance(version, int):
+            return version
+    return -1
 
 
-def _pictures(store, owner, layout):
-    entries = collection.inventory(store, owner) if any(layout) else {}
-    items = []
-    for selection in (layout + [None] * 3)[:3]:
-        picture = None
-        if selection and selection["key"] in entries:
-            ident = selection["key"]
-            path = collection.image_for(store, owner, ident, entries[ident], selection["slot"])
-            if path:
-                picture = (path, selection["fit"], selection.get("focus", (0.5, 0.5)))
-        items.append(picture)
-    return items
+def _featured_art(layout):
+    # Older layouts can have a selection only in one of the two thumbnail slots.
+    return next((item for item in layout if item), None)
+
+
+def _picture(store, owner, layout):
+    selection = _featured_art(layout)
+    if selection is None:
+        return None
+    ident = selection["key"]
+    card = collection.inventory(store, owner).get(ident)
+    if card:
+        path = collection.image_for(store, owner, ident, card, selection["slot"])
+        if path:
+            return path, selection["fit"], selection.get("focus", (0.5, 0.5))
+    return None
 
 
 def _refresh(store, scope, actor):
@@ -77,12 +86,9 @@ def _refresh(store, scope, actor):
     with locked(meta):
         if path.is_file() and _read_version(meta) >= info["profile_version"]:
             return
-        canvas = render.profile_image(store.root, info, _pictures(store, owner, info["art_layout"]))
-        try:
+        with render.profile_image(store.root, info, _picture(store, owner, info["art_layout"])) as canvas:
             render.save_png(canvas, path)
-            atomic_json(meta, {"version": info["profile_version"]})
-        finally:
-            canvas.close()
+        atomic_json(meta, {"version": info["profile_version"], "style": render.PROFILE_RENDER_STYLE})
 
 
 def schedule(store, scope, actor):
@@ -142,14 +148,19 @@ async def send_profile(store, view, sender, target):
         return
     try:
         owner = store.resolve(target)["canonical"]
-        cache, _ = _profile_paths(owner, scope, target)
+        cache, meta = _profile_paths(owner, scope, target)
     except ValueError:
-        cache = None
-    schedule(store, scope, target)
+        cache = meta = None
+    task = schedule(store, scope, target)
     slots = getattr(sender, "group_reply_slots", None)
-    if (cache and cache.is_file() and store.group(scope)["config"]["features"].get("image", True)
+    if (cache is not None and store.group(scope)["config"]["features"].get("image", True)
             and (not isinstance(slots, int) or slots >= 2)):
-        if await send_picture(sender, cache, "群主页"):
+        if task and (not cache.is_file() or _read_version(meta) < 0):
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=4)
+            except asyncio.TimeoutError:
+                pass  # The refresh continues for the next request.
+        if cache.is_file() and _read_version(meta) >= 0 and await send_picture(sender, cache, "群主页"):
             await GroupReply("主页操作", rows=[actions], command_fallback=True).send(sender)
             return
     layout = [growth.BADGES[badge][0] for badge in info["badges_layout"] if badge in growth.BADGES]
@@ -220,11 +231,11 @@ def _edit_layout(store, view, args):
         raise ValueError("请先在本群建立主页")
     parts = args.split()
     if len(parts) < 3 or not parts[1].isdigit():
-        raise ValueError("用法 /主页编辑 徽章 1 徽章名 或 /主页编辑 立绘 1 收藏编号 0 完整")
+        raise ValueError("用法 /主页编辑 徽章 1 徽章名 或 /主页编辑 立绘 1 藏品名称 0 完整")
     kind, position, value = parts[:3]
     position = int(position) - 1
     badges = (info["badges_layout"] + [None] * 9)[:9]
-    art = (info["art_layout"] + [None] * 3)[:3]
+    art = info["art_layout"]
     with store.db() as db:
         pending = db.execute("SELECT * FROM growth_edits WHERE scope=? AND actor=? AND expires>=?",
                              (scope, actor, time.time())).fetchone()
@@ -240,8 +251,8 @@ def _edit_layout(store, view, args):
             origin = badges.index(badge)
             badges[origin] = badges[position]
         badges[position] = badge
-    elif kind == "立绘" and 0 <= position < 3:
-        art[position] = None
+    elif kind == "立绘" and position == 0:
+        art = [None]
         if value != "清空":
             ident, card = collection.owned(store, owner, value)
             slot = int(parts[3]) if len(parts) > 3 else 0
@@ -257,9 +268,9 @@ def _edit_layout(store, view, args):
                     raise ValueError("裁切位置需填 0 至 100 的横向和纵向百分比")
             elif len(parts) > 5:
                 raise ValueError("裁切可加两个坐标，例如 裁切 50 20")
-            art[position] = {"key": ident, "slot": slot, "fit": fit, "focus": focus}
+            art[0] = {"key": ident, "slot": slot, "fit": fit, "focus": focus}
     else:
-        raise ValueError("徽章格位为 1 至 9，立绘格位为 1 至 3")
+        raise ValueError("徽章格位为 1 至 9，立绘展区请使用 1 号画框")
     token = secrets.token_urlsafe(10)
     with store.db() as db:
         db.execute("INSERT OR REPLACE INTO growth_edits VALUES (?,?,?,?,?,?)",
@@ -274,18 +285,20 @@ async def preview_edit(store, view, sender, args):
         info = growth.profile(store, scope_for(view), identity_for(view))
         names = "、".join(growth.BADGES[k][0] for k in (info or {}).get("badges", {})) or "暂无"
         await GroupReply("编辑主页", [f"已获徽章 {names}", "/主页编辑 徽章 1 徽章名",
-            "/主页编辑 立绘 1 收藏编号 0 完整", "0 是原画，1 至 3 是个人图，可选 完整 或 裁切 50 20",
-            "将徽章名或收藏编号换成 清空 可清除该格"]).send(sender)
+            "/主页编辑 立绘 1 藏品名称 0 完整", "主页展示 1 幅立绘。原画用 0，个人图用 1 至 3，可选 完整 或 裁切 50 20",
+            "将徽章名或藏品名称换成 清空 可清除所选展位"]).send(sender)
         return
     owner, info, token = _edit_layout(store, view, args)
     command = f"/发布主页 {token}"
-    if store.group(scope_for(view))["config"]["features"].get("image", True):
+    slots = getattr(sender, "group_reply_slots", None)
+    if (store.group(scope_for(view))["config"]["features"].get("image", True)
+            and (not isinstance(slots, int) or slots >= 2)):
         with TemporaryDirectory(dir=store.root) as folder:
             path = Path(folder) / "preview.png"
 
             def build():
-                image = render.profile_image(store.root, info, _pictures(store, owner, info["art_layout"]))
-                with image:
+                picture = _picture(store, owner, info["art_layout"])
+                with render.profile_image(store.root, info, picture) as image:
                     render.save_png(image, path)
 
             try:
@@ -294,8 +307,9 @@ async def preview_edit(store, view, sender, args):
             except (OSError, ValueError):
                 log.warning("Could not render QQ profile preview", exc_info=True)
     names = [f"{i + 1}. {growth.BADGES[k][0]}" for i, k in enumerate(info["badges_layout"]) if k]
-    photos = [f"{i + 1}. {p['key']} 槽 {p['slot']} {p['fit']}" for i, p in enumerate(info["art_layout"]) if p]
-    await GroupReply("主页预览", [*names, *photos, command], [[Btn("发布主页", command, reply=True)]]).send(sender)
+    selection = _featured_art(info["art_layout"])
+    portrait = "主画框为空" if selection is None else f"主画框 · 立绘槽 {selection['slot']} · {selection['fit']}"
+    await GroupReply("主页预览", [*names, portrait, command], [[Btn("发布主页", command, reply=True)]]).send(sender)
 
 
 def publish(store, view, token):
