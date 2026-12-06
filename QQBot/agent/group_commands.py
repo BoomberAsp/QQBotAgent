@@ -44,7 +44,7 @@ GROWTH_COMMANDS = (
  GroupCommand('/立绘改词','any','<预览编号> <新提示词>'),
  GroupCommand('/确认生图','any','<预览编号>，使用追加配额'),
  GroupCommand('/立绘结果','any','<作业编号>'),
- GroupCommand('/保存立绘','any','<作业编号> <槽位> [替换]'),
+ GroupCommand('/保存立绘','any','<作业编号> [槽位]，可先查看槽位'),
 )
 
 COMMANDS = (*IMAGE_JOB_COMMANDS, *GROWTH_COMMANDS,

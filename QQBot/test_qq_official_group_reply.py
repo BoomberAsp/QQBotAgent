@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, PropertyMock, patch
 
 from nonebot.adapters.qq import Bot
 from nonebot.adapters.qq.exception import ActionFailed, NetworkError
@@ -127,6 +127,31 @@ class GroupReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("markdown", second)
         self.assertEqual(second["msg_seq"], 2)
         self.assertEqual(self.sender.group_reply_slots, 4)
+
+    async def test_rejected_navigation_keyboard_preserves_commands(self):
+        from agent.group_reply import GroupReply
+        from lib.button_spec import Btn
+
+        send = self.transport.send = AsyncMock(side_effect=[
+            ActionFailed(Response(400, content=b'{"code":304037}')),
+            ActionFailed(Response(400, content=b'{"code":40034011}')),
+            None,
+        ])
+        with patch.object(type(self.sender), "supports_keyboard", new_callable=PropertyMock, return_value=True):
+            reply = GroupReply("主页操作", rows=[[Btn("我的仓库", "/收藏", reply=True)]], command_fallback=True)
+            self.assertEqual(await reply.send(self.sender), "sent")
+
+        keyboard, markdown, plain = [call.args[1] for call in send.await_args_list]
+        self.assertEqual([segment.type for segment in keyboard], ["markdown", "keyboard"])
+        self.assertNotIn("/收藏", str(keyboard[0].data))
+        self.assertIn("/收藏", str(markdown.data))
+        self.assertIn("/收藏", plain.data["text"])
+
+        send.reset_mock(side_effect=True)
+        self.sender._sent = self.sender.max_messages_per_turn - 1
+        self.assertEqual(await reply.send(self.sender), "sent")
+        send.assert_awaited_once()
+        self.assertIn("/收藏", send.await_args.args[1].data["text"])
 
     async def test_uncertain_markdown_delivery_is_not_sent_again(self):
         wire = self.transport.post_group_messages

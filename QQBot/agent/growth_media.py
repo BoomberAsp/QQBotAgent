@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import os
+import re
 import secrets
 import time
 from datetime import datetime
@@ -222,14 +223,20 @@ async def _generate(store, job, label, expanded, reference):
         _finish(store, job["id"], success)
 
 
-def _save(store, scope, actor, owner, job, slot, replace):
+def _savable_card(store, owner, job):
     if job["owner"] != owner or job["state"] != "ready" or not job["item"]:
         raise ValueError("这个作业还没有可保存的预览")
     if time.time() - job["created"] > PREVIEW_TTL:
         raise ValueError("预览已过期")
-    card = collection.owned(store, owner, job["item"])[1]
+    if not Path(job["path"]).is_file():
+        raise ValueError("预览原图暂不可用")
+    return collection.owned(store, owner, job["item"])[1]
+
+
+def _save(store, scope, actor, owner, job, slot, replace, revision=""):
+    card = _savable_card(store, owner, job)
     collection.set_variant(owner, job["item"], slot, source=job["path"],
-                           name=f"{card['name']} CG", allow_replace=replace)
+                           name=f"{card['name']} CG", allow_replace=replace, expected_revision=revision)
     with store.db() as db:
         db.execute("BEGIN IMMEDIATE")
         growth._badge(db, scope, actor, "art", time.time(), job["id"])
@@ -329,13 +336,36 @@ async def dispatch(view, sender, store, command, text):
     if command == "/立绘结果":
         await _deliver(store, sender, job)
     elif command == "/保存立绘":
-        if len(terms) not in (2, 3) or terms[1] not in ("1", "2", "3"):
-            raise ValueError("用法 /保存立绘 作业编号 1|2|3 [替换]")
-        slot, replace = int(terms[1]), len(terms) == 3 and terms[2] == "替换"
-        await asyncio.to_thread(_save, store, scope, actor, owner, job, slot, replace)
+        token = job["id"]
+        if len(terms) == 1:
+            card = await asyncio.to_thread(_savable_card, store, owner, job)
+            artwork = await asyncio.to_thread(collection.variants, owner, job["item"])
+            slots = artwork.get("slots", {})
+            lines = [f"{number} 号槽 · {slots.get(str(number), {}).get('name') or '空'}"
+                     for number in (1, 2, 3)]
+            buttons = [Btn(f"选{number}号槽", f"/保存立绘 {token} {number}", reply=True)
+                       for number in (1, 2, 3)]
+            await GroupReply(f"保存 {card['name']}", lines, [buttons], command_fallback=True).send(sender)
+            return
+        if (len(terms) > 4 or terms[1] not in ("1", "2", "3")
+                or (len(terms) >= 3 and terms[2] != "替换")
+                or (len(terms) == 4 and not re.fullmatch(r"[a-f0-9]{16}", terms[3]))):
+            raise ValueError("用法 /保存立绘 作业编号 [槽位] [替换]")
+        slot = int(terms[1])
+        replace = len(terms) >= 3
+        revision = terms[3] if len(terms) == 4 else ""
+        try:
+            await asyncio.to_thread(_save, store, scope, actor, owner, job, slot, replace, revision)
+        except collection.SlotOccupied as exc:
+            confirmation = f"/保存立绘 {token} {slot} 替换 {exc.revision}"
+            await GroupReply("确认替换立绘", [f"{slot} 号槽已有作品，确认后会替换当前作品。"],
+                             [[Btn("确认替换", confirmation, reply=True)]],
+                             command_fallback=True).send(sender)
+            return
         profiles.invalidate_art(store, owner, job["item"], slot)
         profiles.schedule(store, scope, actor)
-        await GroupReply("立绘已保存", [f"已存入 {job['item']} 的 {slot} 号槽位"]).send(sender)
+        await GroupReply("立绘已保存", [f"已存入 {job['item']} 的 {slot} 号槽位"],
+                         [[Btn("我的仓库", "/收藏", reply=True)]], command_fallback=True).send(sender)
     else:
         raise ValueError("未知生图命令")
 
@@ -362,7 +392,8 @@ async def _deliver(store, sender, job):
     if state == "failed":
         reply = GroupReply("生成未完成", ["已返还预留配额"])
     elif state == "running":
-        reply = GroupReply("生图已排队", [f"/立绘结果 {token}"])
+        reply = GroupReply("生图已排队", rows=[[Btn("查看进度", f"/立绘结果 {token}", reply=True)]],
+                           command_fallback=True)
     elif state == "expired" or time.time() - job["created"] > PREVIEW_TTL:
         await GroupReply("预览已过期").send(sender)
         return
@@ -370,9 +401,9 @@ async def _deliver(store, sender, job):
         if store.group(job["scope"])["config"]["features"].get("image", True):
             outcome = await profiles.send_picture_status(sender, job["path"], "立绘预览")
             receipts.delivered(store, handle, outcome, image=True)
-        lines = [f"/立绘结果 {token}"]
+        buttons = [Btn("查看结果", f"/立绘结果 {token}", reply=True)]
         if job["item"]:
-            lines.insert(0, f"/保存立绘 {token} 1|2|3 [替换]")
-        reply = GroupReply("图片已生成", lines)
+            buttons.insert(0, Btn("保存立绘", f"/保存立绘 {token}", reply=True))
+        reply = GroupReply("图片已生成", rows=[buttons], command_fallback=True)
     await receipts.send(store, handle, reply, sender)
 

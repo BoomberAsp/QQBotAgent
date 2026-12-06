@@ -133,8 +133,12 @@ async def send_picture(sender, path, title, *, group=True):
 async def send_profile(store, view, sender, target):
     scope = scope_for(view)
     info = growth.profile(store, scope, target)
+    own = target == identity_for(view)
+    actions = ([Btn("我的仓库", "/收藏", reply=True), Btn("编辑主页", "/主页编辑", reply=True)]
+               if own else [Btn("我的主页", "/主页", reply=True)])
     if not info:
-        await GroupReply("这位成员还没有本群主页").send(sender)
+        await GroupReply("尚未建立本群主页" if own else "这位成员还没有本群主页",
+                         rows=[actions[:1]], command_fallback=True).send(sender)
         return
     try:
         owner = store.resolve(target)["canonical"]
@@ -142,12 +146,16 @@ async def send_profile(store, view, sender, target):
     except ValueError:
         cache = None
     schedule(store, scope, target)
-    if cache and cache.is_file() and store.group(scope)["config"]["features"].get("image", True):
+    slots = getattr(sender, "group_reply_slots", None)
+    if (cache and cache.is_file() and store.group(scope)["config"]["features"].get("image", True)
+            and (not isinstance(slots, int) or slots >= 2)):
         if await send_picture(sender, cache, "群主页"):
+            await GroupReply("主页操作", rows=[actions], command_fallback=True).send(sender)
             return
     layout = [growth.BADGES[badge][0] for badge in info["badges_layout"] if badge in growth.BADGES]
     await GroupReply(info["name"] or "群主页",
-                     [f"群币 {info['balance']}", f"展出徽章 {'、'.join(layout) or '暂无'}"]).send(sender)
+                     [f"群币 {info['balance']}", f"展出徽章 {'、'.join(layout) or '暂无'}"],
+                     [actions], command_fallback=True).send(sender)
 
 
 def _short_code(actor):
