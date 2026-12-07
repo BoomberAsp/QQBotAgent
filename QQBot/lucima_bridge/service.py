@@ -51,7 +51,7 @@ STAR_SOURCE_QUOTE_UNAVAILABLE = (
     "可用 /璐茜玛 查看星源商店 查询刷新计数。"
 )
 TASK_NAMES = {
-    "signin": "签到", "mail": "领邮件", "base": "领基地", "redeem": "兑换",
+    "signin": "星陨签到", "mail": "领邮件", "base": "领基地", "redeem": "兑换",
     "dispatch": "派遣领取", "achievement": "成就奖励", "guild": "佣兵团签到",
     "guild_weekly": "佣兵团周奖励", "donate": "佣兵团捐赠", "recruit": "免费招募",
     "stages": "扫荡关卡查询", "equipment": "装备筛选",

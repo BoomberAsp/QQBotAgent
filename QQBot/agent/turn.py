@@ -508,14 +508,15 @@ def _build_tool_registry() -> ToolRegistry:
     )
 
     from .growth_commands import lookup_tool, recruit_tool
-    from .growth_receipts import lookup_tool as growth_receipt_tool
+    from .growth_receipts import OPERATIONS as GROWTH_RECEIPT_OPERATIONS, lookup_tool as growth_receipt_tool
 
     registry.register(
         "group_growth_receipt", growth_receipt_tool,
-        "在原群只读查询当前成员自己的养成回执。用户问签到、抽卡扣币、发布主页、兑换配额或生图是否完成时使用。"
+        "在原群只读查询当前成员自己的养成回执。群签到对应 /群签到 的群币和好感经验奖励。"
+        "星陨签到应查璐茜玛回执。用户问群签到、抽卡扣币、发布主页、兑换配额或生图是否完成时使用。"
         "分别返回业务状态和 QQ 投递状态。可查最近回执或按回执引用查。此工具不执行命令，也不重试付款、发图或作业。",
         {"type": "object", "properties": {
-            "operation": {"type": "string", "enum": ["签到", "抽卡", "发布主页", "兑换配额", "生图"]},
+            "operation": {"type": "string", "enum": list(GROWTH_RECEIPT_OPERATIONS)},
             "ref": {"type": "string", "description": "可选，之前查询返回的回执引用，和确认码不同。"},
         }},
     )

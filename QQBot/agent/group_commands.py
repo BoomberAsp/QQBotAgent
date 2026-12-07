@@ -25,7 +25,7 @@ IMAGE_JOB_COMMANDS = (
 GROWTH_COMMANDS = (
  GroupCommand('/抽卡','any','[卡池] [UP角色]，单抽',('/单抽',)),
  GroupCommand('/十连抽','any','[卡池] [UP角色]'),
- GroupCommand('/群签到','any','领取本群每日奖励'),
+ GroupCommand('/群签到','any','领取本群每日养成奖励（群币或好感经验）'),
  GroupCommand('/群好感','any','查看当前群人格的好感',('/好感度',)),
  GroupCommand('/抽卡记录','any','查看本群最近抽卡'),
  GroupCommand('/确认抽卡','any','<订单>，提交抽卡'),

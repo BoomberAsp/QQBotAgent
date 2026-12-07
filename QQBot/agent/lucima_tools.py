@@ -32,7 +32,7 @@ _turn: ContextVar[ProposalTurn | None] = ContextVar("lucima_proposal_turn", defa
 MANUAL_TOOL = "lucima_manual"
 
 GROUP_PROMPT = (
-    "璐茜玛（Lucima、璐西玛、露西玛）是星陨账号工具，支持扫码绑定、账号快照、签到和奖励、装备筛选、"
+    "璐茜玛（Lucima、璐西玛、露西玛）是星陨账号工具，支持扫码绑定、账号快照、星陨签到和其他游戏内奖励、装备筛选、"
     "商店刷新、活动、虚构深渊和每日托管。用法、可用功能、绑定规则可以直接解释。"
     "同一游戏账号只能绑定一个 QQ 会话里的一个槽位，群内按发起成员隔离；换群或转私聊须先在原会话解绑。"
     "群内操作和回执会显示在原群。账号密码只在登录网页填写，门户令牌由系统处理。"
@@ -55,8 +55,10 @@ GROUP_PROPOSAL_PROMPT = (
 TOOLS = {
     "lucima_rewards": (
         REWARDS,
-        "处理星陨账号奖励：signin=签到、mail=领邮件、base=领基地、dispatch=领取已完成派遣奖励、"
-        "achievement=领日周成就、guild=团签到、guild_weekly=团周奖、recruit=免费招募、"
+        "处理星陨账号奖励。signin 是游戏内星陨签到（/璐茜玛 签到），仅在用户明确指星陨或璐茜玛签到时使用。"
+        "如果「签到」所指不明，先确认是群签到还是星陨签到。"
+        "mail=领邮件、base=领基地、dispatch=领取已完成派遣奖励、"
+        "achievement=领日周成就、guild=游戏内佣兵团签到、guild_weekly=团周奖、recruit=免费招募、"
         "friend_support=助战好友、send_meal=每日体力、reactor=动力转换、potion=成长药剂、"
         "starforce=升星水晶、tesseract=领取已完成的技能模块产物。",
         "留空。",
