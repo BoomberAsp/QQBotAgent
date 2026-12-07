@@ -259,12 +259,12 @@ class PrivateImageSourceTests(unittest.IsolatedAsyncioTestCase):
             await send("", "second", image=True)
             await send("可以", "yes")
             search.assert_awaited_once_with(data, image_path=str(path), user_id="private-user")
-            self.assertIn("查到图片来源。", turn._send_response.await_args.args[0])
+            self.assertIn("https://x.com/ChocoQAQ/status/123", turn._send_response.await_args.args[0])
             model_run.reset_mock()
             await send("帮我去抓取一下那个账号", "profile-followup")
             self.assertIn(profile_url, turn._safe_send.await_args.args[0])
             self.assertIn("原图出处待核实", turn._safe_send.await_args.args[0])
-            self.assertIn("网页读取超时", turn._safe_send.await_args.args[0])
+            self.assertNotIn("超时", turn._safe_send.await_args.args[0])
             model_run.assert_not_awaited()
             read.assert_awaited_once_with(profile_url)
             lookup.assert_not_awaited()
@@ -1061,7 +1061,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             yes.text = "可以"
             await runtime.run_group_turn(yes, self.sender)
             search.assert_awaited_once_with(data, image_path=str(path), user_id="a")
-            self.assertIn("找到来源", self.sender.send_group_text.await_args.args[0])
+            self.assertIn("https://x.com/ChocoQAQ", self.sender.send_group_text.await_args.args[0])
             again = view(message="confirm-again")
             again.text = "可以"
             await runtime.run_group_turn(again, self.sender)
