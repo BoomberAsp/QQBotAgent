@@ -64,11 +64,14 @@
         </section>
         <section class="panel settings">
           <div class="section-heading"><h2>上传审核</h2><button id="refresh-uploads" class="quiet" type="button">刷新状态</button></div>
-          <p class="hint">选中一个角色再上传。图片限 10 MB，支持静态 PNG、JPEG、WebP。</p>
+          <p class="hint">自定义立绘可直接用于主页画框。也可以选择已收藏的角色。单张限 10 MB，支持静态 PNG、JPEG、WebP。</p>
+          <label for="upload-target">上传用途</label>
+          <select id="upload-target"><option value="profile">主页自定义立绘</option></select>
           <div class="upload-row">
             <input id="upload-file" type="file" accept="image/png,image/jpeg,image/webp" aria-label="选择立绘图片">
-            <button id="submit-upload" type="button">提交审核</button>
+            <button id="submit-upload" type="button" disabled>提交审核</button>
           </div>
+          <output id="upload-result" class="hint" role="status" aria-live="polite">选择图片后即可提交。</output>
           <div id="upload-list" class="upload-list"></div>
           <div id="use-upload-panel" class="use-upload" hidden>
             <label for="upload-slot">将已通过的立绘存入</label>

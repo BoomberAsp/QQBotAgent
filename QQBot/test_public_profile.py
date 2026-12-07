@@ -139,6 +139,45 @@ def test_reviewed_upload_only_applies_on_publish_and_can_be_revoked(group):
         assert growth.profile(store, scope, actor)["profile_cache_min"] > info["profile_version"]
 
 
+def test_custom_portrait_can_be_reviewed_and_published_without_collection(group):
+    store, view, owner, _, _ = group
+    scope, actor = scope_for(view), identity_for(view)
+    with store.db() as db:
+        db.execute("DELETE FROM growth_draws WHERE scope=? AND actor=?", (scope, actor))
+    with TestClient(create_app(origin=ORIGIN, store=store), base_url=ORIGIN) as client:
+        _, code = open_pair(client, store, view)
+        editor.confirm_pair(store, view, code)
+        state = client.get("/api/editor").json()
+        assert state["cards"] == []
+        response = client.post("/api/uploads/profile", headers=WRITE, content=png((16, 80, 147, 255)))
+        assert response.status_code == 200, response.text
+        upload = response.json()["id"]
+        assert response.json()["state"] == "pending"
+        portrait = {"upload": upload, "fit": "裁切", "focus": [.5, .5]}
+        body = {"layout_version": state["layout_version"], "prior": None,
+                "layout": {"badges": [None] * 9, "portrait": portrait}}
+        assert client.put("/api/draft", headers=WRITE, json=body).status_code == 400
+        assert growth.profile(store, scope, actor)["art_layout"] == []
+
+        editor.review_upload(store, scope, upload, "approve", "")
+        draft = client.put("/api/draft", headers=WRITE, json=body)
+        assert draft.status_code == 200, draft.text
+        assert client.get("/api/preview").status_code == 200
+        assert client.post("/api/publish", headers=WRITE, json={"token": draft.json()["token"]}).status_code == 200
+        info = growth.profile(store, scope, actor)
+        assert info["art_layout"] == [portrait]
+        assert collection.inventory(store, owner) == {}
+        assert profiles._picture(store, owner, [portrait], scope=scope, actor=actor)[0].is_file()
+        assert profiles._picture(store, owner, [portrait], scope="other", actor=actor) is None
+
+        editor.review_upload(store, scope, upload, "revoke", "测试下架")
+        assert client.get(f"/api/uploads/{upload}/image").status_code == 404
+        final = growth.profile(store, scope, actor)
+        assert final["art_layout"] == [None]
+        assert final["layout_version"] > info["layout_version"]
+        assert final["profile_cache_min"] > info["profile_version"]
+
+
 def test_admin_http_review_uses_admin_session_and_group_scope(group, monkeypatch):
     from agent.group_service import GroupService
     from webui import group_admin, main
@@ -162,11 +201,20 @@ def test_admin_http_review_uses_admin_session_and_group_scope(group, monkeypatch
     review = f"{base}/{ident}/review"
     admin = {"X-Test-Admin": "yes", "X-Admin-Write": "1"}
     assert client.get(base).status_code == 401
+    assert client.get("/api/groups/profile-uploads").status_code == 401
+    assert "主页立绘审核" in client.get("/profile-reviews", headers=admin).text
+    queue = client.get("/api/groups/profile-uploads", headers=admin).json()
+    assert queue["items"][0]["id"] == ident
+    assert queue["items"][0]["group"]["gid"] == groups.gid(scope)
+    assert client.get("/api/groups/profile-uploads", headers=admin, params={"gid": "unknown"}).status_code == 404
     assert client.post(review, json={"action": "approve"}, headers={"X-Admin-Write": "1"}).status_code == 401
     assert client.get(base, headers=admin).json()[0]["state"] == "pending"
     assert client.get(f"{base}/{ident}/preview", headers=admin).headers["content-type"] == "image/png"
     assert client.post(review, json={"action": "approve"}, headers={**admin, "Origin": ORIGIN}).status_code == 403
     assert client.post(review, json={"action": "approve"}, headers=admin).json()["state"] == "approved"
+    assert not client.get("/api/groups/profile-uploads", headers=admin).json()["items"]
+    all_records = client.get("/api/groups/profile-uploads", headers=admin, params={"status": "all"}).json()["items"]
+    assert all_records[0]["state"] == "approved"
 
 
 def test_qq_publish_wins_over_stale_web_draft_but_coin_updates_do_not(group):

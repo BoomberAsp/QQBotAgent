@@ -65,17 +65,18 @@ def _featured_art(layout):
     return next((item for item in layout if item), None)
 
 
-def _picture(store, owner, layout):
+def _picture(store, owner, layout, *, scope=None, actor=None):
     selection = _featured_art(layout)
     if selection is None:
         return None
-    ident = selection["key"]
-    card = collection.inventory(store, owner).get(ident)
-    if card:
-        path = collection.image_for(store, owner, ident, card, selection["slot"])
-        if path:
-            return path, selection["fit"], selection.get("focus", (0.5, 0.5))
-    return None
+    if ident := selection.get("key"):
+        card = collection.inventory(store, owner).get(ident)
+        path = collection.image_for(store, owner, ident, card, selection["slot"]) if card else None
+    else:
+        from .profile_editor import approved_custom_path
+
+        path = approved_custom_path(store, scope, actor, owner, selection.get("upload"))
+    return (path, selection["fit"], selection.get("focus", (0.5, 0.5))) if path else None
 
 
 def _refresh(store, scope, actor):
@@ -87,7 +88,8 @@ def _refresh(store, scope, actor):
     with locked(meta):
         if path.is_file() and _read_version(meta) >= info["profile_version"]:
             return
-        with render.profile_image(store.root, info, _picture(store, owner, info["art_layout"])) as canvas:
+        picture = _picture(store, owner, info["art_layout"], scope=scope, actor=actor)
+        with render.profile_image(store.root, info, picture) as canvas:
             render.save_png(canvas, path)
         atomic_json(meta, {"version": info["profile_version"], "style": render.PROFILE_RENDER_STYLE})
 
@@ -315,7 +317,7 @@ async def preview_edit(store, view, sender, args):
             path = Path(folder) / "preview.png"
 
             def build():
-                picture = _picture(store, owner, info["art_layout"])
+                picture = _picture(store, owner, info["art_layout"], scope=info["scope"], actor=info["actor"])
                 with render.profile_image(store.root, info, picture) as image:
                     render.save_png(image, path)
 
@@ -326,7 +328,10 @@ async def preview_edit(store, view, sender, args):
                 log.warning("Could not render QQ profile preview", exc_info=True)
     names = [f"{i + 1}. {growth.BADGES[k][0]}" for i, k in enumerate(info["badges_layout"]) if k]
     selection = _featured_art(info["art_layout"])
-    portrait = "主画框为空" if selection is None else f"主画框 · 立绘槽 {selection['slot']} · {selection['fit']}"
+    portrait = "主画框为空"
+    if selection:
+        display = f"立绘槽 {selection['slot']}" if selection.get("key") else "主页自定义立绘"
+        portrait = f"主画框 · {display} · {selection['fit']}"
     await GroupReply("主页预览", [*names, portrait, command], [[Btn("发布主页", command, reply=True)]]).send(sender)
 
 
@@ -373,7 +378,7 @@ def invalidate_art(store, owner, ident, slot, *, clear=False):
             scope, actor = row["scope"], row["actor"]
             layout = json.loads(row["art_layout"])
             positions = [pos for pos, item in enumerate(layout)
-                         if item and item["key"] == ident and item["slot"] == slot]
+                         if item and item.get("key") == ident and item.get("slot") == slot]
             if not positions:
                 continue
             if clear:

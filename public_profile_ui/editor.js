@@ -6,6 +6,8 @@ const reviewLabels = {pending: '待审核', approved: '已通过', rejected: '�
 let model, layout, selectedCell = 0, selectedUpload = null;
 let dirty = false, conflict = false, timer, saving;
 let pairTimer, checkingPair = false;
+let uploading = false;
+const maxUploadBytes = 10_000_000;
 
 function feedback(text, error = false) {
   $('status').textContent = text;
@@ -15,13 +17,15 @@ function feedback(text, error = false) {
 async function api(path, {method = 'GET', body, raw} = {}) {
   const headers = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (raw !== undefined) headers['Content-Type'] = 'application/octet-stream';
   const response = await fetch(`/api/${path}`, {
     method, headers, credentials: 'same-origin',
     body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
   });
-  const data = await response.json();
-  if (!response.ok) {
-    const error = Error(data.error || '操作未完成，请重试。');
+  const data = response.headers.get('Content-Type')?.includes('application/json') ? await response.json() : null;
+  if (!response.ok || !data) {
+    const hints = {401: '编辑授权已过期，请回原群重新打开。', 413: '单张图片不能超过 10 MB。'};
+    const error = Error(data?.error || hints[response.status] || '操作未完成，请重试。');
     error.status = response.status;
     throw error;
   }
@@ -107,7 +111,6 @@ function renderSlots() {
   const container = $('slots');
   container.replaceChildren();
   const card = selectedCard();
-  $('submit-upload').disabled = card?.kind !== 'character';
   if (!card) return;
   for (const slot of card.slots) {
     const active = layout.portrait?.key === card.key && layout.portrait.slot === slot.slot && !layout.portrait.upload;
@@ -139,6 +142,13 @@ function renderPortrait() {
 }
 
 function chooseUpload(record) {
+  if (!record.item) {
+    selectedUpload = null;
+    $('use-upload-panel').hidden = true;
+    layout.portrait = {upload: record.id, fit: '完整', focus: [.5, .5]};
+    update();
+    return;
+  }
   selectedUpload = record;
   $('card-select').value = record.item;
   renderSlots();
@@ -184,8 +194,8 @@ function renderUploads() {
       await refreshUploads();
       feedback('已撤回。');
     })));
-    if (record.state === 'approved' && model.cards.some(card => card.key === record.item)) {
-      row.append(button('选用', () => chooseUpload(record)));
+    if (record.state === 'approved' && (!record.item || model.cards.some(card => card.key === record.item))) {
+      row.append(button(record.item ? '选用' : '应用到画框', () => chooseUpload(record)));
     }
     list.append(row);
   }
@@ -195,6 +205,7 @@ async function refreshUploads() {
   const fresh = await api('editor');
   model.uploads = fresh.uploads;
   model.cards = fresh.cards;
+  renderUploadTargets();
   renderSlots();
   renderUploads();
 }
@@ -241,6 +252,7 @@ async function loadEditor() {
   select.replaceChildren(new Option('选择藏品', ''));
   for (const card of model.cards) select.append(new Option(card.name, card.key));
   select.value = layout.portrait?.key || '';
+  renderUploadTargets();
   renderBadges(); renderSlots(); renderPortrait(); renderUploads();
   $('workspace').hidden = $('logout').hidden = false;
   $('pairing').hidden = true;
@@ -298,18 +310,51 @@ $('fit').onchange = () => { layout.portrait.fit = $('fit').value; update(); };
 for (const [index, id] of ['focus-x', 'focus-y'].entries()) {
   $(id).oninput = () => { layout.portrait.focus[index] = Number($(id).value) / 100; renderPortrait(); update(false); };
 }
-$('submit-upload').onclick = run(async () => {
+function renderUploadTargets() {
+  const select = $('upload-target');
+  const previous = select.value;
+  const roles = model.cards.filter(card => card.kind === 'character');
+  select.replaceChildren(new Option('主页自定义立绘', 'profile'),
+    ...roles.map(card => new Option(`角色仓库 · ${card.name}`, card.key)));
+  select.value = roles.some(card => card.key === previous) ? previous : 'profile';
+}
+
+function updateUploadButton() {
   const file = $('upload-file').files[0];
-  const card = selectedCard();
-  if (!file || card?.kind !== 'character') throw Error('请选择已持有的角色和图片。');
-  if (file.size > 10_000_000) throw Error('单张图片不能超过 10 MB。');
-  $('submit-upload').disabled = true;
+  $('submit-upload').disabled = uploading || !file || file.size > maxUploadBytes;
+  return file;
+}
+
+$('upload-file').onchange = () => {
+  const file = updateUploadButton();
+  $('upload-result').textContent = file?.size > maxUploadBytes
+    ? '这张图片超过 10 MB，请选择较小的图片。'
+    : (file ? '已选中图片，可以提交审核。' : '选择图片后即可提交。');
+};
+$('submit-upload').onclick = run(async () => {
+  const file = updateUploadButton();
+  if (!file || file.size > maxUploadBytes) return;
+  uploading = true;
+  updateUploadButton();
+  $('upload-result').textContent = '正在提交图片…';
   try {
-    await api(`uploads/${card.key}`, {method: 'POST', raw: file});
+    await api(`uploads/${$('upload-target').value}`, {method: 'POST', raw: file});
     $('upload-file').value = '';
-    await refreshUploads();
+    $('upload-result').textContent = '已提交，等待管理员审核。';
+    try {
+      await refreshUploads();
+    } catch {
+      $('upload-result').textContent = '已提交。可点「刷新状态」查看记录。';
+    }
     feedback('已提交。可以继续编辑徽章和现有立绘。');
-  } finally { renderSlots(); }
+  } catch (error) {
+    const message = error.status ? error.message : '上传连接中断，请重新选择图片后再试。';
+    $('upload-result').textContent = message;
+    throw Error(message);
+  } finally {
+    uploading = false;
+    updateUploadButton();
+  }
 });
 $('refresh-uploads').onclick = run(refreshUploads);
 $('use-upload').onclick = run(async () => {

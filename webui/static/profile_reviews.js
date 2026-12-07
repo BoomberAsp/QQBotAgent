@@ -1,9 +1,13 @@
 (() => {
-  const root = document.getElementById('profile-review');
+  'use strict';
+
+  const group = document.getElementById('profile-review-group');
+  const state = document.getElementById('profile-review-state');
   const list = document.getElementById('profile-review-list');
   const status = document.getElementById('profile-review-status');
   const states = {pending: '待审核', approved: '已通过', rejected: '已退回', withdrawn: '已撤回', revoked: '已下架'};
-  let group, loadNumber = 0;
+  const requested = new URLSearchParams(location.search).get('group') || '';
+  let loadNumber = 0;
 
   async function request(url, body) {
     const response = await fetch(url, body ? {
@@ -14,13 +18,12 @@
     return data;
   }
 
-  function action(label, kind, url, gid) {
+  function action(label, kind, url) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'btn';
     button.textContent = label;
     button.onclick = async () => {
-      if (gid !== group) return;
       let reason = '';
       if (kind === 'approve') {
         if (!confirm('确认通过这张图的立绘审核？')) return;
@@ -33,26 +36,26 @@
       button.disabled = true;
       try {
         await request(`${url}/review`, {action: kind, reason});
-        if (gid === group) await load();
+        await load(`已${label}。`);
       } catch (error) {
-        if (gid === group) status.textContent = error.message;
+        status.textContent = error.message;
       } finally { button.disabled = false; }
     };
     return button;
   }
 
-  function render(items, base, gid) {
+  function render(items) {
     list.replaceChildren();
-    if (!items.length) list.textContent = '本群暂无立绘上传记录。';
     for (const record of items) {
-      const url = `${base}/${encodeURIComponent(record.id)}`;
+      const gid = encodeURIComponent(record.group.gid);
+      const url = `/api/groups/${gid}/profile-uploads/${encodeURIComponent(record.id)}`;
       const card = document.createElement('article');
       card.className = 'card';
-      const title = document.createElement('h4');
+      const title = document.createElement('h3');
       title.textContent = `${record.name} · ${states[record.state] || record.state}`;
       const detail = document.createElement('p');
       detail.className = 'muted';
-      detail.textContent = `${record.submitter || '群成员'} · ${new Date(record.created * 1000).toLocaleString()}`;
+      detail.textContent = `${record.group.label} · ${record.submitter || '群成员'} · ${new Date(record.created * 1000).toLocaleString()}`;
       card.append(title, detail);
       if (record.reason) {
         const reason = document.createElement('p');
@@ -73,9 +76,9 @@
         card.append(preview);
         const controls = document.createElement('p');
         if (record.state === 'pending') {
-          controls.append(action('通过', 'approve', url, gid), action('退回', 'reject', url, gid));
+          controls.append(action('通过', 'approve', url), action('退回', 'reject', url));
         } else {
-          controls.append(action('下架', 'revoke', url, gid));
+          controls.append(action('下架', 'revoke', url));
         }
         card.append(controls);
       }
@@ -83,28 +86,24 @@
     }
   }
 
-  async function load() {
-    if (!group || !root.open) return;
-    const gid = group;
-    const currentLoad = ++loadNumber;
-    const base = `/api/groups/${encodeURIComponent(gid)}/profile-uploads`;
+  async function load(prefix = '', initialGroup = group.value) {
+    const counter = ++loadNumber;
     status.textContent = '正在加载…';
+    list.replaceChildren();
     try {
-      const items = await request(base);
-      if (gid !== group || currentLoad !== loadNumber) return;
-      render(items, base, gid);
-      status.textContent = '';
+      const params = new URLSearchParams({gid: initialGroup, status: state.value});
+      const data = await request(`/api/groups/profile-uploads?${params}`);
+      if (counter !== loadNumber) return;
+      group.replaceChildren(new Option('全部群', ''), ...data.groups.map(item => new Option(item.label, item.gid)));
+      group.value = initialGroup;
+      render(data.items);
+      status.textContent = prefix + (data.items.length ? `显示 ${data.items.length} 条记录。`
+        : (state.value === 'pending' ? '当前没有待审核的立绘。' : '当前没有立绘审核记录。'));
     } catch (error) {
-      if (gid === group && currentLoad === loadNumber) status.textContent = error.message;
+      if (counter === loadNumber) status.textContent = error.message;
     }
   }
 
-  root.addEventListener('toggle', load);
-  document.getElementById('profile-review-refresh').onclick = load;
-  window.addEventListener('group:selected', event => {
-    group = event.detail;
-    list.replaceChildren();
-    status.textContent = '';
-    load();
-  });
+  group.onchange = state.onchange = document.getElementById('profile-review-refresh').onclick = () => load();
+  load('', requested);
 })();

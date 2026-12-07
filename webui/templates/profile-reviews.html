@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card" aria-labelledby="review-heading">
+  <h2 id="review-heading">主页立绘审核</h2>
+  <div class="row" style="gap:12px;flex-wrap:wrap;align-items:end">
+    <label>群聊
+      <select id="profile-review-group"><option value="">全部群</option></select>
+    </label>
+    <label>审核状态
+      <select id="profile-review-state"><option value="pending">待审核</option><option value="all">全部状态</option></select>
+    </label>
+    <button type="button" class="btn" id="profile-review-refresh">刷新列表</button>
+  </div>
+  <p id="profile-review-status" role="status" aria-live="polite"></p>
+  <div id="profile-review-list"></div>
+</section>
+<script src="/static/profile_reviews.js"></script>
+{% endblock %}
