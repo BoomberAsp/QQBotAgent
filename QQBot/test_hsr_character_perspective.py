@@ -2,6 +2,7 @@
 import json
 
 from lib import hsr_perspective, story_router
+from lib.hsr_policy import answer_contract, plan_query
 from test_hsr_story_router import configured  # noqa: F401
 
 
@@ -20,6 +21,20 @@ def enable_perspective(configured, monkeypatch):
     }
     monkeypatch.setattr(story_router, 'profile', lambda build: data if build == 'test-hsr' else None)
     return data
+
+
+def test_herta_story_reply_defaults_to_in_world_language():
+    plan = plan_query('翁法罗斯现在怎么样了？')
+    for perspective in (False, True):
+        prompt = answer_contract(plan, 'herta', perspective=perspective)
+        assert '星穹铁道宇宙内和开拓者交谈' in prompt
+        assert '现在”默认正式服' not in prompt
+        assert '只说目前记录能确认的事态' in prompt
+        assert '单列简短的资料说明' in prompt
+
+    neutral = answer_contract(plan, 'nousson')
+    assert '现在”默认正式服最新开拓任务节点' in neutral
+    assert '星穹铁道宇宙内和开拓者交谈' not in neutral
 
 
 def test_scope_and_build_gate(configured, monkeypatch):

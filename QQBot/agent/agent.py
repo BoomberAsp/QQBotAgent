@@ -463,6 +463,15 @@ class Agent:
         schemas = (self.tools.get_schemas_for(allowed_tools) if allowed_tools is not None
                    else self.tools.get_schemas())
         tool_names = {schema["function"]["name"] for schema in schemas}
+        if "story_search" in tool_names:
+            from lib.hsr_policy import current_query_plan
+            from lib.hsr_retrieval_plan import retrieval_prompt
+            from lib.story_router import active as story_scope_active, current_story_scope
+            story_scope = current_story_scope.get()
+            if story_scope_active(story_scope) and story_scope.game == "hsr":
+                plan_prompt = retrieval_prompt(current_query_plan.get(), story_scope.persona, tool_names)
+                if plan_prompt:
+                    messages.append({"role": "system", "content": plan_prompt})
         if budget.lightweight and tool_names & WEB_LIMITS.keys():
             messages.append({"role": "system", "content": (
                 "轻量联网查询优先使用可靠来源。需要正文时，直接抓取已有的相关 HTTPS 链接。"
