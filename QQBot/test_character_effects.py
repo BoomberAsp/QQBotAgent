@@ -54,16 +54,49 @@ def test_index_reload_and_release_gate(tmp_path, monkeypatch):
     assert not gamedata_source.get_source().character_effects
 
 
+def test_bond_effect_lookup_uses_bond_catalog_and_reloads(tmp_path, monkeypatch):
+    monkeypatch.setenv('GAMEDATA_DIR', str(tmp_path))
+
+    def search(**args):
+        return json.loads(asyncio.run(character_effects.search_bond_effects(**args)))
+
+    assert '羁绊效果索引' in search(effect='拉条')['error']
+    record = {'artifact_id': 'Carnival012', 'effect': 'action_gauge', 'operation': 'increase',
+              'target': 'ally', 'value': 0.1, 'activation': 'conditional',
+              'conditions': [{'base_chance': 0.5}],
+              'path': [{'kind': 'artifact', 'id': 'Carnival012'}],
+              'evidence': [{'table': 'Artifact', 'row': 'Carnival012', 'column': 'LVProp.DynamicField1'}]}
+    data = {'schema': 2, 'game_build': 'test', 'statuses': {},
+            'artifacts': {'Carnival012': {'effect': {'zh_hans': '提升队友行动值。'}, 'star': 4}, 'A002': {}},
+            'records': [record, {**record, 'artifact_id': 'A002', 'target': 'self'}]}
+    catalog = {'items': [{'id': 'CARNIVAL012', 'name_cn': '装备测试名', 'release_status': 'released'}]}
+    monkeypatch.setattr(character_effects, 'WikiCatalog', lambda **_: SimpleNamespace(query=lambda kind: catalog))
+    (tmp_path / 'artifact_effects.json').write_text(json.dumps(data), encoding='utf-8')
+    result = search(effect='拉条', target='allies', bond='装备测试名')
+    assert result['matched'] == 1 and result['value_basis'] == 'base_parameters'
+    assert result['items'][0]['description'] == '提升队友行动值。'
+    assert result['items'][0]['effects'][0]['has_level_parameters'] is True
+    assert search(effect='推条')['matched'] == 0
+    assert search(effect='拉条')['filtered_by_release_status'] == 1
+    assert search(effect='拉条', release_status='all')['matched'] == 2
+    (tmp_path / 'manifest.json').write_text('{"game_build":"different-build"}', encoding='utf-8')
+    assert 'error' in search(effect='拉条')
+
+
 def test_effect_search_stays_in_the_bound_game(monkeypatch):
     token = story_router.current_story_scope.set(SimpleNamespace(game='hsr'))
     try:
         error = json.loads(asyncio.run(character_effects.search_character_effects(effect='免疫')))
+        assert 'Ark' in error['error']
+        error = json.loads(asyncio.run(character_effects.search_bond_effects(effect='免疫')))
         assert 'Ark' in error['error']
     finally:
         story_router.current_story_scope.reset(token)
     assert game_intent('有哪些提供免疫buff的角色？') == 'gameplay'
     assert game_intent('哪些自带命中率的角色？') == 'gameplay'
     assert game_intent('谁能解除对方免疫？') == 'gameplay'
+    assert game_intent('有没有带「自视甚高的欺侮」的羁绊？') == 'gameplay'
+    assert game_intent('有没有带「自视甚高的欺侮」的羁绊？', game='hsr') == ''
     assert game_intent('最近免疫力怎么样？') == ''
 
 

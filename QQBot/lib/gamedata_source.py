@@ -110,6 +110,7 @@ class GameData:
         self.bonds: dict[str, dict] = {}
         self.locale: dict[str, dict[str, str]] = {}
         self.character_effects: dict = {}
+        self.artifact_effects: dict = {}
         self.manifest: dict = {}
         self._alias: dict[str, str] = {}
         self._role_alias: dict[str, str] = {}
@@ -145,6 +146,13 @@ class GameData:
                 and isinstance(effects.get("roles"), dict) and isinstance(effects.get("records"), list)
                 and (effects["schema"] == 1 or isinstance(effects.get("statuses"), dict))):
             self.character_effects = effects
+        effects = self._read("artifact_effects.json")
+        if (isinstance(effects, dict) and effects.get("schema") == 2
+                and isinstance(effects.get("game_build"), str) and effects["game_build"]
+                and (not build or effects["game_build"] == build)
+                and isinstance(effects.get("artifacts"), dict) and isinstance(effects.get("records"), list)
+                and isinstance(effects.get("statuses"), dict)):
+            self.artifact_effects = effects
 
         for code in ("en", "zh_hans", "zh_hant"):
             table = self._read(os.path.join("locale", "slim", f"{code}.json"))
@@ -481,10 +489,10 @@ _SOURCE_STAMP: dict = {"stamp": None}
 
 
 def _source_stamp() -> tuple:
-    """产物版本指纹，支持独立发布的角色效果索引。"""
+    """产物版本指纹，支持独立发布的角色和羁绊效果索引。"""
     directory = os.path.abspath(default_dir())
     stamp = [directory]
-    for filename in ("manifest.json", "character_effects.json"):
+    for filename in ("manifest.json", "character_effects.json", "artifact_effects.json"):
         try:
             st = os.stat(os.path.join(directory, filename))
             stamp.append((st.st_ino, st.st_mtime_ns, st.st_size))
@@ -494,7 +502,7 @@ def _source_stamp() -> tuple:
 
 
 def get_source(refresh: bool = False) -> GameData:
-    """进程级单例；``manifest.json`` 变了就自动重建（上传后无需重启）。
+    """进程级单例，清单或效果索引更新后自动重建。
 
     产物缺失时返回 ``available=False`` 的空源（不抛异常）。
     """

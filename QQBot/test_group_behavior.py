@@ -808,7 +808,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_effect_lookup_is_gameplay_in_ark_and_scoped_to_ark(self):
         base = view()
         self.store.configure(scope_for(base), persona='rubi')
-        self.fake._perm_manager.get_allowed_tools = lambda role: {'search_character_effects'}
+        self.fake._perm_manager.get_allowed_tools = lambda role: {'search_character_effects', 'search_bond_effects'}
         ask = view(message='ark-effects')
         ask.text = '哪些角色能给队友上免疫？'
         await runtime.run_group_turn(ask, self.sender)
@@ -816,11 +816,18 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('search_character_effects', self.calls[-1].tools)
         self.assertNotIn('story_search', self.calls[-1].tools)
 
+        ask = view(message='ark-bond-effects')
+        ask.text = '哪些能推条的羁绊？'
+        await runtime.run_group_turn(ask, self.sender)
+        self.assertEqual(self.calls[-1].game_intent, 'gameplay')
+        self.assertIn('search_bond_effects', self.calls[-1].tools)
+
         self.store.configure(scope_for(base), persona='herta')
         ask = view(message='hsr-effects')
         ask.text = '哪些角色自带命中率？'
         await runtime.run_group_turn(ask, self.sender)
         self.assertNotIn('search_character_effects', self.calls[-1].tools)
+        self.assertNotIn('search_bond_effects', self.calls[-1].tools)
 
     async def test_group_image_references_preserve_speaker_and_explicit_quote(self):
         from hashlib import sha256
