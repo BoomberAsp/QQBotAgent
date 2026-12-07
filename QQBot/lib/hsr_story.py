@@ -62,6 +62,9 @@ class HsrStoryKB:
                    JOIN unit u USING(unit_id) JOIN block b USING(block_id) GROUP BY 1,2,3''')]
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.has_catalogue = {'mission_chapter', 'mission_node', 'mission_edge'} <= tables
+            self.has_block_provenance = {'metadata', 'provenance'} <= {
+                row[1] for row in db.execute("PRAGMA table_info(block)")
+            }
             self.chapters = [dict(r) for r in db.execute('SELECT * FROM mission_chapter')] if self.has_catalogue else []
             self.batch_missions = {
                 row['title'] for row in db.execute('SELECT title FROM mission_node WHERE length(title)>=3')
@@ -384,7 +387,7 @@ class HsrStoryKB:
             matches.append(' OR '.join(groups))
         elif len(terms) > 1:
             matches.append(' OR '.join('"'+t+'"' for t in terms))
-        native_columns = (', b.metadata AS block_metadata,b.provenance' if self.coverage.get('native_evidence')
+        native_columns = (', b.metadata AS block_metadata,b.provenance' if self.has_block_provenance
                           else " , '{}' AS block_metadata, '{}' AS provenance")
         names = [title for title in self.reference_titles if title in query][:12]
         names = [title for title in names if not any(title != other and title in other for other in names)]
@@ -529,6 +532,15 @@ class HsrStoryKB:
                 hit['conditions']=list(reversed(ancestry))
                 metadata = json.loads(hit.pop('block_metadata'))
                 hit['provenance'] = json.loads(hit['provenance'])
+                if hit['kind'] == 'caption_text':
+                    hit['caption_seconds'] = metadata.get('start_seconds')
+                    hit['caption_videos'] = [item['path'] for item in metadata.get('video_variants', [])]
+                if hit['work'] == 'wiki_gap':
+                    source = db.execute('''SELECT p.path FROM chunk_source cs JOIN source_page p USING(source_id)
+                        WHERE cs.chunk_id=? AND p.kind='bwiki' LIMIT 1''', (hit['chunk_id'],)).fetchone()
+                    hit['wiki_source'] = source[0] if source else ''
+                    hit['wiki_destination'] = metadata.get('url')
+                    hit['wiki_revision'] = metadata.get('declared_html_revision')
                 if metadata.get('reference_category'):
                     hit['reference_role'] = metadata['field_role']
                 if metadata.get('native_mission_evidence'):
@@ -618,6 +630,20 @@ def render(hits, budget=1800, *, perspective=False, quote=False, character_conte
             label += '\n措辞线索：' + '、'.join(labels)
         if hit.get('reference_role'):
             label += '\n客户端配置：' + hit['reference_role']
+        if hit.get('kind') == 'caption_text':
+            label += '\n证据类型：游戏过场字幕。'
+            if hit.get('caption_seconds') is not None:
+                label += f" 命中字幕从 {hit['caption_seconds']:.1f} 秒开始。"
+            if hit.get('caption_videos'):
+                label += ' 视频文件：' + ' / '.join(hit['caption_videos'])
+        if hit.get('wiki_source'):
+            kinds = {'wiki_transcription': 'Wiki 转录', 'wiki_navigation': 'Wiki 导航线索',
+                     'video_pointer': 'Wiki 收录的视频出处'}
+            label += '\n证据类型：' + kinds.get(hit['kind'], 'Wiki 资料') + '。' + hit['wiki_source']
+            if hit.get('wiki_revision'):
+                label += f"（修订 {hit['wiki_revision']}）"
+            if hit.get('wiki_destination'):
+                label += '\n目标链接：' + hit['wiki_destination']
         if hit.get('kind') == 'choice':
             label += '\n证据类型：玩家选项。'
         if hit['conditions']:
