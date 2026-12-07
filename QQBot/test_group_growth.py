@@ -497,7 +497,9 @@ async def test_checkin_receipt_survives_send_failure_and_scope_isolation(group, 
     monkeypatch.setattr(growth_profiles, "schedule", lambda *_: None)
     sender = SimpleNamespace(send_group_text=AsyncMock(return_value="failed"))
     await growth_commands.dispatch(view, sender, store, "/群签到", "")
-    first = growth_receipts.query(store, scope, actor, "签到")[0]
+    first = growth_receipts.query(store, scope, actor, "群签到")[0]
+    assert first["操作"] == "群签到"
+    assert growth_receipts.query(store, scope, actor, "签到")[0] == first
     assert first["业务状态"] == "已完成"
     assert first["业务摘要"] == {"本次获得群币": 10, "本次好感经验": 5}
     assert first["回执投递"] == "发送失败或被丢弃"

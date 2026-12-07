@@ -227,9 +227,9 @@ async def dispatch(view, sender, store, command, text):
                      f"好感经验 +{award['exp']}" if award["exp"] else ""]
             if award.get("level_up"):
                 lines.append(f"好感升至{award['level_up']}")
-            reply = GroupReply("今日签到成功", [line for line in lines if line])
+            reply = GroupReply("今日群签到成功", [line for line in lines if line])
         else:
-            reply = GroupReply("今天已经签到")
+            reply = GroupReply("今天已完成群签到")
         await receipts.send(store, receipt, reply, sender)
         return
     elif command == "/群好感":

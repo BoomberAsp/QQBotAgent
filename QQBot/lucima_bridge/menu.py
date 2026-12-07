@@ -49,7 +49,7 @@ PAGES = {
                  page_links(("签到体力", "daily"), ("基地生产", "base"), ("日常循环", "routine"),
                             ("活动奖励", "rewards"), ("每日托管", "schedule"))),
     "daily": Page("签到与体力", "auto", "月历、月卡与活动签到、助战好友奖励和每日体力。",
-                  page_links(("每日签到", "auto_signin"), ("助战好友", "auto_friend_support"), ("每日体力", "auto_send_meal"))),
+                  page_links(("星陨签到", "auto_signin"), ("助战好友", "auto_friend_support"), ("每日体力", "auto_send_meal"))),
     "base": Page("基地生产", "auto", "到点领取生产资源。", (
         *page_links(("动力转换", "auto_reactor"), ("成长药剂", "auto_potion"), ("升星水晶", "auto_starforce")),
         page_link("技能模块", "tesseract"))),
@@ -94,7 +94,7 @@ PAGES = {
                   page_links(("团概况", "guild_info"), ("团自动", "guild_auto"), ("团主动", "guild_manual"))),
     "guild_info": Page("团概况", "guild", "查看等级、成员数与签到状态。", (("刷新概况", "查看团概况"),)),
     "guild_auto": Page("佣兵团自动任务", "guild", "查看签到、捐赠、援助、商店和周奖励。",
-                       (("团签到", "团签到"), page_link("自动捐赠", "guild_donate"), page_link("自动援助", "guild_aid"),
+                       (("佣兵团签到", "团签到"), page_link("自动捐赠", "guild_donate"), page_link("自动援助", "guild_aid"),
                         page_link("团员商店", "guild_store"), page_link("团长商店", "guild_captain"),
                         page_link("周奖励", "guild_weekly"))),
     "guild_manual": Page("佣兵团主动任务", "guild", "团员商店与符合条件的周任务奖励。",
@@ -150,16 +150,17 @@ for action, parent in (
     ("potion", "base"), ("starforce", "base"), ("dispatch", "routine"), ("recruit", "routine"),
     ("refresh_secret", "routine"), ("achievement", "rewards"),
 ):
-    title = SCHEDULE_TASKS[action]
+    command = SCHEDULE_TASKS[action]
+    title = "星陨签到" if action == "signin" else command
     options = "派遣可领取已完成的奖励。" if action == "dispatch" else ""
     if action == "refresh_secret":
         options = "托管按免费额度刷新，自动购买 0 件。"
     if action == "send_meal":
         options = "游戏指定的体力投递窗口内执行。"
     PAGES["auto_" + action] = Page(title, parent,
-        options + f"\n发送 /璐茜玛 托管 {title} <HH:MM> 设置每日执行时间。",
-        (("执行一次", title), ("08:00", f"托管 {title} 08:00"), ("20:00", f"托管 {title} 20:00"),
-         ("托管状态", "托管状态"), ("关闭托管", f"停止托管 {title}")))
+        options + f"\n发送 /璐茜玛 托管 {command} <HH:MM> 设置每日执行时间。",
+        (("执行一次", command), ("08:00", f"托管 {command} 08:00"), ("20:00", f"托管 {command} 20:00"),
+         ("托管状态", "托管状态"), ("关闭托管", f"停止托管 {command}")))
 
 NAV_NAMES = {PAGES[target].title: target for _, target in
              ((label, command.split()[1]) for label, command in HOME_LINKS)}

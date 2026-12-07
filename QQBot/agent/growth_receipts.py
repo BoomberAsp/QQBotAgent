@@ -14,7 +14,7 @@ from .outbound import SendFailed
 log = logging.getLogger(__name__)
 
 OPERATIONS = {
-    "签到": "checkin",
+    "群签到": "checkin",
     "抽卡": "draw",
     "发布主页": "profile",
     "兑换配额": "quota",
@@ -156,8 +156,10 @@ async def reject(store, view, operation, reply, sender, error):
 
 
 def query(store, scope, actor, operation="", ref=""):
+    if operation == "签到":
+        operation = "群签到"
     if operation and operation not in OPERATIONS:
-        raise ValueError("操作可选签到、抽卡、发布主页、兑换配额或生图")
+        raise ValueError("操作可选群签到、抽卡、发布主页、兑换配额或生图")
     where = ["scope=?", "actor=?"]
     args = [scope, actor]
     if operation:
