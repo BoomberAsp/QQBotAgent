@@ -118,8 +118,8 @@ def resolve(view, scope, text: str) -> Followup | None:
 def _handles(result: "FindResult") -> list[str]:
     from lib.reverse_search.accounts import handle_of
 
-    handles = [*result.visual.watermarks, *("@" + a.handle for a in result.accounts if a.handle)]
-    handles.extend("@" + handle_of(source.url) for source in result.sources if source.kind == "profile")
+    handles = ["@" + a.handle for a in result.accounts if a.handle]
+    handles.extend("@" + handle_of(source.url) for source in result.sources)
     unique = {}
     for handle in handles:
         if re.fullmatch(_HANDLE, handle):
@@ -210,10 +210,8 @@ async def _account(followup: Followup, deadline: float) -> str:
             lines.append("本次未读到可核实的公开简介。")
     if not urls:
         lines.append("目前只有水印或搜索线索，尚未找到可核实的公开主页。")
-    if status:
-        lines.append(status)
-    if timed_out:
-        lines.append("网页读取超时，已保留找到的链接。")
+    if status or timed_out:
+        logger.info("[找图] 账号续查 status={} timeout={}", status, timed_out)
     match = next((source for source in result.sources if source.verification == "same_image"), None)
     if match:
         lines.append(f"已核验的同图页面 {match.url}")
@@ -250,7 +248,7 @@ async def _source(followup: Followup, workspace: str, deadline: float) -> str:
         except asyncio.TimeoutError:
             attachment = None
         if attachment is None or sha256(attachment[1]).digest() != recent.digest:
-            status.append("原附件已无法读取，重新发图后可以核验同图。")
+            return result.render() + "\n\n请重新发图以核验同图。"
         else:
             for source in candidates[:_PAGE_LIMIT]:
                 remaining = deadline - time.monotonic()
@@ -279,9 +277,8 @@ async def _source(followup: Followup, workspace: str, deadline: float) -> str:
         lines = ["暂未确认同图或原帖。"]
         if posts:
             lines.extend(["待核实的帖子", *(post.url for post in posts[:_PAGE_LIMIT])])
-        if result.visual.watermarks:
-            lines.append("图中水印 " + "、".join(result.visual.watermarks))
-    lines.extend(dict.fromkeys(status))
+    if status:
+        logger.info("[找图] 来源续查 status={}", status)
     return "\n".join(lines)
 
 

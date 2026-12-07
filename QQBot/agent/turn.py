@@ -3055,7 +3055,7 @@ async def handle_agent_turn(view: InboundMessage):
                 vision_image_paths.append(att.path)
                 _record_file(msg_id, att.name, att.path)
                 _record_session_file(user_id, att.path)
-                if _upload_persona and not att.quoted:
+                if _upload_persona and not att.quoted and not image_search.authorized:
                     _spawn_textualize_upload(
                         user_id, _upload_persona, "image", att.path)
             elif att.error:
@@ -3481,7 +3481,7 @@ async def handle_agent_turn(view: InboundMessage):
                 agent.run(
                     augmented_message, user_id,
                     client=client,
-                    progress_callback=_progress,
+                    progress_callback=None if image_search_authorized else _progress,
                     session_type=session_type,
                     allowed_tools=allowed_tools,
                     user_role=role.value,
@@ -3489,7 +3489,7 @@ async def handle_agent_turn(view: InboundMessage):
                     # supports_vision 才附图；否则维持占位文本 +
                     # read_file 懒分析（历史行为不变）。
                     images=(vision_image_paths
-                            if getattr(client, "supports_vision", False)
+                            if getattr(client, "supports_vision", False) and not image_search_authorized
                             else None),
                     # Official c2c streaming: deltas flow only when a
                     # streamer opened this turn (None keeps every other
@@ -6225,7 +6225,7 @@ async def _handle_portrait_command(text: str, user_id: str, view) -> bool:
 
 # ── 找图反查：/找图 · /找源 · /找作者（一期，零 token）──────────────
 # 设计见 docs/找图反查-方案.md。一期纯 HTTP 引擎（SauceNAO/IQDB/ascii2d/
-# trace.moe）+ VLM 识别 + 同名共识，不碰浏览器。命令直连，不进 agent 循环。
+# trace.moe）与 Lens 聚合来源链接。命令直连。
 _FIND_SOURCE_CMDS = ("/找图", "#找图", "/找源", "#找源", "/找作者", "#找作者")
 _FIND_SOURCE_HELP_CMDS = ("/找图帮助", "#找图帮助")
 
@@ -6250,8 +6250,7 @@ def _log_find_source_pick(view, source: str, path: str, data: bytes,
 async def _find_source_image(view, args: str):
     """Find the image for /找图 → (data_bytes, local_path, error_msg).
 
-    Priority: URL arg > 本条消息新发的图 > 引用图。local_path 供 VLM 用，
-    URL 下载时没有本地路径（VLM 分支自动跳过）。
+    Priority: URL arg > 本条消息新发的图 > 引用图。local_path 用于后续同图核验，URL 下载时可以为空。
     """
     from lib.reverse_search.net import safe_download
     args = args.strip()
@@ -6311,7 +6310,7 @@ async def _handle_find_source_command(text: str, user_id: str, view) -> bool:
             "也可以 `/找图 <图片URL>`；群聊里 @我 后同样可用。\n"
             "别名：/找源 /找作者\n"
             "能找什么：二次元画作/插画的出处与画师账号、番剧截图的作品与集数、"
-            "真人照片/coser 的社交账号（Google Lens 视觉匹配 + AI 概览识别）。\n"
+            "真人照片/coser 的来源链接（Google Lens 匹配）。\n"
             "限额：每人每天 20 次、全服每天 100 次、同用户 30 秒冷却；"
             "同图 30 天内重查走缓存不耗次数。图片最大 20MB，"
             "大图会自动压缩后再送引擎（不影响匹配精度）。\n"
@@ -6341,7 +6340,6 @@ async def _handle_find_source_command(text: str, user_id: str, view) -> bool:
 
     try:
         from lib.reverse_search.service import QuotaDenied, precheck, run
-        from lib.reverse_search.lens import lens_enabled
     except ImportError:
         await _safe_send("找图组件未安装（缺 PicImageSearch），请联系管理员。")
         return True
@@ -6350,8 +6348,7 @@ async def _handle_find_source_command(text: str, user_id: str, view) -> bool:
         await _safe_send(reason)
         return True
 
-    wait = "60" if lens_enabled() else "30"
-    await _safe_send(f"收到，开始找图，稍等（最多约 {wait} 秒）…")
+    await _safe_send("正在查找图片来源，请稍等。")
     try:
         result = await run(data, image_path=path or None, user_id=user_id)
     except QuotaDenied as e:

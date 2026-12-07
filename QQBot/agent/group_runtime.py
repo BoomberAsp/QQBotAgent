@@ -820,7 +820,8 @@ async def run_group_turn(view, sender=None):
                 try:
                     answer = await turn.agent.run(f"{event_context.label()}：{prompt[:5000]}",
                         "group_"+__import__('hashlib').sha256(scope.encode()).hexdigest()[:24],
-                        client=client,images=images or None,allowed_tools=allowed,user_role=role,persist=False,
+                        client=client,images=None if image_search and image_search.authorized else images or None,
+                        allowed_tools=allowed,user_role=role,persist=False,
                         **web_options)
                     return image_search.finalize_answer(answer) if image_search else answer
                 finally:

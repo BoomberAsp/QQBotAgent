@@ -84,20 +84,10 @@ class SearchQuery:
             "lookup_watermark": [row["id"] for row in watermarks
                                  if ("lookup_watermark", row["id"]) not in self.completed],
         }
-        from lib.reverse_search.render import show_visual_guess
-
-        payload = self.result.to_payload()
-        visual = payload["visual"]
-        if not show_visual_guess(self.result.sources, self.result.work):
-            visual = {key: visual[key] for key in ("watermark_text", "watermarks")}
         return json.dumps({
             "summary": self.result.render(),
             "sources": rows, "watermarks": watermarks,
-            "visual": visual, "work": self.result.work,
-            "account_clues": payload["accounts"][:3],
-            "engine_errors": self.result.engine_errors, "engines": self.result.engines,
-            "lens_exact_status": self.result.lens_exact_status,
-            "engine_status": self.result.engine_status,
+            "work": self.result.work,
             "available_actions": {action: ids for action, ids in actions.items() if remaining and ids},
             "remaining_refinements": remaining, "action_status": action_status,
         }, ensure_ascii=False, separators=(",", ":"))
