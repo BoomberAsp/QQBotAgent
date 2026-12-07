@@ -67,6 +67,7 @@ _PUBLIC_TOOLS: Set[str] = {
     "character_detail",
     "list_characters",
     "search_character_effects",
+    "search_bond_effects",
     "bond_detail",
     "parse_battle_screenshots",
     "redeem_code",

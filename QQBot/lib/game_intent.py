@@ -4,7 +4,7 @@ import re
 
 GAMEPLAY_TOOLS = frozenset({
     "character_detail", "list_characters", "bond_detail", "calculate_speed", "parse_battle_screenshots",
-    "search_character_effects",
+    "search_character_effects", "search_bond_effects",
 })
 _MECHANICS = re.compile(
     r"玩法|攻略|游戏机制|配队|配装|装备推荐|抽不抽|值得抽|值得养|怎么养|怎么打|怎么配|强度|倍率|"
@@ -14,9 +14,11 @@ _SKILL = re.compile(r"技能|羁绊效果")
 _EFFECT = re.compile(r"免疫|命中率|效果命中|状态命中|基础命中|普通命中|驱散|净化|推条|拉条|行动值|冷却|"
                      r"[正负]向状态|增益|减益|眩晕|晕眩|沉睡|沉默|沉眠|灼烧|中毒|流血|禁疗|护盾|无敌|潜伏|"
                      r"状态(?:回合|持续时间)|技能延长|\b(?:de)?buffs?\b", re.I)
-_EFFECT_LOOKUP = re.compile(r"(?:哪些|哪个|什么|有哪|筛选).{0,24}角色|角色.{0,24}(?:哪些|有谁)|"
+_EFFECT_LOOKUP = re.compile(r"(?:哪些|哪个|哪件|哪张|什么|有哪|有没有|筛选).{0,24}(?:角色|羁绊|神器)|"
+                            r"(?:角色|羁绊|神器).{0,24}(?:哪些|有谁|有吗)|"
                             r"谁.{0,12}(?:能|会|可以|自带|有|推条|拉条|驱散|净化)|反查|免疫\s*buff", re.I)
 _STATUS_OPERATION = re.compile(r"施加|附加|驱散|净化|延长.{0,8}(?:技能|状态)")
+_BOND_STATUS_LOOKUP = re.compile(r"(?:哪些|什么|有没有|有无).{0,6}(?:自带|附带|带有|带|提供).{1,20}的(?:羁绊|神器)")
 _RELEASE = re.compile(r"卡池|复刻|上线时间|实装时间|(?:何时|什么时候|几号)(?:上线|实装|出(?=[？?\s]|$))|上线了吗|实装了吗")
 _STORY = re.compile(r"剧情|世界观|主线|支线|身世|设定|经历|结局|后来发生|人物关系|台词|对白|出场")
 _RELATIONSHIP = re.compile(
@@ -45,8 +47,10 @@ def game_intent(text, *, in_character=True, game='ark_re'):
         relationship = match and (match["name"] or "") not in _GENERIC_TARGETS
         story_clause = bool(_STORY.search(clause) or relationship)
         story |= story_clause
-        effect_lookup = (game == 'ark_re' and _EFFECT_LOOKUP.search(clause)
-                         and (_EFFECT.search(clause) or _STATUS_OPERATION.search(clause)))
+        effect_lookup = (game == 'ark_re' and (
+            _BOND_STATUS_LOOKUP.search(clause)
+            or (_EFFECT_LOOKUP.search(clause) and (_EFFECT.search(clause) or _STATUS_OPERATION.search(clause)))
+        ))
         gameplay |= bool(_MECHANICS.search(clause) or effect_lookup
                          or (not story_clause and (_SKILL.search(clause) or _RELEASE.search(clause))))
     if story and gameplay:

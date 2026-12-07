@@ -28,6 +28,7 @@ current_group_run = ContextVar("current_group_run", default=None)
 GROUP_TOOLS = frozenset({"search_web", "web_fetch", "find_image_source", shared_cards.TOOL, "get_time", "geocode", "reverse_geocode",
                         "survey_status", "recall_conversation_event",
                         "search_poi", "get_weather", "character_detail", "list_characters", "bond_detail", "search_character_effects",
+                        "search_bond_effects",
                         "redeem_code", "get_changelog", "delegate_task", "story_search", "group_media", "send_sticker", "search_images", "fetch_image", "discover_images"})
 _ALL_GROUP_MEMBERS = frozenset({"web_fetch", shared_cards.TOOL, "delegate_task", "story_search", "group_media",
                                "send_sticker", "search_images", "fetch_image", "discover_images",
@@ -664,7 +665,7 @@ async def run_group_turn(view, sender=None):
             from lib.story_router import current_story_scope, make_scope, character_perspective, story_entity_terms
             story_scope = make_scope(persona, scope, valid)
             if not story_scope or story_scope.game != 'ark_re':
-                allowed.discard('search_character_effects')
+                allowed.difference_update({'search_character_effects', 'search_bond_effects'})
             story_query = question
             topic_anchor = ""
             intent = ""

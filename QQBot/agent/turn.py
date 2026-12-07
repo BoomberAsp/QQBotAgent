@@ -133,7 +133,7 @@ from tools.legacy_tools import (
 )
 from tools.character_detail import character_detail, character_detail_with_card
 from tools.character_list import list_characters
-from tools.character_effects import search_character_effects
+from tools.character_effects import search_bond_effects, search_character_effects
 from tools.bond_detail import bond_detail, bond_detail_with_card
 from tools.speed_check import battle_screenshot_tool
 from tools.card_renderer import (
@@ -645,6 +645,19 @@ def _build_tool_registry() -> ToolRegistry:
             },
         },
     )
+    effect_properties = {
+        "effect": {"type": "string", "enum": ["immunity", "hit_rate", "effect_hit", "status", "dispel",
+                                                      "action_gauge", "cooldown", "status_duration"],
+                   "description": "要查的效果；可只传 status"},
+        "operation": {"type": "string", "enum": ["auto", "grant", "increase", "decrease", "remove", "dispel", "any"]},
+        "target": {"type": "string", "enum": ["any", "self", "allies", "team", "enemy"], "description": "allies 包含能覆盖队友的单体或群体效果"},
+        "activation": {"type": "string", "enum": ["any", "constant", "conditional"]},
+        "status": {"type": "string", "description": "状态名称或内部 ID"},
+        "polarity": {"type": "string", "enum": ["any", "positive", "negative", "unclassified"], "default": "any"},
+        "release_status": {"type": "string", "enum": ["released", "unreleased", "unknown", "all"], "default": "released"},
+        "offset": {"type": "integer", "minimum": 0, "default": 0},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8},
+    }
     registry.register(
         "search_character_effects", search_character_effects,
         "按技能、被动、觉醒和特殊 Buff 反查 Ark Re:Code 角色。"
@@ -655,23 +668,21 @@ def _build_tool_registry() -> ToolRegistry:
         "拉条/推条用 effect=action_gauge 加 increase/decrease；延长技能冷却用 effect=cooldown，"
         "延长状态回合用 effect=status_duration，两项都传 increase。"
         "按证据给出条件与来源。目标未知时说明；公式和条件型加成按原条件表述。",
-        {
-            "type": "object",
-            "properties": {
-                "effect": {"type": "string", "enum": ["immunity", "hit_rate", "effect_hit", "status", "dispel",
-                                                              "action_gauge", "cooldown", "status_duration"],
-                           "description": "要查的效果；可只传 status"},
-                "operation": {"type": "string", "enum": ["auto", "grant", "increase", "decrease", "remove", "dispel", "any"]},
-                "target": {"type": "string", "enum": ["any", "self", "allies", "team", "enemy"], "description": "allies 包含能覆盖队友的单体或群体效果"},
-                "activation": {"type": "string", "enum": ["any", "constant", "conditional"]},
-                "status": {"type": "string", "description": "状态名称或内部 ID"},
-                "polarity": {"type": "string", "enum": ["any", "positive", "negative", "unclassified"], "default": "any"},
-                "role": {"type": "string", "description": "可选，核对单个角色的名称、别名或 ID"},
-                "release_status": {"type": "string", "enum": ["released", "unreleased", "unknown", "all"], "default": "released"},
-                "offset": {"type": "integer", "minimum": 0, "default": 0},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8},
-            },
-        },
+        {"type": "object", "properties": {**effect_properties,
+         "role": {"type": "string", "description": "可选，核对单个角色的名称、别名或 ID"}}},
+    )
+    registry.register(
+        "search_bond_effects", search_bond_effects,
+        "按装备效果和特殊状态反查 Ark Re:Code 的神器／羁绊。问哪些神器有某种效果时用此工具。"
+        "免疫用 immunity；普通命中率用 hit_rate，效果命中用 effect_hit。"
+        "指定正负状态用 effect=status 加状态名称或 ID；施加用 grant，解除用 remove。"
+        "驱散敌方增益用 dispel,target=enemy,polarity=positive；净化我方减益用 dispel,polarity=negative。"
+        "拉条/推条用 action_gauge 加 increase/decrease；技能冷却用 cooldown，状态回合用 status_duration。"
+        "self 指装备者。注明触发条件、概率、随机选择和装备职业；带强化参数时按基础效果表述。"
+        "默认只查已确认上线的羁绊。若有结果因上线状态被过滤，回答时说明筛选范围。"
+        "查单个已知羁绊的图鉴详情用 bond_detail。",
+        {"type": "object", "properties": {**effect_properties,
+         "bond": {"type": "string", "description": "可选，核对单个羁绊的名称、别名或 ID"}}},
     )
     registry.register(
         "character_detail", character_detail,
@@ -2039,7 +2050,8 @@ def _get_user_info() -> str:
     dev_tools = {"execute_code", "shell_exec", "web_fetch", "download_repo", "get_system_load"}
     fun_tools = {"gacha_pull", "play_gacha_animation", "calculate_speed",
                  "compare_speed_probability", "explain_code", "translate_text",
-                 "character_detail", "list_characters", "search_character_effects", "bond_detail", "parse_battle_screenshots"}
+                 "character_detail", "list_characters", "search_character_effects", "search_bond_effects",
+                 "bond_detail", "parse_battle_screenshots"}
     misc = allowed - info_tools - dev_tools - fun_tools
 
     sections = [

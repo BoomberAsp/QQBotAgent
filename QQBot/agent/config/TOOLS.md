@@ -493,6 +493,10 @@ Anti-bot handling is a two-tier ladder:
 
 按 Ark 技能、被动、觉醒和特殊 Buff 的效果反查角色。给队友上免疫使用 `effect="immunity"`、`operation="grant"`、`target="allies"`。自身普通命中率使用 `effect="hit_rate"`、`target="self"`，效果命中使用 `effect="effect_hit"`。指定 Buff 可以用 `status`。查驱散用 `operation="remove"`，答复中说明返回的 `dispel` 是通用驱散，按实际条件处理可解除状态。
 
+## Tool: search_bond_effects
+
+当用户问哪些羁绊或神器有某种战斗效果时使用。参数与角色反查一致，可用 `bond` 限定装备名称或 ID。`self` 指装备者。拉条和推条分别用 `effect="action_gauge"` 搭配 `increase`、`decrease`，用 `status` 可查指定正负状态。分别说明装备职业、触发条件及作用对象。基础参数、随机结果和局部目标按证据描述。一级参数可能随强化变化。默认只查已上线羁绊，查到其他上线状态时明确说明。单件羁绊的完整资料使用 `bond_detail`。
+
 - 施加任意已收录的正向或负向状态时用 `effect="status"` 和 `status="名称或ID"`。解除该状态时加 `operation="remove"`。仅传 `status` 可同时查看状态定义。
 - 通用驱散用 `effect="dispel"`，并按问题传 `polarity="positive"`（驱散增益）或 `"negative"`（净化减益）。保留定向移除、随机选择以及可解除限制。
 - 拉条和推条用 `effect="action_gauge"` 加 `operation="increase"` 或 `"decrease"`，固定值 `0.2` 表示 20%。`value_rule` 是公式，保留条件。
