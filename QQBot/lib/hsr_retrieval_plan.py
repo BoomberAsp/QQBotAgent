@@ -40,7 +40,8 @@ def retrieval_prompt(plan, persona, tools):
     if identity:
         steps.append('沿别名和称号查本人原话及独立旁证；涉及职务时保留“前任”“现任”和对应时点。')
     if visual:
-        steps.append('先用任务名或字幕定位正式过场，再用视频出处和时间戳核对画面。'
+        steps.append('先用 story_search 的 position 参数定位过场。问片尾用 ending，问开场用 opening。'
+                     '已知版本、篇章名就传入 version、chapter，未知任务名可以省略，再用出处和时间戳核对画面。'
                      '字幕支持台词；外形和动作以实际画面为据。同一外形只能作为身份线索。')
     elif causal:
         steps.append('查明事件经过和角色交代的原因，把原文能证实的因果与基于线索的推断分别写清楚。')
