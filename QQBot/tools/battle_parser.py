@@ -263,11 +263,14 @@ def _missing_path_hint(path: str) -> str:
     return f"。该目录下现有图片: {shown}{more}"
 
 
-async def parse_battle_screenshots(paths: list[str], mode: str = "full") -> str:
+async def parse_battle_screenshots(
+    paths: list[str], mode: str = "full", *, repair_paths: bool = True,
+) -> str:
     """Extract structured battle data from 1-2 screenshots.
 
     Args:
         paths: 1 or 2 image file paths (1=current state only, 2=pre+post).
+        repair_paths: Allow fuzzy lookup for caller-supplied paths. Disable for bound uploads.
         mode: "light" (轻量：仅提取角色名与行动值，跳过技能解析与行动值
             修正，约 10 秒) or "full" (全量：完整流程，含技能解析与行动值
             修正，约 90 秒)。默认 "full"。
@@ -297,10 +300,12 @@ async def parse_battle_screenshots(paths: list[str], mode: str = "full") -> str:
 
     resolved_paths: list[str] = []
     for path in paths:
-        resolved, note = _resolve_screenshot_path(path)
+        resolved, note = _resolve_screenshot_path(path) if repair_paths else (path, None)
         if note:
             warnings.append(note)
         if not os.path.isfile(resolved):
+            if not repair_paths:
+                return json.dumps({"error": "绑定的战报图片已失效，请重新上传。"}, ensure_ascii=False)
             return json.dumps(
                 {"error": f"截图文件不存在: {path}{_missing_path_hint(path)}"},
                 ensure_ascii=False,

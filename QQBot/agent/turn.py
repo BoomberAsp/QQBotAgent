@@ -716,7 +716,7 @@ def _build_tool_registry() -> ToolRegistry:
     )
     registry.register(
         "parse_battle_screenshots", battle_screenshot_tool,
-        "Ark Re:Code 截图测速。使用用户上传或引用的原始文件路径，默认全量。"
+        "Ark Re:Code 截图测速。默认全量。私聊使用用户上传或引用的原始图片路径，群聊省略 paths，使用本轮绑定的本人截图。"
         "已知我方速度就一并传 reference_speeds，资料齐全时直接返回简报；"
         "clarification 表示需要核对的具体条件。只询问缺失或影响结果的信息。"
         "用户要求查看详情时传 detail=true；已有结果时省略 paths，回查当前会话。"

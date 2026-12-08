@@ -1163,6 +1163,85 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             parse.assert_awaited_once()
             self.assertFalse(self.calls)
 
+    async def test_group_natural_speed_uses_owned_uploads_and_scoped_details(self):
+        from agent.context import _current_user_workspace
+        from agent.inbound import Attachment
+        from test_battle_action_gauge import speed_report
+        from tools.speed_check import _recent, battle_screenshot_tool
+
+        self.addCleanup(_recent.clear)
+        self.fake._perm_manager.get_allowed_tools = lambda _: {
+            "calculate_speed", "parse_battle_screenshots",
+        }
+        request = view(message="natural-speed")
+        request.text = "帮我给这两张团战截图测速，米德速度228"
+        request.attachment_kinds = ("image",)
+        uploaded = []
+
+        async def attachments(_):
+            root = Path(_current_user_workspace.get())
+            for name in ("pre.png", "post.png"):
+                path = root / name
+                path.touch()
+                uploaded.append(str(path.resolve()))
+            return [Attachment("image", path) for path in uploaded]
+
+        request.resolver = NS(resolve=AsyncMock(side_effect=attachments))
+
+        async def run(text, *args, allowed_tools, images, **kwargs):
+            self.assertTrue({"calculate_speed", "parse_battle_screenshots"} <= allowed_tools)
+            self.assertIn("本轮已绑定 2 张本人图片", text)
+            self.assertIsNone(images)
+            reply = json.loads(await battle_screenshot_tool(reference_speeds={"米德": 228}))
+            self.assertTrue(reply["details_available"])
+            return reply["summary"]
+
+        self.fake.agent.run = run
+        with patch("tools.speed_check.parse_battle_screenshots", new_callable=AsyncMock,
+                   return_value=json.dumps(speed_report())) as parse:
+            await runtime.run_group_turn(request, self.sender)
+            self.assertTrue(any(
+                "257.16" in call.args[0] for call in self.sender.send_group_text.await_args_list
+            ))
+            parse.assert_awaited_once_with(uploaded, mode="full", repair_paths=False)
+
+            details = view(message="natural-speed-detail")
+            details.text = "/测速 详情"
+            await runtime.run_group_turn(details, self.sender)
+            self.assertIn("猫祭 4% → 111%", self.sender.send_group_text.await_args.args[0])
+            parse.assert_awaited_once()
+
+            async def other_run(*args, **kwargs):
+                denied = json.loads(await battle_screenshot_tool(paths=uploaded))
+                self.assertIn("本人截图", denied["error"])
+                cached = json.loads(await battle_screenshot_tool(detail=True))
+                self.assertIn("没有可回查", cached["error"])
+                return denied["error"]
+
+            self.fake.agent.run = other_run
+            other = view(user="b", message="quoted-speed")
+            other.text = "帮我测速"
+            other.reply_message_id = request.message_id
+            other.attachments = [Attachment("image", path, quoted=True) for path in uploaded]
+            await runtime.run_group_turn(other, self.sender)
+            self.assertIn("本人截图", self.sender.send_group_text.await_args.args[0])
+            parse.assert_awaited_once()
+
+            async def reuse(*args, **kwargs):
+                reply = json.loads(await battle_screenshot_tool(reference_speeds={"米德": 228}))
+                return reply["summary"]
+
+            self.fake.agent.run = reuse
+            followup = view(message="natural-speed-reference")
+            followup.text = "用刚才上传的截图再帮我测速"
+            followup.reply_message_id = request.message_id
+            self.sender.send_group_text.reset_mock()
+            await runtime.run_group_turn(followup, self.sender)
+            self.assertTrue(any(
+                "257.16" in call.args[0] for call in self.sender.send_group_text.await_args_list
+            ))
+            self.assertEqual(parse.await_count, 2)
+
     async def test_unmentioned_default_no_agent(self):
         v=view(); v.mentioned=False
         await runtime.run_group_turn(v,self.sender)

@@ -26,7 +26,7 @@ current_group_run = ContextVar("current_group_run", default=None)
 # Group-safe tools only. File, shell, personal retrieval and social-media
 # tools need explicit group-resource adapters before they may join this list.
 GROUP_TOOLS = frozenset({"search_web", "web_fetch", "find_image_source", shared_cards.TOOL, "get_time", "geocode", "reverse_geocode",
-                        "survey_status", "recall_conversation_event",
+                        "survey_status", "recall_conversation_event", "calculate_speed", "parse_battle_screenshots",
                         "search_poi", "get_weather", "character_detail", "list_characters", "bond_detail", "search_character_effects",
                         "search_bond_effects",
                         "redeem_code", "get_changelog", "delegate_task", "story_search", "group_media", "send_sticker", "search_images", "fetch_image", "discover_images"})
@@ -142,6 +142,8 @@ class GroupRun:
     reserve_reply: Callable[[], bool] | None = None
     proactive_stickers: bool = False
     card: shared_cards.CardSession | None = None
+    battle_key: tuple | None = None
+    battle_paths: tuple[str, ...] = ()
 
     def messages(self, agent, text, images=None):
         from .context import _delegate_depth
@@ -174,6 +176,13 @@ class GroupRun:
                 "search_images 按关键词找来源；用户问图片内容或查此前图片的出处时，先确认所指图片。"
             )))
             messages.append(dict(role="system", content=GROUP_PROMPT))
+        if "parse_battle_screenshots" in self.tools:
+            messages.append(dict(role="system", content=(
+                "成员明确请求《星陨计划》团战测速时，用 parse_battle_screenshots 处理已绑定的本人截图，"
+                "群聊中省略 paths，已知参考速度传 reference_speeds。用户发数值模板可调用 calculate_speed。"
+                "有 summary 直接给简报；有 clarification 只问缺项。追问测速详情用 detail=true，"
+                "无需重跑 OCR。普通看图或闲聊不发起测速。"
+            )))
         rule = game_reply_rule(self.game_intent)
         if rule:
             messages.append(dict(role="system", content=rule))
@@ -709,6 +718,7 @@ async def run_group_turn(view, sender=None):
                            story_query=story_query if story_query != question else "",
                            card=card_session)
             run.actor=ident["canonical"]; run.event=view.message_id
+            run.battle_key = ("group", scope, identity_for(view), generation)
             run.growth_view, run.growth_sender = view, sender
             run.autonomous = reason != "direct"
             run.reserve_reply = reserve_reply
@@ -759,6 +769,12 @@ async def run_group_turn(view, sender=None):
                         attachments = await view.load_attachments()
                     except Exception:
                         attachments = []
+                # Keep upload provenance before ordinary vision adds quoted images.
+                battle_uploads = [att for att in attachments if not att.quoted]
+                if "parse_battle_screenshots" in allowed and (referring or view.reply_message_id):
+                    battle_uploads.extend(
+                        image_context.recall(image_key, view.reply_message_id, uploads_only=True)
+                    )
                 if not image_context.images_only(attachments) and (referring or view.reply_message_id):
                     recalled = image_context.recall(image_key, view.reply_message_id)
                     if image_context.local_images(recalled, str(group_workspace)):
@@ -773,8 +789,11 @@ async def run_group_turn(view, sender=None):
                         if previous:
                             from dataclasses import replace
                             try:
-                                attachments = [replace(att, quoted=True)
-                                               for att in await previous[4].load_attachments()]
+                                previous_view = previous[4]
+                                previous_attachments = await previous_view.load_attachments()
+                                if identity_for(previous_view) == identity_for(view):
+                                    battle_uploads.extend(att for att in previous_attachments if not att.quoted)
+                                attachments = [replace(att, quoted=True) for att in previous_attachments]
                             except Exception:
                                 attachments = []
                 if not valid():
@@ -787,6 +806,15 @@ async def run_group_turn(view, sender=None):
                             prompt += "（近期有机器人已发图片，可按会话引用和展示序号回查。）"
                         elif reason == "direct":
                             return "我没对上你说的那张图，引用一下或再发一次？"
+                if "parse_battle_screenshots" in allowed:
+                    from pathlib import Path
+
+                    battle_images = image_context.local_images(battle_uploads, str(group_workspace))
+                    if ordinal is not None:
+                        battle_images = image_context.select(battle_images, ordinal)
+                    run.battle_paths = tuple(dict.fromkeys(str(Path(att.path).resolve()) for att in battle_images))
+                    if run.battle_paths:
+                        prompt += f"（本轮已绑定 {len(run.battle_paths)} 张本人图片，明确请求战报测速时工具可以读取。）"
                 local = image_context.local_images(attachments, str(group_workspace))
                 images = [att.path for att in local[:4]]
                 client = turn._model_router.flash_client
@@ -799,7 +827,7 @@ async def run_group_turn(view, sender=None):
                 if images and any(att.quoted for att in local):
                     prompt += "（结合本轮引用的图片回应。）"
                 if (summary or referring or image_context.images_only(attachments)) and not images:
-                    prompt += "（本轮仅有附件类型信息，未读取内容，请勿猜测。）"
+                    prompt += "（本轮没有直接读取图像内容，请勿猜测。）"
                 if image_source_tools.TOOL_NAME in allowed:
                     allowed.discard(image_source_tools.TOOL_NAME)
                     image_search = image_source_tools.prepare(

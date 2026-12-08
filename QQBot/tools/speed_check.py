@@ -229,6 +229,10 @@ def format_battle_details(result: dict) -> str:
     return "\n".join(lines)
 
 
+def _battle_error(message: str) -> str:
+    return json.dumps({"error": message}, ensure_ascii=False)
+
+
 async def battle_screenshot_tool(
     paths: list[str] | None = None,
     mode: str = "full",
@@ -237,16 +241,34 @@ async def battle_screenshot_tool(
 ) -> str:
     from agent.context import _current_platform, _current_user_id
     from agent.cognitive_state import current_generation, current_scope
+    from agent.group_runtime import current_group_run
 
-    user, scope = _current_user_id.get(), current_scope.get()
-    key = ("agent", _current_platform.get(), user, scope, current_generation.get()) if user and scope else None
+    group = current_group_run.get()
+    if group is None:
+        user, scope = _current_user_id.get(), current_scope.get()
+        key = ("agent", _current_platform.get(), user, scope, current_generation.get()) if user and scope else None
+    else:
+        if not group.valid() or group.battle_key is None:
+            return _battle_error("当前群聊测速请求已失效。")
+        key = group.battle_key
+        if paths and any(path not in group.battle_paths for path in paths):
+            return _battle_error("测速只能使用本轮绑定的本人截图。")
+        if not paths and group.battle_paths:
+            if len(group.battle_paths) > 2:
+                return _battle_error("绑定了多于两张截图，请单独发送要测速的两张战报。")
+            paths = list(group.battle_paths)
+
     if paths:
-        result = json.loads(await parse_battle_screenshots(paths, mode=mode))
+        result = json.loads(await parse_battle_screenshots(paths, mode=mode, repair_paths=group is None))
+        if group is not None and not group.valid():
+            return _battle_error("当前群聊测速请求已失效。")
         remember_battle(key, result)
     else:
         result = recent_battle(key)
         if result is None:
-            return json.dumps({"error": "当前会话没有可回查的测速截图。"}, ensure_ascii=False)
+            if group is not None and not detail:
+                return _battle_error("未找到本人的战报，请上传跑条前、后两张截图。")
+            return _battle_error("当前会话没有可回查的测速截图。")
     if detail:
         return format_battle_details(result) if result.get("mode") == "pair" else json.dumps(
             compact_battle(result), ensure_ascii=False, separators=(",", ":"),

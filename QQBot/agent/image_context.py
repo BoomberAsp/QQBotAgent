@@ -65,11 +65,16 @@ def remember(key, message_id, attachments, workspace):
         _recent.popitem(last=False)
 
 
-def recall(key, reply_id=""):
+def recall(key, reply_id="", *, uploads_only=False):
     now = time.monotonic()
     for expires, message_id, attachments in _recent.get(key, ()):
         if expires > now and (not reply_id or reply_id == message_id):
-            return [replace(attachment, quoted=True) for attachment in attachments]
+            images = [
+                replace(attachment, quoted=True) for attachment in attachments
+                if not uploads_only or not attachment.quoted
+            ]
+            if images:
+                return images
     return []
 
 
