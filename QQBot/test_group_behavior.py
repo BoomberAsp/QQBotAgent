@@ -1242,6 +1242,62 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             ))
             self.assertEqual(parse.await_count, 2)
 
+    async def test_spoken_full_uses_full_parser_and_preserves_reference(self):
+        from agent.context import _current_user_workspace
+        from agent.group_games import _pending
+        from agent.inbound import Attachment
+        from test_battle_action_gauge import speed_report
+        from tools.speed_check import _recent
+
+        self.addCleanup(_pending.clear)
+        self.addCleanup(_recent.clear)
+        request = view(message="speed-with-shorthand")
+        request.text = "/测速 轻量 我方贝儿118"
+        request.attachment_kinds = ("image",)
+
+        async def attachments(_):
+            workspace = Path(_current_user_workspace.get())
+            files = [workspace / "first.png", workspace / "second.png"]
+            for path in files:
+                path.touch()
+            return [Attachment("image", str(path)) for path in files]
+
+        request.resolver = NS(resolve=AsyncMock(side_effect=attachments))
+
+        async def parse_result(paths, mode, **kwargs):
+            report = speed_report()
+            report["analysis_mode"] = mode
+            report["characters"][0]["name"] = "贝儿"
+            return json.dumps(report)
+
+        with patch("tools.battle_parser.parse_battle_screenshots",
+                   new_callable=AsyncMock, side_effect=parse_result) as parse:
+            await runtime.run_group_turn(request, self.sender)
+            self.assertIn("贝儿 118 速", self.sender.send_group_text.await_args.args[0])
+            self.assertIn("轻量估算", self.sender.send_group_text.await_args.args[0])
+
+            full = view(message="spoken-full")
+            full.text = "全量测速"
+            await runtime.run_group_turn(full, self.sender)
+            full_reply = self.sender.send_group_text.await_args.args[0]
+            self.assertIn("贝儿 118 速", full_reply)
+            self.assertNotIn("轻量估算", full_reply)
+            self.assertEqual([c.kwargs["mode"] for c in parse.await_args_list], ["light", "full"])
+            self.assertEqual(parse.await_args_list[0].args, parse.await_args_list[1].args)
+
+            repeated = view(message="spoken-full-again")
+            repeated.text = "测速 全量"
+            await runtime.run_group_turn(repeated, self.sender)
+            self.assertEqual(self.sender.send_group_text.await_args.args[0], full_reply)
+            self.assertEqual(parse.await_count, 2)
+
+            other = view(user="b", message="other-spoken-full")
+            other.text = "全量测速"
+            await runtime.run_group_turn(other, self.sender)
+            self.assertIn("请发送跑条前和跑条后的截图", self.sender.send_group_text.await_args.args[0])
+            self.assertEqual(parse.await_count, 2)
+            self.assertFalse(self.calls)
+
     async def test_unmentioned_default_no_agent(self):
         v=view(); v.mentioned=False
         await runtime.run_group_turn(v,self.sender)

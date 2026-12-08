@@ -181,7 +181,9 @@ class GroupRun:
                 "成员明确请求《星陨计划》团战测速时，用 parse_battle_screenshots 处理已绑定的本人截图，"
                 "群聊中省略 paths，已知参考速度传 reference_speeds。用户发数值模板可调用 calculate_speed。"
                 "有 summary 直接给简报；有 clarification 只问缺项。追问测速详情用 detail=true，"
-                "无需重跑 OCR。普通看图或闲聊不发起测速。"
+                "无需重跑 OCR。明确的全量、轻量要求分别传 full、light。"
+                "只有测速工具成功返回对应模式的结果才能声称该模式已完成；历史中的报数不能当成本轮工具结果。"
+                "普通看图或闲聊不发起测速。"
             )))
         rule = game_reply_rule(self.game_intent)
         if rule:

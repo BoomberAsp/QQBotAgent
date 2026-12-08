@@ -21,7 +21,7 @@ def recent_battle(key: tuple | None) -> dict | None:
     return None
 
 
-def remember_battle(key: tuple | None, result: dict) -> bool:
+def remember_battle(key: tuple | None, result: dict, *, paths: list[str] | None = None) -> bool:
     if not key:
         return False
     _recent.pop(key, None)
@@ -32,6 +32,8 @@ def remember_battle(key: tuple | None, result: dict) -> bool:
         return False
     if len(_recent) >= 512:
         _recent.pop(next(iter(_recent)))
+    if paths is not None:
+        result["_source_paths"] = tuple(paths)
     _recent[key] = (now + _RECENT_TTL, result)
     return True
 
@@ -262,7 +264,7 @@ async def battle_screenshot_tool(
         result = json.loads(await parse_battle_screenshots(paths, mode=mode, repair_paths=group is None))
         if group is not None and not group.valid():
             return _battle_error("当前群聊测速请求已失效。")
-        remember_battle(key, result)
+        remember_battle(key, result, paths=paths if group is not None else None)
     else:
         result = recent_battle(key)
         if result is None:
@@ -276,6 +278,8 @@ async def battle_screenshot_tool(
 
     reply = compact_battle(result)
     if reference_speeds and result.get("mode") == "pair":
+        if group is not None:
+            result["_reference_speeds"] = dict(reference_speeds)
         summary, clarification = estimate_battle(result, reference_speeds)
         if summary:
             result["summary"] = summary
