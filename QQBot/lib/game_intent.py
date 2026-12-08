@@ -4,7 +4,7 @@ import re
 
 GAMEPLAY_TOOLS = frozenset({
     "character_detail", "list_characters", "bond_detail", "calculate_speed", "parse_battle_screenshots",
-    "search_character_effects", "search_bond_effects",
+    "search_character_effects", "search_bond_effects", "lookup_character_rating",
 })
 _MECHANICS = re.compile(
     r"玩法|攻略|游戏机制|配队|配装|装备推荐|抽不抽|值得抽|值得养|怎么养|怎么打|怎么配|强度|倍率|"
@@ -18,6 +18,23 @@ _EFFECT_LOOKUP = re.compile(r"(?:哪些|哪个|哪件|哪张|什么|有哪|有�
                             r"(?:角色|羁绊|神器).{0,24}(?:哪些|有谁|有吗)|"
                             r"谁.{0,12}(?:能|会|可以|自带|有|推条|拉条|驱散|净化)|反查|免疫\s*buff", re.I)
 _STATUS_OPERATION = re.compile(r"施加|附加|驱散|净化|延长.{0,8}(?:技能|状态)")
+_ARK_RECOMMENDATION = re.compile(
+    r"克制.{0,16}(?:角色|阵容|的|吗)|反制.{0,16}(?:谁|角色|阵容|的|吗)|(?:怎么|如何)(?:克制|反制)|"
+    r"(?:谁|哪个|哪位).{0,4}(?:更强|更好用|值得练)|先练谁|轮椅|"
+    r"全自动|不(?:用|吃|去)操作|自动(?:进攻|防守|阵容|队)|"
+    r"^\s*(?:竞技场|JJC|GVG|RTA|PvE)(?:进攻|防守)?[？?\s]*$",
+    re.I,
+)
+_ARK_FOLLOWUP = re.compile(r"(?:竞技场)?(?:进攻|防守)|自动|挂机|全角色都有")
+_ARK_RATING_GUIDANCE = (
+    "问星陨角色强度、抽取、克制或阵容时，用 lookup_character_rating 查角色或已筛出的候选，"
+    "引用表名和日期。表中只有社区综合评级，场景不匹配时注明，未收录不代表弱。"
+    "克制先确认角色别名，然后用 character_detail 和可用的效果工具核对目标触发条件，"
+    "按能打断的机制筛人，再参考评级排序。属性克制不足以推出角色克制，技能没有核实就不要报数值或断言。"
+    "群聊按本轮发问人和引用保留进攻/防守、角色库、手动/自动限制，已说明的条件不要再问。"
+    "全自动进攻要说明适合打的对手、AI首轮、装备门槛或翻车点。只推荐机制能核实的候选，"
+    "资料不足时说明阵容待验证，不能因为角色评级高或都有被动就称为万能队。"
+)
 _BOND_STATUS_LOOKUP = re.compile(r"(?:哪些|什么|有没有|有无).{0,6}(?:自带|附带|带有|带|提供).{1,20}的(?:羁绊|神器)")
 _RELEASE = re.compile(r"卡池|复刻|上线时间|实装时间|(?:何时|什么时候|几号)(?:上线|实装|出(?=[？?\s]|$))|上线了吗|实装了吗")
 _STORY = re.compile(r"剧情|世界观|主线|支线|身世|设定|经历|结局|后来发生|人物关系|台词|对白|出场")
@@ -52,7 +69,8 @@ def game_intent(text, *, in_character=True, game='ark_re'):
             or (_EFFECT_LOOKUP.search(clause) and (_EFFECT.search(clause) or _STATUS_OPERATION.search(clause)))
         ))
         gameplay |= bool(_MECHANICS.search(clause) or effect_lookup
-                         or (not story_clause and (_SKILL.search(clause) or _RELEASE.search(clause))))
+                         or (not story_clause and (_SKILL.search(clause) or _RELEASE.search(clause)
+                             or (game == "ark_re" and _ARK_RECOMMENDATION.search(clause)))))
     if story and gameplay:
         return "mixed"
     return "story" if story else "gameplay" if gameplay else ""
@@ -79,6 +97,9 @@ def classify_group_followup(text, *, entity_terms, related_context, game='ark_re
     phrase = re.sub(r"^(?:请问|想问(?:一下)?|你觉得)[：:\s]*", "", text.strip()).rstrip("？?。！! ")
     if not phrase or len(phrase) > 80 or phrase.startswith(("/", "#", "／")):
         return "undecided", text
+    if game == "ark_re" and _ARK_FOLLOWUP.fullmatch(phrase):
+        prior = game_intent(related_context(), in_character=False, game=game)
+        return ("gameplay" if prior in {"gameplay", "mixed"} else "undecided"), text
     suffix = _QUESTION_END.search(phrase)
     subject = (phrase[:suffix.start()] if suffix else phrase).strip(" 「」『』《》\"“”")
     stripped = re.sub(r"^那(?:么)?\s*", "", subject)
@@ -112,7 +133,8 @@ def classify_group_followup(text, *, entity_terms, related_context, game='ark_re
     return ("gameplay" if prior == "gameplay" else "story"), next(iter(matches)) + time_context
 
 
-def game_reply_rule(intent):
+def game_reply_rule(intent, *, rating_available=False):
+    advice = " " + _ARK_RATING_GUIDANCE if rating_available else ""
     if intent == "story":
         return (
             "本轮问的是原作人物、关系或剧情。以当前角色口吻先回应人物身份、关系或剧情经历，"
@@ -120,12 +142,12 @@ def game_reply_rule(intent):
             "资料有明确在场证据才说自己认识或经历过；查不到就说不确定，避免编造交情或剧情。"
         )
     if intent == "gameplay":
-        return "本轮问的是游戏玩法。先给技能、数值或实际操作的答案，可用玩法工具核实并保持当前语气。"
+        return "本轮问的是游戏玩法。先给技能、数值或实际操作的答案，可用玩法工具核实并保持当前语气。" + advice
     if intent == "mixed":
-        return "本轮同时问剧情和玩法。按用户问题顺序分别回答，标明哪些是原作世界观，哪些是游戏机制。"
+        return "本轮同时问剧情和玩法。按用户问题顺序分别回答，标明哪些是原作世界观，哪些是游戏机制。" + advice
     if intent == "undecided":
         return ("如果确实在聊作品，先按人物或事件的剧情理解。结合被回复的消息或当前发言人的紧邻追问判断；"
-                "同一话题明确在聊玩法时按玩法理解。对象或话题有歧义时，先问一句再使用相应的工具。普通聊天照常回应。")
+                "同一话题明确在聊玩法时按玩法理解。对象或话题有歧义时，先问一句再使用相应的工具。普通聊天照常回应。") + advice
     if intent == "clarify":
         return "这条游戏追问所指的人物或事件还不明确。先用一句话确认对象，等用户确认再查资料。"
     return ""

@@ -134,6 +134,7 @@ from tools.legacy_tools import (
 from tools.character_detail import character_detail, character_detail_with_card
 from tools.character_list import list_characters
 from tools.character_effects import search_bond_effects, search_character_effects
+from tools.character_rating import SCOPES as RATING_SCOPES, lookup_character_rating
 from tools.bond_detail import bond_detail, bond_detail_with_card
 from tools.speed_check import battle_screenshot_tool
 from tools.card_renderer import (
@@ -681,6 +682,22 @@ def _build_tool_registry() -> ToolRegistry:
         "按证据给出条件与来源。目标未知时说明；公式和条件型加成按原条件表述。",
         {"type": "object", "properties": {**effect_properties,
          "role": {"type": "string", "description": "可选，核对单个角色的名称、别名或 ID"}}},
+    )
+    registry.register(
+        "lookup_character_rating", lookup_character_rating,
+        "查询星陨角色的社区综合强度，用于比较、抽取养成和给已核对机制的配队或反制候选排序。"
+        "传角色全名、别名或 ID，可同时查多位。省略角色只能得到综合候选。"
+        "标明返回的来源和日期。当前只有综合评级，不能把它当作某玩法评级、克制证据或自动战斗表现。"
+        "未收录不能推断为低强度，别名歧义时核对角色。只问技能或剧情时不用。",
+        {"type": "object", "additionalProperties": False, "properties": {
+            "roles": {"type": "array", "minItems": 1, "maxItems": 12,
+                      "items": {"type": "string", "minLength": 1, "maxLength": 64},
+                      "description": "角色名、别名或 ID。省略时列出少量综合候选。"},
+            "scope": {"type": "string", "enum": list(RATING_SCOPES), "default": "overall",
+                      "description": "问题的玩法场景，用于提示综合评级与场景评级的区别。"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 12, "default": 8,
+                      "description": "省略 roles 时最多返回多少候选。"},
+        }},
     )
     registry.register(
         "search_bond_effects", search_bond_effects,
@@ -2065,6 +2082,7 @@ def _get_user_info() -> str:
     fun_tools = {"gacha_pull", "play_gacha_animation", "calculate_speed",
                  "compare_speed_probability", "explain_code", "translate_text",
                  "character_detail", "list_characters", "search_character_effects", "search_bond_effects",
+                 "lookup_character_rating",
                  "bond_detail", "parse_battle_screenshots"}
     misc = allowed - info_tools - dev_tools - fun_tools
 
@@ -3464,6 +3482,8 @@ async def handle_agent_turn(view: InboundMessage):
         if native_story or game_question == "mixed":
             _current_personality.set(persona_key)
             allowed_tools = set(allowed_tools) | {"story_search"}
+        if not story_scope or story_scope.game != "ark_re":
+            allowed_tools.discard("lookup_character_rating")
         if game_question == "story":
             allowed_tools.difference_update(GAMEPLAY_TOOLS | {"delegate_task"})
         elif game_question == "gameplay":
@@ -3494,7 +3514,8 @@ async def handle_agent_turn(view: InboundMessage):
             if character_plane or persona_mode != "split" or native_story or game_question == "mixed":
                 _story_block, _story_char = await asyncio.to_thread(
                     _build_story_context, persona_key, text_content or augmented_message, pm)
-        _current_story_context.set("\n\n".join(filter(None, (game_reply_rule(game_question), _story_block))))
+        reply_rule = game_reply_rule(game_question, rating_available="lookup_character_rating" in allowed_tools)
+        _current_story_context.set("\n\n".join(filter(None, (reply_rule, _story_block))))
         _current_story_char_id.set(_story_char)
 
         # Idea 3 — suggest upgrading a long temporary session to a special session.
@@ -3969,8 +3990,15 @@ async def handle_continuous_turn(view: InboundMessage):
             # ── Plane context ──
             character_plane = (persona_mode == "split" and plane == "social")
             _story_persona_ok = _story_persona_allowed(persona_key)
+            from lib.game_intent import game_intent, game_reply_rule
             from lib.story_router import current_story_scope, make_scope
-            current_story_scope.set(make_scope(persona_key, "private:" + _current_platform.get() + ":" + str(user_id)))
+            story_scope = make_scope(persona_key, "private:" + _current_platform.get() + ":" + str(user_id))
+            current_story_scope.set(story_scope)
+            rating_intent = ""
+            if story_scope and story_scope.game == "ark_re":
+                rating_intent = game_intent(text_content or augmented_message, game="ark_re") or "undecided"
+            if rating_intent in {"", "story"}:
+                allowed_tools.discard("lookup_character_rating")
             if character_plane:
                 client = _model_router.flash_client
                 # Social plane keeps only delegate_task (+ window control).
@@ -3999,7 +4027,9 @@ async def handle_continuous_turn(view: InboundMessage):
             if _story_persona_ok and (character_plane or persona_mode != "split" or _hsr_native):
                 _story_block, _story_char = await asyncio.to_thread(
                     _build_story_context, persona_key, text_content or augmented_message, pm)
-            _current_story_context.set(_story_block)
+            rating_rule = (game_reply_rule(rating_intent, rating_available=True)
+                           if "lookup_character_rating" in allowed_tools else "")
+            _current_story_context.set("\n\n".join(filter(None, (rating_rule, _story_block))))
             _current_story_char_id.set(_story_char)
 
             _survey_token = _current_survey_context.set(

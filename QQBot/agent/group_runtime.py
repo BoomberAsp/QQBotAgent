@@ -28,7 +28,7 @@ current_group_run = ContextVar("current_group_run", default=None)
 GROUP_TOOLS = frozenset({"search_web", "web_fetch", "find_image_source", shared_cards.TOOL, "get_time", "geocode", "reverse_geocode",
                         "survey_status", "recall_conversation_event", "calculate_speed", "parse_battle_screenshots",
                         "search_poi", "get_weather", "character_detail", "list_characters", "bond_detail", "search_character_effects",
-                        "search_bond_effects",
+                        "search_bond_effects", "lookup_character_rating",
                         "redeem_code", "get_changelog", "delegate_task", "story_search", "group_media", "send_sticker", "search_images", "fetch_image", "discover_images"})
 _ALL_GROUP_MEMBERS = frozenset({"web_fetch", shared_cards.TOOL, "delegate_task", "story_search", "group_media",
                                "send_sticker", "search_images", "fetch_image", "discover_images",
@@ -185,7 +185,7 @@ class GroupRun:
                 "只有测速工具成功返回对应模式的结果才能声称该模式已完成；历史中的报数不能当成本轮工具结果。"
                 "普通看图或闲聊不发起测速。"
             )))
-        rule = game_reply_rule(self.game_intent)
+        rule = game_reply_rule(self.game_intent, rating_available="lookup_character_rating" in self.tools)
         if rule:
             messages.append(dict(role="system", content=rule))
         try:
@@ -679,7 +679,7 @@ async def run_group_turn(view, sender=None):
             from lib.story_router import current_story_scope, make_scope, character_perspective, story_entity_terms
             story_scope = make_scope(persona, scope, valid)
             if not story_scope or story_scope.game != 'ark_re':
-                allowed.difference_update({'search_character_effects', 'search_bond_effects'})
+                allowed.difference_update({'search_character_effects', 'search_bond_effects', 'lookup_character_rating'})
             story_query = question
             topic_anchor = ""
             intent = ""

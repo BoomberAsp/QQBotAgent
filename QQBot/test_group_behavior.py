@@ -829,6 +829,35 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('search_character_effects', self.calls[-1].tools)
         self.assertNotIn('search_bond_effects', self.calls[-1].tools)
 
+    async def test_ark_rating_is_scoped_and_short_followups_keep_the_speaker(self):
+        base = view()
+        self.store.configure(scope_for(base), persona="rubi")
+        self.fake._perm_manager.get_allowed_tools = lambda role: {
+            "lookup_character_rating", "character_detail", "search_character_effects",
+        }
+        for event, user, text in (
+            ("counter", "a", "克制水琴的角色"),
+            ("arena", "a", "竞技场"),
+            ("other-question", "b", "你认识莱拉吗？"),
+            ("offense", "a", "进攻"),
+        ):
+            ask = view(user=user, message=event)
+            ask.text = text
+            await runtime.run_group_turn(ask, self.sender)
+        runs = {run.event: run for run in self.calls}
+        self.assertIn("lookup_character_rating", runs["counter"].tools)
+        self.assertNotIn("lookup_character_rating", runs["other-question"].tools)
+        self.assertEqual(runs["offense"].game_intent, "gameplay")
+        self.assertIn("竞技场", runs["offense"].context.split("本轮关联的同群原话")[-1])
+        prompts = runs["offense"].messages(None, "进攻")
+        self.assertTrue(any("lookup_character_rating" in m["content"] for m in prompts if m["role"] == "system"))
+
+        self.store.configure(scope_for(base), persona="herta")
+        ask = view(message="outside-ark")
+        ask.text = "哪个角色强度更高？"
+        await runtime.run_group_turn(ask, self.sender)
+        self.assertNotIn("lookup_character_rating", self.calls[-1].tools)
+
     async def test_group_image_references_preserve_speaker_and_explicit_quote(self):
         from hashlib import sha256
         from PIL import Image

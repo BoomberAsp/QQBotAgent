@@ -505,6 +505,12 @@ Anti-bot handling is a two-tier ladder:
 
 默认只查已上线角色。按 `next_offset` 翻页。保留技能、状态路径和触发条件；`selection="random"` 表示随机池，`base_chance` 是基础概率。多条养成或替代路径分别引用，合计需要单独核实。零结果用「当前索引未找到符合条件的记录」表述。
 
+## Tool: lookup_character_rating
+
+查询星陨角色的社区综合强度。传 `roles` 按角色全名、别名或 ID 比较，省略时返回少量已收录的综合候选。
+有明确玩法用 `scope` 说明场景。引用表名和日期。遇到 `scope_matches=false` 时，说明只有综合评级。没有评级时如实说明，别名有歧义时先核对角色。
+克制和自动阵容先核对具体技能、触发和出手条件，再用综合评级排列合适的候选。
+
 ## Tool: character_detail
 
 **Description**: 查询 Ark Re:Code（星陨计划）公开图鉴中的单个角色，返回面板、技能、倍率、天赋和潜能。技能包含在角色详情卡片里。
