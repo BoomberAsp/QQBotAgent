@@ -654,6 +654,10 @@ def _build_tool_registry() -> ToolRegistry:
         "target": {"type": "string", "enum": ["any", "self", "allies", "team", "enemy"], "description": "allies 包含能覆盖队友的单体或群体效果"},
         "activation": {"type": "string", "enum": ["any", "constant", "conditional"]},
         "status": {"type": "string", "description": "状态名称或内部 ID"},
+        "keywords": {"type": "array", "items": {"type": "string"},
+                     "description": "原文同一句都要包含的词或短语。可只传此项或与 any_keywords 组合。"},
+        "any_keywords": {"type": "array", "items": {"type": "string"},
+                         "description": "原文同一句至少包含其中一个词或短语，适合同义说法。"},
         "polarity": {"type": "string", "enum": ["any", "positive", "negative", "unclassified"], "default": "any"},
         "release_status": {"type": "string", "enum": ["released", "unreleased", "unknown", "all"], "default": "released"},
         "offset": {"type": "integer", "minimum": 0, "default": 0},
@@ -661,7 +665,13 @@ def _build_tool_registry() -> ToolRegistry:
     }
     registry.register(
         "search_character_effects", search_character_effects,
-        "按技能、被动、觉醒和特殊 Buff 反查 Ark Re:Code 角色。"
+        "按技能原文或结构化效果反查 Ark Re:Code 角色。未收录为独立效果的机制用原文关键词。"
+        "例如禁止反击用 keywords=[反击]、any_keywords=[无法,禁止,不会被,不能]。"
+        "原文模式可按角色和上线状态筛选，省略 effect/status 和其他结构化筛选。"
+        "用命中原句核对作用范围和条件，区分敌方无法反击与单次攻击不会被反击。"
+        "普通阵容建议只列已上线角色。查机制是否存在且已上线结果没有直接证据时，可用 release_status=all，注明上线状态。"
+        "状态索引没有结果时改查原文，避免将通用驱散当作专门限制。"
+        "已收录的技能、被动、觉醒和特殊 Buff 可用结构化参数。"
         "问哪些角色能给队友上免疫，使用 effect=immunity,operation=grant,target=allies；"
         "问自带命中率用 effect=hit_rate,target=self，效果命中用 effect=effect_hit。"
         "具体正负状态用 effect=status,status=状态名或ID；施加用 grant，解除用 remove。"
@@ -674,7 +684,10 @@ def _build_tool_registry() -> ToolRegistry:
     )
     registry.register(
         "search_bond_effects", search_bond_effects,
-        "按装备效果和特殊状态反查 Ark Re:Code 的神器／羁绊。问哪些神器有某种效果时用此工具。"
+        "按装备效果原文或结构化效果反查 Ark Re:Code 的神器／羁绊。"
+        "用 keywords 传同一句必含词，any_keywords 传同一句择一的近义词。"
+        "原文模式可按装备名称和上线状态筛选，省略结构化效果参数。"
+        "用原文核对触发条件和对象，状态索引没有结果时也可查原文。"
         "免疫用 immunity；普通命中率用 hit_rate，效果命中用 effect_hit。"
         "指定正负状态用 effect=status 加状态名称或 ID；施加用 grant，解除用 remove。"
         "驱散敌方增益用 dispel,target=enemy,polarity=positive；净化我方减益用 dispel,polarity=negative。"

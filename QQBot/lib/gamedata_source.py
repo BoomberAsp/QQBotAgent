@@ -108,6 +108,7 @@ class GameData:
         self.role_grants: dict[str, dict] = {}
         self.roles: dict[str, dict] = {}
         self.bonds: dict[str, dict] = {}
+        self.artifacts: dict[str, dict] = {}
         self.locale: dict[str, dict[str, str]] = {}
         self.character_effects: dict = {}
         self.artifact_effects: dict = {}
@@ -138,6 +139,7 @@ class GameData:
         self.role_grants = self._read("role_grants.json") or {}
         self.roles = (self._read("roles.json") or {}).get("roles") or {}
         self.bonds = (self._read("bonds.json") or {}).get("bonds") or {}
+        self.artifacts = (self._read("artifacts.json") or {}).get("artifacts") or {}
         effects = self._read("character_effects.json")
         build = self.manifest.get("game_build")
         if (isinstance(effects, dict) and effects.get("schema") in (1, 2)
@@ -492,7 +494,8 @@ def _source_stamp() -> tuple:
     """产物版本指纹，支持独立发布的角色和羁绊效果索引。"""
     directory = os.path.abspath(default_dir())
     stamp = [directory]
-    for filename in ("manifest.json", "character_effects.json", "artifact_effects.json"):
+    for filename in ("manifest.json", "character_effects.json", "artifact_effects.json",
+                     "roles.json", "skills.json", "artifacts.json"):
         try:
             st = os.stat(os.path.join(directory, filename))
             stamp.append((st.st_ino, st.st_mtime_ns, st.st_size))

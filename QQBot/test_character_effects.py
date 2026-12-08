@@ -147,3 +147,80 @@ def test_v2_search_matches_polarity_named_status_and_signed_effects(monkeypatch)
     for text in ('哪些角色能给队友拉条？', '谁会推条？', '谁能延长技能冷却？',
                  '有哪些角色可以附加眩晕？', '哪些角色能净化负向状态？'):
         assert game_intent(text) == 'gameplay'
+
+
+
+def test_skill_text_search_groups_synonyms_in_the_same_sentence(tmp_path, monkeypatch):
+    monkeypatch.setenv('GAMEDATA_DIR', str(tmp_path))
+    roles = {
+        'H201': {'names': {'zh_hans': '藿普'}},
+        'H025': {'names': {'zh_hans': '璐茜玛'}, 'aliases': ['病毒医生']},
+        'H138': {'names': {'zh_hans': '贝儿'}},
+    }
+    skills = {
+        'H201S2': {'role': 'H201', 'slot': 2, 'names': {'zh_hans': '循此苦旅'},
+                   'descriptions': {'zh_hans': '自身附加领航者。若自身处于领航者状态，敌人无法反击。'}},
+        'H025S1': {'role': 'H025', 'slot': 1, 'names': {'zh_hans': '病毒爆破'},
+                   'descriptions': {'zh_hans': '爆破病毒攻击敌人。此攻击不会被反击。'}},
+        'H138S2': {'role': 'H138', 'slot': 2,
+                   'descriptions': {'zh_hans': '使自身获得反击。该状态无法解除。'}},
+        'BossS1': {'role': None, 'slot': None, 'descriptions': {'zh_hans': '此攻击不会被反击。'}},
+    }
+    for name, values in (('roles', roles), ('skills', skills)):
+        (tmp_path / f'{name}.json').write_text(json.dumps({name: values}), encoding='utf-8')
+    catalog = [
+        {'id': rid, 'name_cn': role['names']['zh_hans'],
+         'release_status': 'unreleased' if rid == 'H201' else 'released'}
+        for rid, role in roles.items()
+    ]
+    monkeypatch.setattr(character_effects, 'WikiCatalog',
+                        lambda **_: SimpleNamespace(query=lambda: {'items': catalog}))
+
+    def search(**params):
+        return json.loads(asyncio.run(character_effects.search_character_effects(
+            keywords=['反击'], any_keywords=['无法', '禁止', '不会被'], **params,
+        )))
+
+    result = search()
+    assert result['search_mode'] == 'text'
+    assert result['matched'] == 1 and result['filtered_by_release_status'] == 1
+    attack = result['items'][0]['text_matches'][0]
+    assert (attack['id'], attack['slot'], attack['excerpts']) == ('H025S1', 1, ['此攻击不会被反击。'])
+    assert search(role='病毒医生')['items'][0]['id'] == 'H025'
+
+    result = search(release_status='all', limit=1)
+    assert result['matched'] == 2 and result['next_offset'] == 1
+    hope = search(release_status='all', offset=result['next_offset'])['items'][0]
+    assert hope['release_status'] == 'unreleased'
+    assert hope['text_matches'][0]['excerpts'] == ['若自身处于领航者状态，敌人无法反击。']
+
+    assert game_intent('有哪些禁止反击的角色？') == 'gameplay'
+    assert game_intent('让敌人没法反击的角色有哪些？') == 'gameplay'
+
+
+def test_bond_text_search_loads_raw_effects_and_supports_any_only(tmp_path, monkeypatch):
+    monkeypatch.setenv('GAMEDATA_DIR', str(tmp_path))
+    catalog = {'items': [{'id': 'A001', 'release_status': 'released'}]}
+    monkeypatch.setattr(character_effects, 'WikiCatalog',
+                        lambda **_: SimpleNamespace(query=lambda kind: catalog))
+
+    def search(**params):
+        return json.loads(asyncio.run(character_effects.search_bond_effects(**params)))
+
+    assert '未载入' in search(any_keywords=['行动值'])['error']
+    artifacts = {
+        'a001': {'names': {'zh_hans': '回声'}, 'aliases': ['耳环'], 'star': 5,
+                 'effect': {'zh_hant': '受到攻擊時，提升行動值。', 'en': 'Increases Action Gauge.'}},
+        'A002': {'names': {'zh_hans': '装饰品'}, 'description': {'zh_hans': '受到攻击时提升行动值。'}},
+    }
+    (tmp_path / 'artifacts.json').write_text(json.dumps({'artifacts': artifacts}), encoding='utf-8')
+
+    result = search(any_keywords=['提升'], bond='耳环')
+    assert result['matched'] == 1
+    match = result['items'][0]['text_matches'][0]
+    assert match['kind'] == 'artifact'
+    assert match['language'] == 'zh_hant' and match['excerpts'] == ['受到攻擊時，提升行動值。']
+    assert search(keywords=['ACTION GAUGE'], any_keywords=['increases'])['items'][0]['id'] == 'a001'
+    assert search(keywords=['行动值'], release_status='all')['matched'] == 0
+    assert 'error' in search(keywords='行动值')
+    assert 'error' in search(keywords=['  '])
