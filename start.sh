@@ -134,7 +134,14 @@ fi
 # 加载日志一切正常，直到 uvicorn bind 才报 [Errno 98] address already in use
 # 退出；随后 `wait` 返回、脚本静默结束——观感即「WebUI 起来了、bot 起不来，
 # 必须在面板里重启」。故启动前按 stop.sh 同款匹配逻辑清掉存量实例。
-_nb_pids() { { pgrep -f "bin/nb run"; pgrep -f "nb run"; pgrep -f "nonebot\.load_from_toml"; pgrep -f "python.*bot\.py$"; pgrep -f "uvicorn.*8081"; } 2>/dev/null | sort -u || true; }
+_nb_pids() {
+    local pid
+    while read -r pid; do
+        if [ "$(readlink -f "/proc/$pid/cwd")" = "$SCRIPT_DIR/QQBot" ]; then
+            echo "$pid"
+        fi
+    done < <(pgrep -f 'nb run|nonebot\.load_from_toml|python.*bot\.py$|uvicorn.*8081' || true)
+}
 OLD_PIDS=$(_nb_pids)
 if [ -n "$OLD_PIDS" ]; then
     warn "检测到已在运行的 NoneBot 实例 (PID: $(echo $OLD_PIDS | tr '\n' ' '))，先停止..."
@@ -148,8 +155,8 @@ if [ -n "$OLD_PIDS" ]; then
     log "旧 NoneBot 实例已停止"
     # 同步面板状态：清 PID 文件 + 关看门狗 should_run，
     # 避免面板看门狗与本轮启动竞争（与 stop.sh 行为一致）
-    rm -f "$SCRIPT_DIR/webui/data/nonebot.pid"
-    WD_STATE="$SCRIPT_DIR/webui/data/watchdog_state.json"
+    rm -f "${WEBUI_DATA_DIR:-$SCRIPT_DIR/webui/data}/nonebot.pid"
+    WD_STATE="${WEBUI_DATA_DIR:-$SCRIPT_DIR/webui/data}/watchdog_state.json"
     if [ -f "$WD_STATE" ]; then
         WD_PY="$HOME/.virtualenvs/QQBotAgent/bin/python"
         [ -x "$WD_PY" ] || WD_PY="$(command -v python3)"

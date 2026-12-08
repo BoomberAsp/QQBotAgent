@@ -196,6 +196,11 @@ async def _official_bot_disconnect(bot):
     logger.warning(f"[qq_official] status: disconnected appid={bot.self_id}")
 
 
+@get_driver().on_shutdown
+async def _official_status_shutdown():
+    _write_status(state="disconnected", connected_at=None)
+
+
 # ── P3b: HEARTBEAT 低频主动问候（官方 c2c 主动消息）────────────────
 #
 # 主动消息 = send_to_c2c 不带 msg_id，受平台每用户每日/每月小额配额 +
@@ -222,6 +227,8 @@ _GREET_FALLBACKS = (
 
 @get_driver().on_startup
 async def _greeting_startup():
+    if os.environ.get("QQBOT_INSTANCE") == "hsr":
+        return
     # mail_enabled=true（默认）→ 每日 10:00 单一主动 loop（信封优先、媒体补位，
     # 双向 active_sent_today 互斥，§4.1）；false → 旧 HEARTBEAT greeting loop
     # （§12 回滚路径，保留一个版本）。启动时读取，切换需重启。
@@ -879,6 +886,8 @@ async def _mail_admin_worker() -> None:
 
 @get_driver().on_startup
 async def _mail_admin_startup():
+    if os.environ.get("QQBOT_INSTANCE") == "hsr":
+        return
     # 与 mail_enabled 无关：管理队列是管理员显式操作，回滚开关只管每日 pass
     _mail_admin_recover()
     asyncio.create_task(_mail_admin_worker())
@@ -1286,6 +1295,14 @@ async def handle_official_message(bot: QQBot, event: QQMessageEvent):
     # in the buffer without turn.py knowing the platform.
     token = _turn_sender.set(sender)
     try:
+        if os.environ.get("QQBOT_INSTANCE") == "hsr":
+            from agent.group_commands import command_text
+            command = (command_text(view.text) or "").split(None, 1)
+            if (command and command[0].lstrip("/#").lower() not in
+                    {"status", "状态", "人格", "人格切换", "personality", "群帮助"}):
+                if not view.is_group or (view.mentioned and not view.addressed_elsewhere):
+                    await sender.send_text("这里提供《崩坏：星穹铁道》剧情与设定问答。直接发送问题，群内请先 @ 我。")
+                return
         await run_agent_turn(view)
     finally:
         _turn_sender.reset(token)

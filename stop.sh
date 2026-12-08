@@ -24,7 +24,15 @@ echo -e "${RED}=========================================${NC}"
 # 明确不匹配 8090 面板进程（webui.main:app），面板需单独用
 # `bash start_webui.sh stop` 停止。
 echo -e "${YELLOW}[1/3]${NC} 停止 NoneBot..."
-_nb_pids() { { pgrep -f "bin/nb run"; pgrep -f "nb run"; pgrep -f "nonebot\.load_from_toml"; pgrep -f "python.*bot\.py$"; } 2>/dev/null | sort -u || true; }
+WEBUI_DATA_DIR="${WEBUI_DATA_DIR:-$SCRIPT_DIR/webui/data}"
+_nb_pids() {
+    local pid
+    while read -r pid; do
+        if [ "$(readlink -f "/proc/$pid/cwd")" = "$SCRIPT_DIR/QQBot" ]; then
+            echo "$pid"
+        fi
+    done < <(pgrep -f 'nb run|nonebot\.load_from_toml|python.*bot\.py$|uvicorn.*8081' || true)
+}
 NONEBOT_PIDS=$(_nb_pids)
 if [ -n "$NONEBOT_PIDS" ]; then
     echo "$NONEBOT_PIDS" | xargs kill 2>/dev/null
@@ -35,21 +43,14 @@ if [ -n "$NONEBOT_PIDS" ]; then
         echo "$LEFT" | xargs kill -9 2>/dev/null
     fi
     echo -e "${GREEN}[OK]${NC} NoneBot 已停止"
-    rm -f "$SCRIPT_DIR/webui/data/nonebot.pid"
+    rm -f "$WEBUI_DATA_DIR/nonebot.pid"
 else
     echo -e "${YELLOW}[INFO]${NC} 未找到运行中的 NoneBot 进程"
-    rm -f "$SCRIPT_DIR/webui/data/nonebot.pid"
-fi
-
-# Also check for uvicorn (NoneBot's underlying server) — 仅 8081 端口，
-# 面板的 8090 绝不在匹配范围内
-UVICORN_PIDS=$(pgrep -f "uvicorn.*8081" 2>/dev/null || true)
-if [ -n "$UVICORN_PIDS" ]; then
-    echo "$UVICORN_PIDS" | xargs kill 2>/dev/null
+    rm -f "$WEBUI_DATA_DIR/nonebot.pid"
 fi
 
 # 同步面板看门狗状态：显式停止不应在 30 秒后被看门狗拉起
-WD_STATE="$SCRIPT_DIR/webui/data/watchdog_state.json"
+WD_STATE="$WEBUI_DATA_DIR/watchdog_state.json"
 if [ -f "$WD_STATE" ]; then
     WD_PY="$HOME/.virtualenvs/QQBotAgent/bin/python"
     [ -x "$WD_PY" ] || WD_PY="$(command -v python3)"

@@ -29,6 +29,7 @@ import re
 import shutil
 import time
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from . import config
 
@@ -46,10 +47,11 @@ MAX_SIZE = 512 * 1024   # refuse to load/write anything bigger
 
 # ── helpers ───────────────────────────────────────────────────────
 
-def _backup(src: Path) -> str | None:
+def _backup(src: Path, backup_dir: Path | None = None) -> str | None:
     try:
-        BACKUPS.mkdir(parents=True, exist_ok=True)
-        dst = BACKUPS / f"{src.parent.name}_{src.name}_{int(time.time())}"
+        directory = backup_dir if backup_dir is not None else BACKUPS
+        directory.mkdir(parents=True, exist_ok=True)
+        dst = directory / f"{src.parent.name}_{src.name}_{time.time_ns()}"
         shutil.copy2(src, dst)
         return str(dst)
     except OSError:
@@ -166,14 +168,14 @@ _PERMISSION_FIELDS: dict[str, tuple] = {
 }
 
 
-def permissions_read() -> dict:
+def permissions_read(*, env_file: Path | None = None) -> dict:
     env = config._BOT_ENV  # dotenv_values snapshot, refreshed below
     fresh = {}
     try:
         from dotenv import dotenv_values
-        fresh = dotenv_values(ENV_FILE)
+        fresh = dotenv_values(env_file if env_file is not None else ENV_FILE)
     except Exception:
-        fresh = env
+        fresh = env if env_file is None else {}
     out = {key: (fresh.get(key) or "") for key in _PERMISSION_FIELDS}
     out["note"] = ("PermissionManager 每次调用都会重读 .env，保存后立即生效。"
                    "OneBot 路由按 QQ 号匹配 SUPERUSERS/VIP_USERS；"
@@ -182,7 +184,8 @@ def permissions_read() -> dict:
 
 
 def permissions_write(superusers=None, vip_users=None,
-                      qq_official_superusers=None, qq_official_vip_users=None) -> dict:
+                      qq_official_superusers=None, qq_official_vip_users=None,
+                      *, env_file: Path | None = None, backup_dir: Path | None = None) -> dict:
     """Update identity tables in .env. None = key untouched (kept as-is);
     "" = table cleared. Line-oriented rewrite: every other .env line
     (QQ_BOTS, tokens, …) passes through byte-identical."""
@@ -200,11 +203,12 @@ def permissions_write(superusers=None, vip_users=None,
         validator, hint = _PERMISSION_FIELDS[key]
         if not validator(val):
             return {"error": f"{key} 格式非法：应为{hint}"}
-    if not ENV_FILE.exists():
+    path = env_file if env_file is not None else ENV_FILE
+    if not path.exists():
         return {"error": ".env 不存在"}
-    _backup(ENV_FILE)
+    _backup(path, backup_dir)
     try:
-        lines = ENV_FILE.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8").splitlines()
         updated: set[str] = set()
         for i, ln in enumerate(lines):
             for key, val in values.items():
@@ -214,9 +218,14 @@ def permissions_write(superusers=None, vip_users=None,
         for key, val in values.items():
             if val is not None and key not in updated:
                 lines.append(f"{key}={val.strip()}")
-        tmp = ENV_FILE.with_suffix(".env.tmp")
-        tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        tmp.replace(ENV_FILE)
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+            tmp = Path(stream.name)
+            try:
+                stream.write("\n".join(lines) + "\n")
+                stream.close()
+                tmp.replace(path)
+            finally:
+                tmp.unlink(missing_ok=True)
     except OSError as e:
         return {"error": str(e)}
     return {"ok": True, "note": "已保存，权限变更立即生效（两条路由各自匹配对应名单）"}
@@ -464,7 +473,7 @@ def json_config_read(path: Path, default) -> dict:
     return {"content": raw, "exists": True}
 
 
-def json_config_write(path: Path, raw: str) -> dict:
+def json_config_write(path: Path, raw: str, *, backup_dir: Path | None = None) -> dict:
     if len(raw) > MAX_SIZE:
         return {"error": "内容过大"}
     try:
@@ -472,7 +481,7 @@ def json_config_write(path: Path, raw: str) -> dict:
     except json.JSONDecodeError as e:
         return {"error": f"JSON 语法错误: {e}"}
     if path.exists():
-        _backup(path)
+        _backup(path, backup_dir)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".json.tmp")

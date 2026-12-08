@@ -60,11 +60,11 @@ DEFAULTS = dict(persona="assistant", mode="mention", receive_all=False,
 
 
 class GroupStore:
-    def __init__(self, root):
+    def __init__(self, root, *, mount_env="GROUP_DATA_MOUNT"):
         self.root = Path(root).resolve()
         # Production data mount must already exist. Creating it after unmount
         # would silently put future group data on the OS disk.
-        mount_name = os.environ.get('GROUP_DATA_MOUNT')
+        mount_name = os.environ.get(mount_env) if mount_env else None
         mount = Path(mount_name).resolve() if mount_name else next(
             (parent for parent in self.root.parents if parent.name in ('datadisk','datadisk0')), None)
         if mount and (not self.root.is_relative_to(mount) or not mount.is_dir()

@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="card-grid">
+  <section class="card">
+    <h2 class="card-title">QQ 官方连接</h2>
+    <table class="kv-table">
+      <tr><td>状态</td><td id="hsr-state" role="status">—</td></tr>
+      <tr><td>BotID</td><td id="hsr-appid">—</td></tr>
+      <tr><td>累计消息</td><td id="hsr-messages">—</td></tr>
+    </table>
+    <div class="row" style="margin-top:12px">
+      <a class="btn btn-sm" href="/processes">管理进程</a>
+      <a class="btn btn-sm" href="/logs?source=hsr">查看日志</a>
+    </div>
+  </section>
+  <section class="card">
+    <h2 class="card-title">默认人格</h2>
+    <form id="hsr-persona-form">
+      <div class="row">
+        <label for="hsr-persona">默认人格</label>
+        <select id="hsr-persona" required></select>
+        <button class="btn btn-sm" disabled>保存</button>
+      </div>
+    </form>
+  </section>
+</div>
+
+<section class="card">
+  <h2 class="card-title">QQ 官方权限</h2>
+  <form id="hsr-permission-form">
+    <p class="muted" id="hsr-openid-format">填入本 Bot 的 OpenID，多个值用逗号分隔，留空可清除名单。</p>
+    <div class="row">
+      <label for="hsr-admins">管理员</label>
+      <input id="hsr-admins" type="text" aria-describedby="hsr-openid-format">
+      <label for="hsr-vips">VIP</label>
+      <input id="hsr-vips" type="text" aria-describedby="hsr-openid-format">
+      <button class="btn btn-sm" disabled>保存</button>
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <h2 class="card-title">群配置</h2>
+  <p id="hsr-groups-state" class="muted">正在加载…</p>
+  <form id="hsr-group-form" hidden>
+    <div class="row">
+      <label for="hsr-group">群 OpenID</label>
+      <select id="hsr-group"></select>
+      <label for="hsr-group-persona">群人格</label>
+      <select id="hsr-group-persona"></select>
+      <label for="hsr-memo">备注</label>
+      <input id="hsr-memo" maxlength="40">
+      <label for="hsr-quiet">安静时段</label>
+      <input id="hsr-quiet" placeholder="23:00-07:00" size="12">
+      <button class="btn btn-sm">保存</button>
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <h2 class="card-title">临时会话</h2>
+  <p id="hsr-sessions-state" class="muted">正在加载…</p>
+  <table class="kv-table" id="hsr-sessions" hidden>
+    <thead><tr><th scope="col">用户 OpenID</th><th scope="col">消息数</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/hsr.js"></script>
+{% endblock %}

@@ -28,9 +28,11 @@ else
     PYTHON="$(command -v python3)"
 fi
 
-PID_FILE="$SCRIPT_DIR/webui/data/webui.pid"
-LOG_FILE="$SCRIPT_DIR/webui/data/logs/webui.log"
-mkdir -p "$SCRIPT_DIR/webui/data/logs"
+WEBUI_DATA_DIR="${WEBUI_DATA_DIR:-$SCRIPT_DIR/webui/data}"
+export WEBUI_DATA_DIR
+PID_FILE="$WEBUI_DATA_DIR/webui.pid"
+LOG_FILE="$WEBUI_DATA_DIR/logs/webui.log"
+mkdir -p "$WEBUI_DATA_DIR/logs"
 
 is_running() {
     if [ -f "$PID_FILE" ]; then

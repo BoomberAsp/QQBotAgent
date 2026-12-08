@@ -6,7 +6,11 @@
   const tailBtn = document.getElementById('btn-tail');
   const tailState = document.getElementById('tail-state');
 
-  let source = 'nonebot';
+  const requested = new URLSearchParams(window.location.search).get('source');
+  let source = ['nonebot', 'hsr', 'napcat', 'webui', 'searxng'].includes(requested) ? requested : 'nonebot';
+  document.querySelectorAll('#source-tabs [data-source]').forEach(tab => {
+    tab.classList.toggle('active', tab.dataset.source === source);
+  });
   let tailOn = true;
   let ws = null;
   let loadedCount = 0;      // lines currently shown (for "load older")

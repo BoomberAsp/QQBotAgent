@@ -28,6 +28,14 @@ else
     exit 1
 fi
 
+if [ "${1:-}" = "hsr" ]; then
+    exec python "$SCRIPT_DIR/QQBot/hsr_instance.py"
+fi
+if [ "$#" -ne 0 ]; then
+    echo "用法: bash start_bot.sh [hsr]"
+    exit 2
+fi
+
 echo -e "${GREEN}[INFO]${NC} 启动 NoneBot (FastAPI + WebSocket)..."
 echo -e "  HTTP API: http://0.0.0.0:8081"
 echo -e "  WebSocket: ws://0.0.0.0:8081/onebot/v11/ws"

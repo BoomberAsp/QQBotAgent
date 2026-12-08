@@ -36,9 +36,17 @@ def _appid_from_env() -> str | None:
     return None
 
 
-async def status() -> dict:
+async def status(instance: str = "nonebot") -> dict:
     """聚合状态，供 GET /api/official/status 与 /api/dashboard 消费。"""
-    appid_env = _appid_from_env()
+    path = STATUS_FILE
+    if instance == "hsr":
+        path = config.instances.instance_root() / "data" / "official_status.json"
+        try:
+            appid_env, _ = config.instances.credentials()
+        except ValueError:
+            appid_env = None
+    else:
+        appid_env = _appid_from_env()
     base = {
         "state": "unknown",
         "appid": None,
@@ -49,8 +57,8 @@ async def status() -> dict:
         "heartbeat_age": None,
     }
     try:
-        mtime = STATUS_FILE.stat().st_mtime
-        with open(STATUS_FILE, "r", encoding="utf-8") as f:
+        mtime = path.stat().st_mtime
+        with path.open(encoding="utf-8") as f:
             data = json.load(f)
         if not isinstance(data, dict):
             raise ValueError("status file is not an object")

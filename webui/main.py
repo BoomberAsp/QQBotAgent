@@ -68,6 +68,7 @@ templates = Jinja2Templates(directory=str(config.WEBUI_DIR / "templates"))
 PAGES = [
     ("/", "仪表盘"),
     ("/processes", "进程管理"),
+    ("/hsr", "星穹铁道 Bot"),
     ("/logs", "日志查看"),
     ("/terminal", "Web 终端"),
     ("/tokens", "Token 消耗"),
@@ -93,7 +94,7 @@ PAGES = [
 ]
 
 # Pages fully implemented so far (others render the placeholder template)
-_IMPLEMENTED = {"/", "/processes", "/logs", "/terminal",
+_IMPLEMENTED = {"/", "/processes", "/hsr", "/logs", "/terminal",
                 "/tokens", "/audit", "/feedback", "/sessions",
                 "/tasks", "/workspace", "/config", "/memory", "/wiki",
                 "/playground", "/redeem", "/changelog", "/characters",
@@ -303,14 +304,12 @@ async def api_dashboard():
     hit_rate_agent_loop = (_al.get("cached_input_tokens", 0) / _al_inp) if _al_inp else None
     unread = await asyncio.to_thread(data_reader.feedback_unread_count)
     official = await official_status.status()
+    hsr_official = await official_status.status("hsr")
     for name, info in procs.items():
         if info.get("state") == "running":
             sub = f"PID {info.get('pid')}"
             if info.get("uptime") is not None:
                 sub += " · " + _fmt_uptime(info["uptime"])
-            # 官方路由与 NapCat 路由同进程；连上时在 NoneBot 卡片追加徽章
-            if name == "nonebot" and official.get("state") == "connected":
-                sub += " · 官方路由✓"
             info["sub"] = sub
         elif info.get("state") == "unavailable":
             info["sub"] = "docker 不可用"
@@ -351,6 +350,7 @@ async def api_dashboard():
         },
         "watchdog": {"enabled": process_manager.watchdog_enabled()},
         "official": official,
+        "official_by_bot": {"nonebot": official, "hsr": hsr_official},
     }
 
 
@@ -425,6 +425,11 @@ async def api_napcat_qrcode_png():
 async def api_official_status():
     """官方路由心跳文件聚合状态（前端每 5s 轮询，见 official_status.py）。"""
     return await official_status.status()
+
+
+@app.get("/api/official/status/hsr")
+async def api_hsr_official_status():
+    return await official_status.status("hsr")
 
 
 # ── Log viewer API ────────────────────────────────────────────────
@@ -1733,6 +1738,9 @@ app.include_router(resource_router)
 
 from .group_admin import router as group_admin_router
 app.include_router(group_admin_router)
+
+from .hsr_admin import router as hsr_admin_router
+app.include_router(hsr_admin_router)
 
 from .model_plaza import router as model_plaza_router
 app.include_router(model_plaza_router)

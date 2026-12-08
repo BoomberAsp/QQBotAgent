@@ -257,7 +257,11 @@ class PermissionManager:
 
     def get_allowed_tools(self, role: UserRole) -> Set[str]:
         """Return the set of tool names this role is allowed to use."""
-        return self._role_tools.get(role, _PUBLIC_TOOLS)
+        allowed = self._role_tools.get(role, _PUBLIC_TOOLS)
+        if os.environ.get("QQBOT_INSTANCE") == "hsr":
+            return allowed & {"story_search", "search_web", "web_fetch", "get_time",
+                              "recall_search_result", "recall_conversation_event", "recall_memory"}
+        return allowed
 
     def can_use(self, user_id: str, tool_name: str) -> bool:
         """Check if a user can use a specific tool."""

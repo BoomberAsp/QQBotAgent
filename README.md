@@ -282,6 +282,15 @@ bash start.sh
 
 ## 启动脚本
 
+### 双 Bot
+
+星陨计划实例继续读取 `QQBot/.env`，沿用现有数据和 NapCat 入口。星穹铁道实例只连接 QQ 官方网关，从本机忽略文件 `QQBot/config/second_bot.json` 读取 `BotID` 和 `BotSecret`。两组 BotID 必须不同。
+
+- 在同一个 WebUI 的「进程管理」里分别启停、重启两个 Bot。「星穹铁道 Bot」管理新实例的默认人格、QQ 官方权限和群配置，并查看临时会话。「日志查看」可以选择任一实例。
+- 新实例默认监听 `127.0.0.1:8083`，用 `QQBOT_HSR_PORT` 可覆盖。持久数据在 `data/bots/hsr/`，用 `QQBOT_INSTANCES_DIR` 可指定实例目录的上一级。启动时从当前检出生成独立的运行目录，重启会使用最新源码。模型配置和公开剧情资料可复用，星穹铁道的记忆、会话、群数据、权限和连接状态均独立保存。
+- 部署和本机运行都需要先放置注册表所指向的星穹铁道剧情库和同目录的 `manifest.json`。`QQBOT_HSR_STORY_KB_REGISTRY` 可以为该实例指定注册表，默认使用仓库的 `config/story_kb_registry.json`。`QQBOT_HSR_STORY_KB_ROOT` 可以指定发布根目录，省略时依次检查旧配置的知识库根目录、用户数据根目录和 `QQBot/data`。相对路径以 `QQBot/` 为基准。
+- 也可用 `bash start_bot.sh hsr` 前台启动，通过 WebUI 或 Ctrl+C 停止。原有 `start.sh` 和 `stop.sh` 中的 Bot 操作指向星陨计划实例。
+
 | 脚本 | 用途 |
 |------|------|
 | `setup.sh` | 一键安装所有依赖（系统库 + Python 环境 + SearXNG） |

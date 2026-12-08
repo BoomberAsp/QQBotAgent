@@ -620,7 +620,7 @@ async def run_group_turn(view, sender=None):
             pm = get_character_registry()
             persona = state["config"]["persona"]
             if not pm.is_builtin(persona):
-                persona = "assistant"
+                persona = pm.get_default() if os.environ.get("QQBOT_INSTANCE") == "hsr" else "assistant"
             image_command = command_text(view.text)
             request = image_jobs.request_for(view, image_command or question)
             if request:

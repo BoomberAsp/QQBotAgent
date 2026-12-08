@@ -16,7 +16,7 @@
       : state === 'stopped' ? 'badge-err' : '');
     el.textContent = state === 'running' ? '运行中'
       : state === 'stopped' ? '已停止' : '未知';
-    return el.outerHTML;
+    return el;
   }
 
   function render(data) {
@@ -27,12 +27,20 @@
 
     // Processes (Phase 2)
     if (data.processes) {
-      for (const name of ['nonebot', 'napcat', 'searxng']) {
+      for (const name of ['nonebot', 'hsr', 'napcat', 'searxng']) {
         const p = data.processes[name];
         if (!p) continue;
-        set(`st-${name}`, statusPill(p.state));
+        document.getElementById(`st-${name}`)?.replaceChildren(statusPill(p.state));
         set(`st-${name}-sub`, p.sub || '');
       }
+    }
+    const officialLabels = {
+      connected: '已连接', disconnected: '已断开', starting: '连接中', stale: '心跳滞后',
+    };
+    for (const [name, status] of Object.entries(data.official_by_bot || {})) {
+      const label = data.processes?.[name]?.state === 'stopped' ? '未连接'
+        : officialLabels[status.state] || (status.appid_env ? '未连接' : '未配置');
+      set(`st-${name}-official`, `QQ 官方 · ${label}`);
     }
 
     // Resources (Phase 2)

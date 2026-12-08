@@ -342,10 +342,11 @@ def feedback_tag(month: str, seq: int, tag: str) -> dict:
 
 # ── Temp sessions ─────────────────────────────────────────────────
 
-def sessions_list() -> list:
+def sessions_list(session_dir: Path | None = None) -> list:
     out = []
+    directory = session_dir if session_dir is not None else SESSION_DIR
     try:
-        files = sorted(SESSION_DIR.glob("*.json"),
+        files = sorted(directory.glob("*.json"),
                        key=lambda p: p.stat().st_mtime, reverse=True)
     except OSError:
         return []

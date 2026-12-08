@@ -32,6 +32,7 @@ QQBot/.env.prod
 QQBot/device.json
 QQBot/config/multimodal.json
 QQBot/config/models_settings.json
+/QQBot/config/second_bot.json
 
 # ── IDE 与本地工具 ───────────────────────────────
 .idea/

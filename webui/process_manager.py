@@ -23,8 +23,10 @@ import re
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from collections import deque
+from functools import wraps
 
 import psutil
 
@@ -37,6 +39,15 @@ STOP_TIMEOUT = 8              # seconds between SIGTERM and SIGKILL
 
 _STATE_FILE = config.WEBUI_DATA / "watchdog_state.json"
 _RESTARTS: dict[str, deque] = {}
+_CONTROL_LOCK = threading.RLock()
+
+
+def _serialized(fn):
+    @wraps(fn)
+    def run(*args, **kwargs):
+        with _CONTROL_LOCK:
+            return fn(*args, **kwargs)
+    return run
 
 
 # ── Persistent watchdog state ─────────────────────────────────────
@@ -100,37 +111,34 @@ def _alive(pid: int) -> bool:
         return True  # exists but owned by another user
 
 
-def _cmdline(pid: int) -> str:
+def _matches(proc: psutil.Process, spec: dict, patterns, *, managed=False) -> bool:
     try:
-        return " ".join(psutil.Process(pid).cmdline())
-    except Exception:
-        try:
-            return open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="replace")
-        except OSError:
-            return ""
+        if proc.status() == psutil.STATUS_ZOMBIE:
+            return False
+        argv = proc.cmdline()
+        if spec.get("script"):
+            return len(argv) >= 2 and argv[1] == spec["script"]
+        cmd = " ".join(argv)
+        if not cmd or not (any(pattern.search(cmd) for pattern in patterns)
+                           or (managed and spec.get("shell") and spec["cmd"] in argv)):
+            return False
+        return not spec.get("match_cwd") or os.path.realpath(proc.cwd()) == os.path.realpath(spec["cwd"])
+    except (psutil.Error, OSError):
+        return False
 
 
 def _find_pids(spec: dict) -> list[int]:
-    """PIDs for a popen-style process: PID file first, then pattern scan."""
-    pids: list[int] = []
+    """Validate managed PID files and adopt matching external processes."""
+    patterns = [re.compile(pattern) for pattern in spec.get("match", [])]
     pid = _read_pid(spec["_name"])
-    if pid and os.path.exists(f"/proc/{pid}"):
-        cmd = _cmdline(pid)
-        # Guard against PID reuse: trust the PID file only when the
-        # cmdline matches a pattern (or is unreadable, e.g. zombie).
-        if not cmd or any(re.search(p, cmd) for p in spec.get("match", [])):
-            pids.append(pid)
-    if not pids:
-        patterns = [re.compile(p) for p in spec.get("match", [])]
-        if patterns:
-            for proc in psutil.process_iter(["pid", "cmdline"]):
-                try:
-                    cmd = " ".join(proc.info["cmdline"] or [])
-                except Exception:
-                    continue
-                if cmd and any(p.search(cmd) for p in patterns):
-                    pids.append(proc.info["pid"])
-    return sorted(set(pids))
+    if pid:
+        try:
+            if _matches(psutil.Process(pid), spec, patterns, managed=True):
+                return [pid]
+        except psutil.NoSuchProcess:
+            pass
+    return sorted(proc.pid for proc in psutil.process_iter()
+                  if _matches(proc, spec, patterns))
 
 
 # ── Docker helpers ────────────────────────────────────────────────
@@ -217,6 +225,7 @@ def status_all() -> dict:
     return result
 
 
+@_serialized
 def start(name: str) -> dict:
     spec = config.PROCESSES.get(name)
     if not spec:
@@ -235,6 +244,15 @@ def start(name: str) -> dict:
         if _find_pids(spec):
             _mark_should_run(name, True)
             return {"ok": True, "note": "already_running"}
+        if name == "hsr":
+            try:
+                appid, _secret = config.instances.credentials()
+                config.instances.validate_identity(appid)
+                config.instances.hsr_port()
+                config.instances.story_release()
+                config.instances.prepare_state()
+            except (OSError, ValueError) as error:
+                return {"ok": False, "error": str(error)}
         log_file = spec.get("log_file")
         try:
             fh = open(log_file, "ab") if log_file else subprocess.DEVNULL
@@ -276,6 +294,7 @@ def start(name: str) -> dict:
     return {"ok": ok}
 
 
+@_serialized
 def stop(name: str) -> dict:
     spec = config.PROCESSES.get(name)
     if not spec:
@@ -300,7 +319,7 @@ def stop(name: str) -> dict:
     owned_pid = _read_pid(name)
     for pid in pids:
         try:
-            if pid == owned_pid:
+            if pid == owned_pid and os.getpgid(pid) == pid:
                 # Panel-spawned: kill the whole session/process group
                 try:
                     os.killpg(os.getpgid(pid), signal.SIGTERM)
@@ -312,20 +331,34 @@ def stop(name: str) -> dict:
             pass
     # Wait, then escalate to SIGKILL for anything left
     deadline = time.time() + STOP_TIMEOUT
-    while time.time() < deadline:
-        pids = [p for p in pids if os.path.exists(f"/proc/{p}")]
-        if not pids:
-            break
-        time.sleep(0.3)
+    processes = []
     for pid in pids:
         try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
+            processes.append(psutil.Process(pid))
+        except psutil.NoSuchProcess:
+            pass
+    while time.time() < deadline:
+        live = []
+        for proc in processes:
+            try:
+                if proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE:
+                    live.append(proc)
+            except psutil.NoSuchProcess:
+                pass
+        processes = live
+        if not processes:
+            break
+        time.sleep(0.3)
+    for proc in processes:
+        try:
+            proc.kill()
+        except psutil.NoSuchProcess:
             pass
     _clear_pid(name)
     return {"ok": True}
 
 
+@_serialized
 def restart(name: str) -> dict:
     r = stop(name)
     if not r.get("ok") and r.get("error"):
@@ -346,6 +379,7 @@ def watchdog_enabled() -> bool:
     return bool(_load_state().get("enabled"))
 
 
+@_serialized
 def set_watchdog(enabled: bool) -> None:
     state = _load_state()
     state["enabled"] = bool(enabled)
@@ -361,13 +395,14 @@ def _throttled(name: str) -> bool:
     return len(recent) >= MAX_RESTARTS
 
 
+@_serialized
 def watchdog_tick() -> list[str]:
     """One watchdog pass. Returns list of process names restarted."""
     restarted: list[str] = []
     if not watchdog_enabled():
         return restarted
-    state = _load_state()
     for name, spec in config.PROCESSES.items():
+        state = _load_state()
         ps = _proc_state(state, name)
         if not ps.get("should_run"):
             continue

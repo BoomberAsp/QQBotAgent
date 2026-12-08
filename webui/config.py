@@ -10,13 +10,14 @@ import sys
 from pathlib import Path
 
 from dotenv import dotenv_values
+from QQBot import instances
 
 # ── Paths ─────────────────────────────────────────────────────────
 
 ROOT = Path(__file__).resolve().parent.parent          # repo root
 QQBOT_DIR = ROOT / "QQBot"
 WEBUI_DIR = ROOT / "webui"
-WEBUI_DATA = WEBUI_DIR / "data"
+WEBUI_DATA = Path(os.environ.get("WEBUI_DATA_DIR") or WEBUI_DIR / "data").resolve()
 LOG_DIR = WEBUI_DATA / "logs"
 BACKUP_DIR = WEBUI_DATA / "backups"
 PID_DIR = WEBUI_DATA
@@ -131,17 +132,26 @@ VENV_NB = os.environ.get(
 _NONEBOT_CMD = os.environ.get("WEBUI_NONEBOT_CMD")
 PROCESSES = {
     "nonebot": {
-        "label": "NoneBot (OneBot + QQ官方)",
+        "label": "星陨计划 (OneBot + QQ 官方)",
         "method": "popen",
         "cmd": _NONEBOT_CMD if _NONEBOT_CMD else [VENV_NB, "run"],
         "shell": bool(_NONEBOT_CMD),
         "cwd": os.environ.get("WEBUI_NONEBOT_CWD", str(QQBOT_DIR)),
         "log_file": str(LOG_DIR / "nonebot.log"),
+        "match_cwd": True,
         # pgrep patterns used for adopting processes started outside the panel.
         # `nb run` is a launcher: it spawns a child `python3 -c "...load_from_toml..."`
         # worker that actually binds port 8081, so match both (else stopping an
         # adopted bot orphans the worker). bot.py kept as a legacy fallback.
         "match": [r"bin/nb run", r"nonebot\.load_from_toml", r"python.*bot\.py$"],
+    },
+    "hsr": {
+        "label": "星穹铁道 (QQ 官方)",
+        "method": "popen",
+        "cmd": [VENV_PYTHON, str(QQBOT_DIR / "hsr_instance.py")],
+        "script": str(QQBOT_DIR / "hsr_instance.py"),
+        "cwd": str(QQBOT_DIR),
+        "log_file": str(LOG_DIR / "hsr.log"),
     },
     "napcat": {
         "label": "NapCat (QQ 协议)",
@@ -191,6 +201,7 @@ def log_sources() -> dict:
     """Map source name -> file path (or special handler key)."""
     sources = {
         "nonebot": str(LOG_DIR / "nonebot.log"),
+        "hsr": str(LOG_DIR / "hsr.log"),
         "napcat": str(LOG_DIR / "napcat.log"),
         "webui": str(LOG_DIR / "webui.log"),
         "searxng": "docker:searxng",

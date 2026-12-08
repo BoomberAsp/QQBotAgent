@@ -805,6 +805,38 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(results["undecided"][0], "undecided")
         self.assertEqual(results["other-group"][0], "undecided")
 
+    async def test_group_mentions_pick_the_topic_of_the_addressed_bot(self):
+        legacy = view(group="same-group", message="ark-event")
+        legacy.self_id = "123"
+        legacy.text = "挪亚最后的结局是什么？"
+        hsr = view(group="same-group", message="hsr-event")
+        hsr.self_id = "456"
+        hsr.text = "白厄最后怎么样了？"
+        self.store.configure(scope_for(legacy), persona="rubi")
+        hsr_store = GroupStore(Path(self.tmp.name) / "hsr")
+
+        def reference(persona, *_args, **_kwargs):
+            return {"rubi": "星陨计划资料", "herta": "星穹铁道资料"}[persona]
+
+        with (patch("lib.story_router.story_entity_terms", return_value=["挪亚", "白厄"]),
+              patch("agent.group_resources.retrieve", side_effect=reference)):
+            await runtime.run_group_turn(legacy, self.sender)
+            with (patch.dict("os.environ", {"QQBOT_INSTANCE": "hsr"}),
+                  patch.object(runtime, "_store", hsr_store),
+                  patch("agent.character_registry.get_character_registry") as registry):
+                registry.return_value.is_builtin.side_effect = lambda name: name == "herta"
+                registry.return_value.load.return_value = "你是大黑塔"
+                registry.return_value.get_default.return_value = "herta"
+                registry.return_value.get_mode.return_value = "unified"
+                sender = NS(send_group_text=AsyncMock(return_value="sent"))
+                await runtime.run_group_turn(hsr, sender)
+                sender.send_group_text.assert_awaited()
+        assert self.calls[0].persona == "rubi"
+        assert self.calls[1].persona == "herta"
+        assert "星陨计划资料" in self.calls[0].context
+        assert "星穹铁道资料" in self.calls[1].context
+        assert "星陨计划资料" not in self.calls[1].context
+
     async def test_effect_lookup_is_gameplay_in_ark_and_scoped_to_ark(self):
         base = view()
         self.store.configure(scope_for(base), persona='rubi')
