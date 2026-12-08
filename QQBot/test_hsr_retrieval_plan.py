@@ -8,7 +8,7 @@ def test_compound_scene_plan_with_local_and_authorized_online_tools():
     plan = plan_query('终末命途是什么？为什么这次剧情最后的反派会是开拓者的形象？')
     prompt = retrieval_prompt(plan, 'nousson', {'story_search', 'search_web', 'web_fetch'})
     assert '分别处理各个子问' in prompt
-    assert '任务名或字幕' in prompt
+    assert 'position 参数' in prompt and '未知任务名可以省略' in prompt
     assert '时间戳' in prompt
     assert '本地证据仍缺时' in prompt
     assert 'web_fetch' in prompt

@@ -171,13 +171,19 @@ def story_entity_terms(scope):
     return names if active(scope) else ()
 
 
-def tool_search(query='',limit=4,scope=None):
+def tool_search(query='',limit=4,scope=None,*,position='',chapter='',version=''):
     scope=scope or current_story_scope.get()
     if not active(scope):
         return '[story_search] 当前人格未绑定剧情库，或会话范围已失效。'
-    query=(query or '').strip()
-    if not query:
-        return '[story_search] 请提供资料检索关键词。'
+    if any(not isinstance(value, str) for value in (query, position, chapter, version)):
+        return '[story_search] query、position、chapter 和 version 应为字符串。'
+    query=query.strip()
+    if (position or chapter or version) and scope.game!='hsr':
+        return '[story_search] 章节位置查询只适用于当前人格已绑定的 HSR 资料库。'
+    if (chapter or version) and not position:
+        return '[story_search] 带章节或版本条件时请指定 position。文本查询请用 query。'
+    if not query and not position:
+        return '[story_search] 请提供资料检索关键词，或按章节位置定位场景。'
     try:
         limit=max(1,min(int(limit),8))
     except (TypeError,ValueError):
@@ -186,7 +192,16 @@ def tool_search(query='',limit=4,scope=None):
         if scope.game=='hsr':
             reader=_hsr(scope)
             from .hsr_policy import current_query_plan
+            from .hsr_scene_lookup import lookup_scene, scene_position_hint
             request_plan = current_query_plan.get()
+            if position := position or scene_position_hint(query[:400]):
+                scene_query = query[:400]
+                historical = bool(request_plan and request_plan['time'] == 'historical')
+                if request_plan and request_plan['retrieve'] and not (chapter or version):
+                    scene_query += ' ' + request_plan['query']
+                result = lookup_scene(reader, position, chapter=chapter, version=version,
+                                      query=scene_query, limit=limit, historical=historical)
+                return result if active(scope) else '[story_search] 资料作用域已变更，请重新提问。'
             perspective = character_perspective(scope)
             # Preserve the user's time constraint even when a tool call abbreviates it.
             if (request_plan and request_plan['query'] != query

@@ -2491,39 +2491,54 @@ def _build_story_context(persona_key: str, query: str, pm) -> tuple:
         return "", ""
 
 
-def _story_search(query: str = "", limit: int = 4) -> str:
+def _story_search(query: str = "", limit: int = 4, *, position: str = "", chapter: str = "",
+                  version: str = "") -> str:
     """Deep lookup in the original-story knowledge base (task-plane tool)."""
     from .group_runtime import current_group_run
     if current_group_run.get() is not None:
         from .group_resources import story_search
-        return story_search(query,limit)
+        return story_search(query, limit, position=position, chapter=chapter, version=version)
     from lib.story_router import tool_search
-    return tool_search(query, limit)
+    return tool_search(query, limit, position=position, chapter=chapter, version=version)
 
 
-async def _story_search_async(query: str = "", limit: int = 4) -> str:
+async def _story_search_async(query: str = "", limit: int = 4, *, position: str = "",
+                              chapter: str = "", version: str = "") -> str:
     # Copy request ContextVars into the worker; first activation may hash a large DB.
-    return await asyncio.to_thread(_story_search, query, limit)
+    return await asyncio.to_thread(_story_search, query, limit, position=position, chapter=chapter, version=version)
 
 
 _tool_registry.register(
     "story_search", _story_search_async,
-    "查询当前来源人格绑定的原作资料库。工具不能切换作品；委派继承来源人格。"
-    "星穹铁道返回中文语音、阅读物或任务资料及来源/分支条件，不能当作角色亲历。"
-    "旧 Ark 资料可能包含英文对白，应中文转述。保留对象、现在或当时、任务名与原文要求；允许完整问句，查不到就说明资料不足。",
+    "查询来源人格绑定的原作资料库。文本查证时拆开复合问题。每次用对象专名、任务标题或一句原话作锚点。"
+    "例如查终末命途可先传 query='终末 末王'。稳定的对象、时点和原文要求应保留。"
+    "HSR 的“这次主线最后”“片尾那个画面”请直接传 position='ending' 先找任务和过场，"
+    "已知版本或章节时可同时传入，未知任务名照样能调用。字幕和画面各自提供证据。"
+    "检索资料非角色亲历。委派继承来源人格。Ark 文本资料用中文转述。",
     {
         "type": "object",
         "properties": {
             "query": {
                 "type": "string",
-                "description": "剧情检索问题：保留角色、事件、章节、时间要求；追问先补全本会话指代",
+                "description": "用专名、任务名或短原句查文本，可保留明确时点。按章节位置定位时可省略。",
             },
             "limit": {
                 "type": "integer",
-                "description": "返回片段数，1-8，默认 4",
+                "description": "文本片段或场景候选的返回上限，1-8，默认 4。",
+            },
+            "position": {
+                "type": "string", "enum": ["opening", "ending"],
+                "description": "HSR 场景定位。opening 查开场，ending 查片尾。省略时检查 query。",
+            },
+            "chapter": {
+                "type": "string",
+                "description": "场景定位的可选约束，已知的完整开拓篇章名。",
+            },
+            "version": {
+                "type": "string",
+                "description": "场景定位的可选版本号，例如 4.7。用户没指定时可省略。",
             },
         },
-        "required": ["query"],
     },
 )
 

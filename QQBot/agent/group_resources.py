@@ -82,7 +82,7 @@ def retrieve(persona, query, scope, limit=4, valid=None, *, story_only=False, hi
     return json.dumps([h[1] for h in hits[:max(1,min(int(limit),8))]],ensure_ascii=False)[:6000] if hits else ''
 
 
-def story_search(query='',limit=4):
+def story_search(query='',limit=4,*,position='',chapter='',version=''):
     from .group_runtime import current_group_run
     run=current_group_run.get()
     if run is None or not run.valid():
@@ -95,7 +95,9 @@ def story_search(query='',limit=4):
     if story_scope:
         if inherited is None or inherited.persona != run.persona or inherited.audience != run.scope:
             return "当前群资料作用域已失效。"
-        return tool_search(query, limit, inherited)
+        return tool_search(query, limit, inherited, position=position, chapter=chapter, version=version)
+    if position or chapter or version:
+        return '[story_search] 当前人格未绑定支持场景定位的 HSR 剧情库。'
     return retrieve(run.persona, query, run.scope, limit) or "当前人格可用知识库中未找到资料。"
 
 
