@@ -100,6 +100,20 @@ class PixivSearchTests(unittest.IsolatedAsyncioTestCase):
                     await pixiv.search("测试", pixiv.Filters(rating="r18"), 1)
         self.assertEqual(requests, [("r18", "fixture")])
 
+    async def test_browser_challenge_is_reported_separately_from_age_denial(self):
+        async def challenge(_request):
+            return web.Response(status=403, headers={"cf-mitigated": "challenge"})
+
+        app = web.Application()
+        app.router.add_get("/ajax/search/artworks/{keyword}", challenge)
+        async with TestServer(app) as server:
+            with (patch.object(pixiv, "_ORIGIN", str(server.make_url("/")).rstrip("/")),
+                  patch.dict(os.environ, PIXIV_PHPSESSID="fixture", MEDIA_DOWNLOAD_PROXY="")):
+                with self.assertRaisesRegex(pixiv.RestrictedSearch, "要求浏览器验证"):
+                    await pixiv.search("测试", pixiv.Filters(rating="r18"), 1)
+                with self.assertRaisesRegex(pixiv.Unavailable, "browser_challenge"):
+                    await pixiv.search("测试", pixiv.Filters(), 1)
+
     async def test_restricted_ratings_are_filtered_exactly(self):
         page = {"illustManga": {"data": [artwork(1, rating=1), artwork(2, rating=2)], "total": 2}}
         api = AsyncMock(side_effect=[page, artwork(2, rating=2, likeCount=18)])

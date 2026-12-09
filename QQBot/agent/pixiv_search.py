@@ -13,6 +13,7 @@ from lib.media_download import _configured_proxy, validate_url
 
 _ORIGIN = "https://www.pixiv.net"
 RESTRICTED_EMPTY = "Pixiv 本轮未返回受限作品。请确认账号已通过年龄要求并允许显示所选分级。"
+_BROWSER_CHALLENGE_NOTICE = "Pixiv 对当前登录请求要求浏览器验证，暂时无法确认账号的分级查看权限"
 _TOKYO = timezone(timedelta(hours=9))
 _MAX_BYTES = 2 * 1024 * 1024
 _MAX_PAGES = 3
@@ -161,6 +162,8 @@ async def _get(session, path, params, proxy):
     async with _SLOTS:
         async with session.get(_ORIGIN + path, params=params, proxy=proxy, allow_redirects=False) as response:
             if response.status != 200:
+                if response.headers.get("cf-mitigated", "").lower() == "challenge":
+                    raise Unavailable("browser_challenge")
                 if 300 <= response.status < 400:
                     if urlsplit(response.headers.get("Location", "")).hostname == "accounts.pixiv.net":
                         raise Unavailable("login_required")
@@ -267,6 +270,8 @@ async def search(keyword, filters, limit):
                 try:
                     body = await _get(session, path, params | {"p": page}, proxy)
                 except Unavailable as error:
+                    if filters.rating != "all-ages" and str(error) == "browser_challenge":
+                        raise RestrictedSearch(_BROWSER_CHALLENGE_NOTICE) from error
                     if filters.rating != "all-ages" and str(error) in {"http_401", "http_403", "api_rejected", "login_required"}:
                         raise RestrictedSearch("Pixiv 未授予本轮分级搜索权限，请检查登录和年龄显示设置") from error
                     raise
@@ -291,6 +296,7 @@ async def search(keyword, filters, limit):
                     break
             ranked = []
             denied = 0
+            challenged = False
             for offset in range(0, min(len(items), _MAX_DETAILS), 3):
                 batch = items[offset:offset + 3]
                 details = await asyncio.gather(*(_get(session, "/ajax/illust/" + item["id"], {"full": 1}, proxy)
@@ -298,8 +304,9 @@ async def search(keyword, filters, limit):
                 for item, detail in zip(batch, details):
                     if isinstance(detail, request_errors):
                         missing += 1
-                        if isinstance(detail, Unavailable) and str(detail) in {"http_401", "http_403", "login_required"}:
-                            denied += 1
+                        if isinstance(detail, Unavailable):
+                            denied += str(detail) in {"http_401", "http_403", "login_required"}
+                            challenged |= str(detail) == "browser_challenge"
                         continue
                     if isinstance(detail, BaseException):
                         raise detail
@@ -320,8 +327,11 @@ async def search(keyword, filters, limit):
                             missing += 1
                 if not local_sort and len(ranked) >= limit:
                     break
-    if not ranked and denied and filters.rating != "all-ages":
-        raise RestrictedSearch("Pixiv 未返回当前账号可查看的作品详情，请检查登录和年龄显示设置")
+    if not ranked and filters.rating != "all-ages":
+        if challenged:
+            raise RestrictedSearch(_BROWSER_CHALLENGE_NOTICE)
+        if denied:
+            raise RestrictedSearch("Pixiv 未返回当前账号可查看的作品详情，请检查登录和年龄显示设置")
     if local_sort:
         ranked.sort(key=lambda entry: entry["pixiv"][local_sort], reverse=True)
     rank_scope = ("candidate_" + local_sort if local_sort else "pixiv_order")
