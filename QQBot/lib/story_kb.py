@@ -44,6 +44,7 @@ import re
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -320,6 +321,9 @@ class StoryHit:
     text_en: str = ""
     n_lines: int = 0
 
+    provenance: str = ""
+    source_db: str = ""
+
     # ── Convenience ───────────────────────────────────────────────
 
     @property
@@ -329,7 +333,7 @@ class StoryHit:
     def label(self, persona_char_id: str = "") -> str:
         """Human-readable source label, e.g. 主线 · Part I · 第1章《共鸣觉醒》."""
         bits: List[str] = []
-        if self.work == "event":
+        if self.work in {"event", "event_revision"}:
             name = self.event_name_zh or self.event_name or self.page_title
             bits.append(f"活动剧情《{name}》")
         elif self.work == "urgent":
@@ -772,6 +776,113 @@ class StoryKB:
             ))
         return hits
 
+    def event_catalogue(self) -> dict:
+        """Exact event titles from this database, for historical/named queries."""
+        if not self.available:
+            return {}
+        try:
+            with closing(self._connect()) as conn:
+                rows = conn.execute(
+                    "SELECT episode, page_title, event_name_zh, event_name FROM unit "
+                    "WHERE work='event' ORDER BY id"
+                ).fetchall()
+        except sqlite3.Error:
+            return {}
+        result = {}
+        for row in rows:
+            title = row["event_name_zh"] or row["event_name"]
+            if not title:
+                continue
+            page = row["page_title"] if row["page_title"].startswith("Event Story/") else ""
+            event_id = f"wiki:{page}" if page else row["episode"]
+            if event_id:
+                result[event_id] = {"name": title, "aliases": (row["event_name"],) if row["event_name"] else (),
+                                    "wiki_pages": (page,) if page else ()}
+        return result
+
+    def event_evidence(self, event_id, query, *, limit=6, overview=False, ending=False, wiki_pages=(),
+                       revision="", edition_sensitive=False):
+        """Load eligible units first, then select evidence only within this event."""
+        limit = max(1, min(8, int(limit)))
+        if not self.available:
+            return [], "missing"
+        with closing(self._connect()) as conn:
+            tables = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE name IN ('ark_event_unit','ark_event_scene')"
+            )}
+            has_versions = "ark_event_unit" in tables
+            # Wiki locators are exact page titles in the release mapping.
+            wiki_clause = ""
+            if wiki_pages:
+                wiki_clause = " OR u.page_title IN (" + ",".join("?" for _ in wiki_pages) + ")"
+            selector = "(u.episode=?" + wiki_clause + ")"
+            if revision:
+                if not has_versions:
+                    return [], "missing"
+                status_filter = "u.work IN ('event','event_revision') AND a.revision=?"
+                params = (revision, event_id, *wiki_pages)
+            else:
+                status_filter = "u.work='event'"
+                params = (event_id, *wiki_pages)
+            if has_versions:
+                version_columns = "COALESCE(a.coverage, 'unknown') AS coverage"
+                version_join = " LEFT JOIN ark_event_unit a ON a.unit_id=u.id"
+            else:
+                version_columns = "'unknown' AS coverage"
+                version_join = ""
+            units = conn.execute(
+                "SELECT u.id, u.episode, " + version_columns + " FROM unit u" + version_join
+                + " WHERE " + status_filter + " AND " + selector + " ORDER BY u.id",
+                params,
+            ).fetchall()
+            if not units:
+                return [], "missing"
+            if edition_sensitive and not revision:
+                units = [row for row in units if row["episode"] != event_id]
+                if not units:
+                    return [], "revision_unknown"
+            unit_ids = tuple(row["id"] for row in units)
+            marks = ",".join("?" for _ in unit_ids)
+            locator = "COALESCE(loc.locator, '')" if "ark_event_scene" in tables else "''"
+            locator_join = " LEFT JOIN ark_event_scene loc ON loc.scene_id=s.id" if "ark_event_scene" in tables else ""
+            chunks = conn.execute(
+                "SELECT c.id,c.text_en,s.scene_title,s.scene_title_zh," + locator + " AS locator "
+                "FROM chunk c JOIN scene s ON s.id=c.scene_id" + locator_join
+                + f" WHERE s.unit_id IN ({marks}) ORDER BY s.unit_id,s.ord,c.ord,c.id", unit_ids
+            ).fetchall()
+            if not chunks:
+                return [], "missing"
+            if ending:
+                selected = chunks[-min(3, limit):]
+            elif overview:
+                sample = min(limit, len(chunks))
+                selected = [chunks[round(i * (len(chunks) - 1) / max(1, sample - 1))] for i in range(sample)]
+            else:
+                terms = re.sub(r"这次|本次|当前|最近|最新|上线|活动|剧情|里(?:面)?|请问|原文|台词|有哪些|什么",
+                               " ", query)
+                grams = set(zh_query_bigrams(terms))
+                english = set(en_query_terms(terms))
+                ranked = []
+                for i, chunk in enumerate(chunks):
+                    text = chunk["text_en"] + " " + chunk["scene_title"] + " " + chunk["scene_title_zh"]
+                    score = len(grams.intersection(cjk_bigrams(text))) + len(english.intersection(en_query_terms(text)))
+                    if score:
+                        ranked.append((-score, i))
+                selected = [chunks[i] for _, i in sorted(ranked)[:limit]]
+                if not selected:
+                    return [], "no_match"
+            by_id = {hit.chunk_id: hit for hit in self._load_hits(conn, [row["id"] for row in selected])}
+        hits = []
+        for row in selected:
+            if hit := by_id.get(row["id"]):
+                hit.provenance = row["locator"] or f"{hit.page_title} / {hit.scene_title}"
+                hit.source_db = "wiki" if hit.url else "gamedata"
+                hits.append(hit)
+        states = {row["coverage"] for row in units}
+        coverage = "partial" if "partial" in states else "complete" if states == {"complete"} else "unknown"
+        return hits, coverage
+
+
     # ── Formatting ───────────────────────────────────────────────
 
     def format_injection(
@@ -1053,6 +1164,8 @@ def _open_default_source():
             src = StorySources(dbs)
             if src.available:
                 return src
+        elif dbs:
+            return StoryKB(dbs[0][1])
     except Exception as exc:  # noqa: BLE001
         print(f"[story_kb] 多库融合不可用，退回单库：{type(exc).__name__}: {exc}")
     return StoryKB()

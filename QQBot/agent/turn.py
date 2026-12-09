@@ -2486,6 +2486,9 @@ def _build_story_context(persona_key: str, query: str, pm) -> tuple:
                 scope = make_scope(persona_key)
             if not active(scope) or scope.persona != persona_key:
                 return "", ""
+            if scope.ark_event_plan:
+                from lib.story_router import tool_search
+                return tool_search(scope.ark_event_plan.query, 6, scope)[:3200], ""
             if scope.game == "hsr":
                 q = _story_query_from(query)
                 return (hsr_injection(persona_key, q, scope, 3200) if q else ""), ""
@@ -3448,7 +3451,11 @@ async def handle_agent_turn(view: InboundMessage):
         # Personas not on the list get neither the L4 injection nor the
         # story_search tool, so UGC characters never recite the game's canon.
         _story_persona_ok = _story_persona_allowed(persona_key)
-        from lib.story_router import current_story_scope
+        from lib.story_router import current_story_scope, plan_ark_scope
+        if game_question in {"story", "mixed"}:
+            story_scope = await asyncio.to_thread(
+                plan_ark_scope, story_scope, _story_query_from(text_content or augmented_message)
+            )
         current_story_scope.set(story_scope)
         if is_creation:
             # UGC creation interview: neutral assistant persona (globally-shared
@@ -3991,8 +3998,11 @@ async def handle_continuous_turn(view: InboundMessage):
             character_plane = (persona_mode == "split" and plane == "social")
             _story_persona_ok = _story_persona_allowed(persona_key)
             from lib.game_intent import game_intent, game_reply_rule
-            from lib.story_router import current_story_scope, make_scope
+            from lib.story_router import current_story_scope, make_scope, plan_ark_scope
             story_scope = make_scope(persona_key, "private:" + _current_platform.get() + ":" + str(user_id))
+            story_scope = await asyncio.to_thread(
+                plan_ark_scope, story_scope, _story_query_from(text_content or augmented_message)
+            )
             current_story_scope.set(story_scope)
             rating_intent = ""
             if story_scope and story_scope.game == "ark_re":

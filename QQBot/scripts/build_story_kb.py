@@ -49,6 +49,7 @@ import asyncio
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import sqlite3
 import subprocess
@@ -452,6 +453,7 @@ class Scene:
     lines: List[Line] = field(default_factory=list)
     ord: int = 0
     content_hash: str = ""
+    locator: str = ""
 
     @property
     def char_ids(self) -> List[str]:
@@ -1210,6 +1212,15 @@ CREATE TABLE unit (
     zh_ver INTEGER DEFAULT 0
 );
 CREATE INDEX idx_unit_work ON unit(work);
+CREATE TABLE ark_event_unit (
+    unit_id INTEGER PRIMARY KEY,
+    revision TEXT NOT NULL,
+    coverage TEXT NOT NULL
+);
+CREATE TABLE ark_event_scene (
+    scene_id INTEGER PRIMARY KEY,
+    locator TEXT NOT NULL
+);
 
 CREATE TABLE scene (
     id INTEGER PRIMARY KEY,
@@ -1458,6 +1469,9 @@ def build_index(units: Sequence[Unit], zh: dict, db_path: str,
                 ),
             )
             unit_id = int(cur.lastrowid)
+            if meta.get("work") in {"event", "event_revision"} and "event_coverage" in meta:
+                conn.execute("INSERT INTO ark_event_unit VALUES (?,?,?)",
+                             (unit_id, meta.get("event_revision", ""), meta["event_coverage"]))
             n_units += 1
             if zinfo.get("unit_summary"):
                 n_zh += 1
@@ -1503,6 +1517,8 @@ def build_index(units: Sequence[Unit], zh: dict, db_path: str,
                     ),
                 )
                 scene_id = int(cur.lastrowid)
+                if scene.locator:
+                    conn.execute("INSERT INTO ark_event_scene VALUES (?,?)", (scene_id, scene.locator))
                 n_scenes += 1
                 n_lines += len(scene.lines)
 
@@ -1515,6 +1531,8 @@ def build_index(units: Sequence[Unit], zh: dict, db_path: str,
                     )
                     chunk_id = int(cur.lastrowid)
                     n_chunks += 1
+                    if meta.get("work") == "event_revision":
+                        continue
                     # English index: scene title (once) + dialogue + character names
                     title_for_fts = (scene.title or "") if ci == 0 else ""
                     chars_en = ",".join(sorted({ln.speaker for ln in window
@@ -1751,10 +1769,16 @@ def units_from_gamedata(gdata_dir: str, with_outline: bool = True) -> List[Unit]
     for r in line_dialogs:
         by_drama.setdefault(r.get("drama"), []).append(r)
 
-    def mk_scene(title: str, ord_: int, entries: List[Tuple[str, str, str]]) -> Optional[Scene]:
-        lines = [Line(speaker=spk or "旁白", text=txt, char_id=cid,
-                      kind="say" if cid else "narration")
-                 for spk, txt, cid in entries if txt]
+    def mk_scene(title: str, ord_: int, entries: List[Tuple[str, str, str]],
+                 *, name_speakers: bool = False) -> Optional[Scene]:
+        lines = []
+        for spk, txt, cid in entries:
+            if not txt:
+                continue
+            kind = "say" if cid or (name_speakers and spk.casefold() not in _SPEAKER_MARKERS) else "narration"
+            if name_speakers and spk.casefold() == "player":
+                spk, kind = SPEAKER_PLAYER, "player"
+            lines.append(Line(speaker=spk or SPEAKER_NARRATION, text=txt, char_id=cid, kind=kind))
         if not lines:
             return None
         blob = "\n".join(f"{ln.speaker}: {ln.text}" for ln in lines)
@@ -1828,8 +1852,12 @@ def units_from_gamedata(gdata_dir: str, with_outline: bool = True) -> List[Unit]
                     archive_events[data["event"]] = data
             except Exception:  # noqa: BLE001
                 continue
-    for ev_id, data in archive_events.items():
+    for ev_id in archive_events:
         events_idx.setdefault(ev_id, {"segment_list": []})
+    canonicalized = {
+        legacy for event in (*archive_events.values(), *events_idx.values())
+        for legacy in event.get("legacy_event_ids", ())
+    }
     hash_seen: set = set()
 
     def push_unit(title: str, meta: dict, scenes: List[Scene]) -> None:
@@ -1876,46 +1904,63 @@ def units_from_gamedata(gdata_dir: str, with_outline: bool = True) -> List[Unit]
                        "chapter_title_zh": ch_name},
                       ch_scenes)
 
-    for ev_id, ev in events_idx.items():
-        # 优先用活动归档（out/events/，跨版本累积；活动下线后客户端文本会消失）
-        arch = archive_events.get(ev_id)
-        if arch and arch.get("segments"):
-            segs = [{"segment": s.get("segment"),
-                     "lines": [{"text_key": None, "id": l.get("id"),
-                                "speaker": None, "text": l.get("text")}
-                               for l in s.get("lines") or []]}
-                    for s in arch["segments"]]
-            ev_title = arch.get("title") or ev_id
-        else:
-            segs = ev.get("segment_list") or []
-            ev_title = ""
-        ev_scenes: List[Scene] = []
-        for si, seg in enumerate(segs):
-            entries = []
+    def add_event(ev_id, data, archived=False, historical=False):
+        titles = data.get("titles") or {}
+        title = (titles.get("zh_hans") or titles.get("zh_hant") or titles.get("en")
+                 or data.get("title") or "")
+        revision = data.get("hash") or ""
+        scenes = []
+        missing = bool(data.get("missing_refs") or data.get("missing_lines"))
+        segments = data.get("segments" if archived else "segment_list") or []
+        for si, seg in enumerate(segments):
+            entries, line_ids = [], []
             for ln in seg.get("lines") or []:
-                if ln.get("text") is not None:          # 归档来源：文本已就绪
-                    txt = _clean_text(ln.get("text") or "")
-                    spk = ln.get("speaker") or ""
-                else:                                    # 客户端表来源：查 locale
+                if archived:
+                    txt, spk = ln.get("text"), ln.get("speaker")
+                else:
                     key = ln.get("text_key") or ""
-                    txt = _clean_text(text_zh.get(key) or text_en.get(key) or "")
-                    spk = _clean_text(text_zh.get(ln.get("speaker") or "") or "")
+                    txt = text_zh.get(key) or text_en.get(key)
+                    spk = text_zh.get(ln.get("speaker") or "")
+                txt, spk = _clean_text(txt or ""), _clean_text(spk or "")
                 if not txt:
+                    missing = True
                     continue
-                if not ev_title:
-                    head = [x.strip() for x in txt.split("\n") if x.strip()]
-                    if head:
-                        ev_title = " · ".join(head[:2])
+                if not title:
+                    title = " · ".join(txt.split("\n")[:2])
                 entries.append((spk, txt, ""))
-            s_ob = mk_scene(f"{seg.get('segment')}", si, entries)
-            if s_ob and s_ob.content_hash not in hash_seen:
-                hash_seen.add(s_ob.content_hash)
-                ev_scenes.append(s_ob)
-        if ev_scenes:
-            push_unit(f"{ev_id} {ev_title or ev_id}（活动·客户端原文）",
-                      {"work": "event", "episode": ev_id, "chapter_no": 0,
-                       "chapter_title_zh": ev_title, "event_name_zh": ev_title},
-                      ev_scenes)
+                if ln.get("id"):
+                    line_ids.append(ln["id"])
+            scene = mk_scene(str(seg.get("segment") or ""), si, entries, name_speakers=True)
+            if not scene:
+                missing = True
+                continue
+            identifiers = [ev_id, seg.get("chapter"), seg.get("scene"), seg.get("segment")]
+            if line_ids:
+                identifiers.append(line_ids[0] + ("–" + line_ids[-1] if len(line_ids) > 1 else ""))
+            scene.locator = " / ".join(dict.fromkeys(value for value in identifiers if value))
+            scenes.append(scene)
+        title = title or ev_id
+        coverage = "partial" if missing else "complete" if data.get("chapter_ids") else "unknown"
+        suffix = f"（历史正文 {revision}）" if historical else "（活动·客户端原文）"
+        push_unit(f"{ev_id} {title}{suffix}", {
+            "work": "event_revision" if historical else "event", "episode": ev_id,
+            "chapter_no": 0, "event_name": titles.get("en") or "", "event_name_zh": title,
+            "event_coverage": coverage, "event_revision": revision,
+        }, scenes)
+
+    revision_root = Path(ev_dir) / "_revisions"
+    for ev_id, ev in events_idx.items():
+        if ev_id in canonicalized:
+            continue
+        arch = archive_events.get(ev_id)
+        add_event(ev_id, arch or ev, archived=bool(arch))
+        if re.fullmatch(r"[A-Za-z0-9_]+", ev_id):
+            for path in sorted((revision_root / ev_id).glob("*.json")):
+                if not re.fullmatch(r"[a-f0-9]{32}", path.stem) or path.stem == (arch or {}).get("hash"):
+                    continue
+                data = load("events", "_revisions", ev_id, path.name)
+                if data and data.get("event") == ev_id and data.get("hash") == path.stem:
+                    add_event(ev_id, data, archived=True, historical=True)
 
     # 3) 章节目录：让"久别重逢"这类场景名也能被检索到（无台词，仅标题行）
     if with_outline:

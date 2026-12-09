@@ -6,8 +6,9 @@ import logging
 import os
 import sqlite3
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from .ark_event_story import EventPlan, needs_anchor as ark_needs_anchor, plan_query as ark_plan_query
 from .hsr_events import event_query_mode
 from .hsr_identity import identity_query_hint
 
@@ -78,6 +79,7 @@ class StoryScope:
     audience: str
     revision: str
     valid: object = None
+    ark_event_plan: EventPlan | None = None
 
 
 def make_scope(persona,audience='private',valid=None):
@@ -171,6 +173,16 @@ def story_entity_terms(scope):
     return names if active(scope) else ()
 
 
+def plan_ark_scope(scope, query, *, anchor="", anchor_at=None, now=None):
+    if not scope or scope.game != "ark_re" or not active(scope) or not query:
+        return scope
+    from .story_kb import get_story_kb
+    kb = get_story_kb()
+    catalogue = kb.event_catalogue() if hasattr(kb, "event_catalogue") else {}
+    plan = ark_plan_query(query, anchor=anchor, anchor_at=anchor_at, now=now, catalogue=catalogue)
+    return replace(scope, ark_event_plan=plan) if plan else scope
+
+
 def tool_search(query='',limit=4,scope=None,*,position='',chapter='',version=''):
     scope=scope or current_story_scope.get()
     if not active(scope):
@@ -242,7 +254,17 @@ def tool_search(query='',limit=4,scope=None,*,position='',chapter='',version='')
         else:
             from .story_kb import get_story_kb, persona_char_id
             kb=get_story_kb()
-            result=kb.format_tool_result(query,limit=limit,persona_char_id=persona_char_id(scope.persona)) if kb.available else '[story_search] Ark 剧情库不可用。'
+            if scope.ark_event_plan:
+                from .ark_event_story import render_result as render_ark_event
+                result = render_ark_event(scope.ark_event_plan, kb, query=query, limit=limit)
+            else:
+                catalogue = kb.event_catalogue() if hasattr(kb, "event_catalogue") else {}
+                plan = ark_plan_query(query, catalogue=catalogue)
+                if plan:
+                    from .ark_event_story import render_result as render_ark_event
+                    result = render_ark_event(plan, kb, limit=limit)
+                else:
+                    result=kb.format_tool_result(query,limit=limit,persona_char_id=persona_char_id(scope.persona)) if kb.available else '[story_search] Ark 剧情库不可用。'
         return result if active(scope) else '[story_search] 资料作用域已变更，请重新提问。'
     except Exception as error:
         log.warning('story tool unavailable game=%s error=%s',scope.game,type(error).__name__)

@@ -725,6 +725,35 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         resolver.assert_awaited_once()
         self.assertEqual(self.store.history(scope_for(v))[-1]['content'],'绿色')
 
+    async def test_ark_event_plan_is_shared_by_group_prefetch_and_tool(self):
+        from agent.group_resources import story_search
+        from lib.story_router import current_story_scope
+        from test_ark_event_story import AT_TEST, QUERY, make_kb
+
+        kb = make_kb(self.store.root)
+        self.store.configure(scope_for(view()), persona="assistant")
+        self.fake._perm_manager.get_allowed_tools = lambda role: {"story_search"}
+        recorded = []
+
+        async def run(text, *args, **kwargs):
+            scope = current_story_scope.get()
+            current = runtime.current_group_run.get()
+            self.assertEqual(scope.ark_event_plan.event_id, "BranchH198")
+            self.assertIn("伪装正义的利刃", current.context)
+            self.assertIn("伪装正义的利刃", story_search("灰姑娘"))
+            self.assertNotIn("诺可琳", current.context)
+            recorded.append(scope.ark_event_plan.mode)
+            return "群聊测试答复"
+
+        self.fake.agent.run = run
+        with (patch("lib.story_kb.get_story_kb", return_value=kb),
+              patch("agent.group_runtime.time.time", return_value=AT_TEST.timestamp())):
+            for message, text in (("ark-event", QUERY), ("ark-followup", "后来呢？")):
+                question = view(message=message, received_at=AT_TEST.timestamp())
+                question.text = text
+                await runtime.run_group_turn(question, self.sender)
+        self.assertEqual(recorded, ["summary", "ending"])
+
     async def test_rubi_relationship_routes_to_ark_story_but_skills_stay_gameplay(self):
         from agent.group_resources import story_search
 
