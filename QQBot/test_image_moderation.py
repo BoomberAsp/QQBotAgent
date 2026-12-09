@@ -66,8 +66,14 @@ class ModerationTests(unittest.IsolatedAsyncioTestCase):
             if request.path == "/transform.json":
                 self.assertEqual(form["concepts"], "nudity")
                 return web.json_response({"status": "success"} | self.transform(self.transformed))
-            self.assertEqual(form["models"], "nudity-2.1,faces")
-            return web.json_response({"status": "success"} | scores(0.9 if len(posted) == 1 else 0.01))
+            result = scores(0.9 if len(posted) == 1 else 0.01)
+            if form["models"] == "nudity-2.1,faces":
+                # The face detector does not return the age model's output.
+                result["faces"] = []
+                del result["artificial_faces"]
+            else:
+                self.assertEqual(form["models"], "nudity-2.1,face-age")
+            return web.json_response({"status": "success"} | result)
 
         app = web.Application()
         app.router.add_post("/check.json", endpoint)
@@ -80,8 +86,16 @@ class ModerationTests(unittest.IsolatedAsyncioTestCase):
             ("/check.json", self.original), ("/transform.json", self.original), ("/check.json", self.masked),
         ])
 
+    async def test_complete_age_response_without_faces_can_clear_a_safe_image(self):
+        response = scores() | {"faces": []}
+        with patch.object(moderation, "_request", AsyncMock(return_value=response)):
+            result = await moderation.moderate(self.original)
+        self.assertEqual((result.state, result.data), ("clean", self.original))
+
     async def test_missing_incomplete_or_unavailable_check_never_sends(self):
-        for result in (TimeoutError(), {"nudity": {"none": 1}}, scores(minor=float("nan"))):
+        face_only_response = scores() | {"faces": []}
+        del face_only_response["artificial_faces"]
+        for result in (TimeoutError(), face_only_response, {"nudity": {"none": 1}}, scores(minor=float("nan"))):
             with self.subTest(result=result), patch.object(moderation, "_request", AsyncMock(side_effect=[result])):
                 outcome = await moderation.moderate(self.original)
                 self.assertEqual(outcome.state, "unavailable")

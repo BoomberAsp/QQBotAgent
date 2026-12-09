@@ -17,6 +17,7 @@ from lib.media_download import _configured_proxy
 POLICY = "sightengine-v1"
 SENDABLE = {"clean", "redacted"}
 _API = "https://api.sightengine.com/1.0/"
+_CHECK_MODELS = "nudity-2.1,face-age"
 _MAX_RESPONSE = 12 * 1024 * 1024
 _SCORES = ("sexual_activity", "sexual_display", "erotica", "very_suggestive", "suggestive")
 _NUDITY_THRESHOLD = 0.25
@@ -158,7 +159,7 @@ async def moderate(data):
     async with _slots, aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10),
                                              trust_env=False) as client:
         try:
-            initial = await _request(client, "check.json", data, credentials, models="nudity-2.1,faces")
+            initial = await _request(client, "check.json", data, credentials, models=_CHECK_MODELS)
             state, code = _review(initial)
         except errors as error:
             return Result("unavailable", _error_code(error))
@@ -170,7 +171,7 @@ async def moderate(data):
         try:
             result = await _request(client, "transform.json", data, credentials, concepts="nudity")
             redacted = await asyncio.to_thread(_normalize_redaction, data, result["transform"])
-            response = await _request(client, "check.json", redacted, credentials, models="nudity-2.1,faces")
+            response = await _request(client, "check.json", redacted, credentials, models=_CHECK_MODELS)
             state, code = _review(response, original_sensitive=True)
         except errors as error:
             return Result("link_only", _error_code(error))
