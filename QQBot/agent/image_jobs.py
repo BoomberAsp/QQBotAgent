@@ -10,14 +10,16 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
+from aiohttp import ClientError
 from loguru import logger
 from PIL import Image, ImageOps
 
 from lib.button_spec import Btn
-from lib.media_download import MediaError, download, validate_url
+from lib.media_download import MediaError, download, read_source_page, validate_url
 
 from . import conversation_events as events
 from . import image_job_store as store
+from . import image_moderation as moderation
 from . import image_sources as sources
 from . import media_ledger as ledger
 from . import media_tools as media
@@ -87,7 +89,7 @@ class FetchSelection:
 
     def remember_candidates(self, result):
         for item in _entries(result):
-            token = item.get("candidate_id")
+            token = item.get("candidate_id") or item.get("source_ref")
             url = item.get("image_url") or item.get("url") or item.get("source_url")
             if isinstance(url, str) and url and len(self.available) < 24:
                 self.available[url] = item
@@ -252,22 +254,53 @@ async def _prepare(job, candidate, index, media_scope, seen, report):
                 return item | {"error_code": "not_image", "reason": reason}
 
             try:
-                data = await asyncio.to_thread(media.normalize, raw, mime)
+                data = await asyncio.to_thread(media.normalize, raw, mime, opaque=True)
             except (ValueError, OSError, subprocess.TimeoutExpired) as error:
                 report_item("prepare_failed", error=type(error).__name__, error_code="decode")
                 return item | {"error_code": "decode", "reason": "图片解码失败或超限"}
-            digest = hashlib.sha256(data).hexdigest()
-            if digest in seen:
-                return item | {"state": "duplicate", "reason": "与本批其它候选图片相同"}
-            if not store.record_file(job["id"], index, data):
-                return item | {"error_code": "storage_limit", "reason": "候选图片暂存已满"}
-            seen.add(digest)
     except Exception as error:
         failure = media.download_error(error)
         report_item("prepare_failed", error=type(error).__name__, error_code=failure["error_code"])
         return item | failure
+    result = await moderation.moderate(data)
+    item.update(moderation=result.state, moderation_code=result.code, moderation_policy=moderation.POLICY)
+    report_item("moderation", outcome=result.state, code=result.code)
+    if result.state not in moderation.SENDABLE or result.data is None:
+        if result.state == "blocked":
+            return item | {"state": "moderation_blocked", "title": "", "reason": "内容审核未通过"}
+        if result.state == "link_only":
+            fallback_url = await _verified_source(source, url, final, site, policy)
+            return item | {"state": "moderation_link_only", "fallback_url": fallback_url,
+                           "reason": ("内容审核判定不确定" if result.code == "inconclusive"
+                                      else "图片打码未通过复检")}
+        reason = ("图片审核未配置" if result.code == "missing_credentials" else "图片审核暂不可用")
+        return item | {"state": "moderation_unavailable", "reason": reason}
+
+    digest = hashlib.sha256(result.data).hexdigest()
+    if digest in seen:
+        return item | {"state": "duplicate", "reason": "与本批其它候选图片相同"}
+    if not store.record_file(job["id"], index, result.data):
+        return item | {"error_code": "storage_limit", "reason": "候选图片暂存已满"}
+    seen.add(digest)
     return item | {"state": "downloaded", "source_url": source, "image_url": url, "final_url": final,
                    "sha256": digest, "policy": policy.get("review_policy", "v1")}
+
+
+async def _verified_source(source, image, final_image, site, policy):
+    if not source or source in (image, final_image):
+        return ""
+    blocked = policy.get("blocked_page_hosts", [])
+    try:
+        validate_url(source, blocked)
+        async with asyncio.timeout(5):
+            _, mime, final = await read_source_page(source, blocked, site=site)
+        validate_url(final, blocked)
+    except (ValueError, OSError, TimeoutError, ClientError):
+        return ""
+    if (mime not in ("text/html", "application/xhtml+xml") or sources.host(final) != sources.host(source)
+            or not sources.permits(site, source=final)):
+        return ""
+    return final
 
 
 async def _process(job, delivery_scope, selected=(), fallback=(), pick=None):
@@ -370,8 +403,10 @@ async def _process(job, delivery_scope, selected=(), fallback=(), pick=None):
         report("job_failed", error=type(exc).__name__)
 
     available = [(index, store.image_path(ident, index),
-                  {key: item.get(key, "") for key in ("title", "source_host", "source_url", "image_url")})
-                 for index, item in enumerate(items) if item["state"] == "downloaded"]
+                  {"title": sources.public_title(item["title"]), "source_host": item["source_host"],
+                   "moderation": item["moderation"]})
+                 for index, item in enumerate(items)
+                 if item["state"] == "downloaded" and _eligible(store.image_path(ident, index), item)]
     for item in items:
         if item["state"] == "queued":
             item["state"] = "not_processed"
@@ -409,15 +444,14 @@ async def _process(job, delivery_scope, selected=(), fallback=(), pick=None):
 
 def _eligible(path, item):
     policy, _ = media.registry()
-    if item.get("policy") != policy.get("review_policy", "v1"):
+    if item.get("policy") != policy.get("review_policy", "v1") or not moderation.verify_file(path, item):
         return False
     try:
         for field in ("image_url", "final_url"):
             validate_url(item[field], policy.get("blocked_image_hosts", []))
         if item.get("source_url"):
             validate_url(item["source_url"], policy.get("blocked_page_hosts", []))
-        return (sources.permits(item.get("site", ""), item.get("source_url", ""), item["final_url"])
-                and hashlib.sha256(path.read_bytes()).hexdigest() == item["sha256"])
+        return sources.permits(item.get("site", ""), item.get("source_url", ""), item["final_url"])
     except (KeyError, ValueError, OSError):
         return False
 
@@ -518,7 +552,10 @@ def _receipt(job, keyboard, step="", *, group=False):
     sent = sum(item.get("delivery") == "sent" for item in job["items"])
     notes = []
     for key, label in (("download_failed", "取图失败"), ("skip", "已跳过"),
-                       ("uncertain", "判定不确定"), ("ineligible", "已不符合当前处理规则")):
+                       ("uncertain", "判定不确定"), ("ineligible", "已不符合当前处理规则"),
+                       ("moderation_blocked", "内容审核未通过"),
+                       ("moderation_unavailable", "暂不能完成内容审核"),
+                       ("moderation_link_only", "仅可返回经核验的来源页")):
         if counts[key]:
             notes.append(f"{counts[key]} 张{label}")
     if counts["source_failed"]:
@@ -538,6 +575,9 @@ def _receipt(job, keyboard, step="", *, group=False):
         text = f"这次在 {job['site']} 没找到能发的图片。可以换关键词，或告诉我可以看看其他网站。"
     if notes:
         text += "\n" + "，".join(notes) + "。"
+    links = _source_links(job)
+    if links and state in ("no_images", "ready", "send_failed", "sent"):
+        text += "\n来源页（为避免自动预览，请将 [:] 和 [.] 恢复为冒号和点）\n" + "\n".join(links)
     rows = []
     if state in ("working", "sending") or step == "search":
         rows.append(Btn(label="查进度", data=f"/图片进度 {ident}", reply=group))
@@ -553,6 +593,26 @@ def _receipt(job, keyboard, step="", *, group=False):
     elif state in ("ready", "send_failed"):
         text += "\n也可以直接发「发送已选图」。"
     return text, [rows] if rows else []
+
+
+def _source_links(job):
+    policy, _ = media.registry()
+    links = []
+    for item in job["items"]:
+        if item.get("moderation") != "link_only" or item.get("moderation_policy") != moderation.POLICY:
+            continue
+        url = item.get("fallback_url", "")
+        try:
+            validate_url(url, policy.get("blocked_page_hosts", []))
+        except ValueError:
+            continue
+        # Plain text with both scheme and host defanged for QQ clients that add link previews.
+        label = url.replace(":", "[:]").replace(".", "[.]")
+        if len(label) <= 350 and label not in links:
+            links.append(label)
+        if len(links) >= min(2, job["wanted"]):
+            break
+    return links
 
 
 def has_job(scope, ident):

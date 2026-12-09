@@ -1,0 +1,137 @@
+"""Provider fixtures for Sightengine verdicts and byte-level redaction checks."""
+import base64
+import io
+import json
+import os
+import unittest
+from unittest.mock import AsyncMock, patch
+from urllib.parse import parse_qs, urlsplit
+
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from PIL import Image
+
+from agent import image_moderation as moderation, media_tools
+
+
+def png(color, *, cover=None, fill="black"):
+    output = io.BytesIO()
+    image = Image.new("RGB", (32, 32), color)
+    if cover:
+        image.paste(fill, cover)
+    image.save(output, format="PNG")
+    return output.getvalue()
+
+
+def scores(nudity=0.01, minor=0.01, *, artificial=False):
+    return {
+        "nudity": {key: nudity for key in moderation._SCORES} | {"none": 1 - nudity},
+        "faces": [] if artificial else [{"attributes": {"age": {"minor": minor}}}],
+        "artificial_faces": [{"x1": 0.1}] if artificial else [],
+    }
+
+
+class ModerationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        credentials = patch.dict(os.environ, SIGHTENGINE_API_USER="fixture", SIGHTENGINE_API_SECRET="fixture")
+        credentials.start()
+        self.addCleanup(credentials.stop)
+        self.original = png("red")
+        self.transformed = png("red", cover=(10, 10, 22, 22), fill="gray")
+        self.masked = png("red", cover=(6, 6, 26, 26))
+
+    def transform(self, data):
+        return {"transform": {"base64": base64.b64encode(data).decode(), "content-type": "image/png"}}
+
+    async def test_transform_output_must_pass_second_check(self):
+        provider = AsyncMock(side_effect=[scores(0.9), self.transform(self.transformed), scores()])
+        with patch.object(moderation, "_request", provider):
+            outcome = await moderation.moderate(self.original)
+        self.assertEqual(outcome.state, "redacted")
+        self.assertEqual(outcome.data, self.masked)
+        self.assertEqual([call.args[1] for call in provider.await_args_list],
+                         ["check.json", "transform.json", "check.json"])
+        self.assertEqual(provider.await_args_list[1].kwargs, {"concepts": "nudity"})
+        self.assertEqual(provider.await_args_list[2].args[2], self.masked)
+
+    async def test_http_upload_uses_expected_fields_and_rechecks_the_redaction(self):
+        posted = []
+
+        async def endpoint(request):
+            form = await request.post()
+            upload = form["media"]
+            self.assertEqual(upload.content_type, "image/png")
+            self.assertEqual((form["api_user"], form["api_secret"]), ("fixture", "fixture"))
+            posted.append((request.path, upload.file.read()))
+            if request.path == "/transform.json":
+                self.assertEqual(form["concepts"], "nudity")
+                return web.json_response({"status": "success"} | self.transform(self.transformed))
+            self.assertEqual(form["models"], "nudity-2.1,faces")
+            return web.json_response({"status": "success"} | scores(0.9 if len(posted) == 1 else 0.01))
+
+        app = web.Application()
+        app.router.add_post("/check.json", endpoint)
+        app.router.add_post("/transform.json", endpoint)
+        async with TestServer(app) as server:
+            with patch.object(moderation, "_API", str(server.make_url("/"))), patch.dict(os.environ, MEDIA_DOWNLOAD_PROXY=""):
+                result = await moderation.moderate(self.original)
+        self.assertEqual(result.data, self.masked)
+        self.assertEqual(posted, [
+            ("/check.json", self.original), ("/transform.json", self.original), ("/check.json", self.masked),
+        ])
+
+    async def test_missing_incomplete_or_unavailable_check_never_sends(self):
+        for result in (TimeoutError(), {"nudity": {"none": 1}}, scores(minor=float("nan"))):
+            with self.subTest(result=result), patch.object(moderation, "_request", AsyncMock(side_effect=[result])):
+                outcome = await moderation.moderate(self.original)
+                self.assertEqual(outcome.state, "unavailable")
+                self.assertIsNone(outcome.data)
+        with patch.dict(os.environ, SIGHTENGINE_API_SECRET=""):
+            self.assertEqual((await moderation.moderate(self.original)).code, "missing_credentials")
+
+    async def test_age_signal_or_missing_illustration_age_blocks_before_transform(self):
+        for result in (scores(0.9, minor=0.6), scores(0.9, artificial=True)):
+            with self.subTest(result=result), patch.object(moderation, "_request", AsyncMock(return_value=result)) as provider:
+                outcome = await moderation.moderate(self.original)
+                self.assertEqual(outcome.state, "blocked")
+                self.assertIsNone(outcome.data)
+                provider.assert_awaited_once()
+
+    async def test_minor_signal_discovered_during_recheck_blocks_the_redacted_copy(self):
+        provider = AsyncMock(side_effect=[scores(0.9), self.transform(self.transformed), scores(minor=0.6)])
+        with patch.object(moderation, "_request", provider):
+            result = await moderation.moderate(self.original)
+        self.assertEqual((result.state, result.code, result.data), ("blocked", "possible_minor", None))
+
+    async def test_invalid_no_op_or_failed_redaction_falls_back_to_link(self):
+        cases = ([TimeoutError()], [self.transform(self.original)], [self.transform(png("black"))],
+                 [self.transform(self.transformed), scores(0.9)])
+        for responses in cases:
+            provider = AsyncMock(side_effect=[scores(0.9), *responses])
+            with self.subTest(responses=len(responses)), patch.object(moderation, "_request", provider):
+                outcome = await moderation.moderate(self.original)
+                self.assertEqual(outcome.state, "link_only")
+                self.assertIsNone(outcome.data)
+
+    async def test_safe_original_can_be_used_and_test_mode_changes_only_search(self):
+        with patch.object(moderation, "_request", AsyncMock(return_value=scores())) as provider:
+            outcome = await moderation.moderate(self.original)
+        self.assertEqual((outcome.state, outcome.data), ("clean", self.original))
+        provider.assert_awaited_once()
+
+        class Upstream:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def read(self, _limit):
+                return json.dumps({"results": []}).encode()
+
+        with patch("urllib.request.urlopen", return_value=Upstream()) as searx:
+            for enabled, secret, expected in (("0", "fixture", "2"), ("1", "fixture", "0"), ("1", "", "2")):
+                with patch.dict(os.environ, IMAGE_MODERATION_TEST_MODE=enabled, SIGHTENGINE_API_SECRET=secret):
+                    media_tools._image_search_results("test")
+                    params = parse_qs(urlsplit(searx.call_args.args[0].full_url).query)
+                    self.assertEqual(params["safesearch"], [expected])

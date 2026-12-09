@@ -5,6 +5,7 @@ import secrets
 import sqlite3
 import time
 
+from . import image_moderation as moderation
 from . import media_ledger as ledger
 
 RETENTION = 24 * 3600
@@ -188,7 +189,11 @@ def audit():
                 "route": item.get("route", ""),
                 "error_code": item.get("error_code", ""),
                 "http_status": item.get("http_status"),
-                "preview": bool(item.get("sha256")) and image_path(job["id"], index).is_file(),
+                "moderation": item.get("moderation", ""),
+                "moderation_code": item.get("moderation_code", ""),
+                "preview": (item.get("moderation_policy") == moderation.POLICY
+                            and item.get("moderation") in moderation.SENDABLE
+                            and image_path(job["id"], index).is_file()),
             })
         media_scope = json.loads(json.loads(job["scope"])[0])
         jobs.append({key: job[key] for key in ("id", "query", "wanted", "state", "updated", "site")}
@@ -204,7 +209,7 @@ def preview(ident, index):
         row = conn.execute("SELECT items FROM image_jobs WHERE id=? AND created>?",
                            (ident, now - RETENTION)).fetchone()
     items = json.loads(row[0]) if row else []
-    if index >= len(items) or not items[index].get("sha256") or not path.is_file():
+    if index >= len(items) or not moderation.verify_file(path, items[index]):
         raise ValueError("没有可预览的图片")
     return path
 

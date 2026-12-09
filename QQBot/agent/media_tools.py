@@ -4,7 +4,7 @@ from collections import Counter
 
 from loguru import logger
 from pathlib import Path
-from . import image_sources as sources, media_ledger as ledger
+from . import image_moderation, image_sources as sources, media_ledger as ledger
 from .group_resources import registry,local_file
 from .group_runtime import current_group_run
 
@@ -18,11 +18,18 @@ with Image.open(io.BytesIO(raw)) as im:
  if len(sys.argv)>1 and sys.argv[1] and {'PNG':'image/png','JPEG':'image/jpeg','WEBP':'image/webp','GIF':'image/gif'}.get(im.format)!=sys.argv[1]:raise ValueError()
  if im.format not in ('PNG','JPEG','WEBP','GIF') or im.width*im.height>20000000 or getattr(im,'n_frames',1)>100:raise ValueError()
  if im.width*im.height*getattr(im,'n_frames',1)>100000000:raise ValueError()
- im.seek(0);im.load();im=ImageOps.exif_transpose(im);im.thumbnail((1536,1536));im.convert('RGBA').save(sys.stdout.buffer,format='PNG')
+ im.seek(0);im.load();im=ImageOps.exif_transpose(im);im.thumbnail((1536,1536))
+ im=im.convert('RGBA')
+ if sys.argv[2]=='opaque':
+  background=Image.new('RGB',im.size,'white')
+  background.paste(im,mask=im.getchannel('A'))
+  im=background
+ im.save(sys.stdout.buffer,format='PNG')
 '''
 
-def normalize(raw,mime=""):
- p=subprocess.run([sys.executable,'-c',NORMALIZER,mime],input=raw,capture_output=True,timeout=10)
+def normalize(raw,mime="",*,opaque=False):
+ mode='opaque' if opaque else 'alpha'
+ p=subprocess.run([sys.executable,'-c',NORMALIZER,mime,mode],input=raw,capture_output=True,timeout=10)
  if p.returncode or len(p.stdout)>8*1024*1024:raise ValueError('图片解码失败或超限')
  return p.stdout
 
@@ -221,7 +228,7 @@ def _image_search_results(query, *, report=None):
 
     endpoint = os.environ.get("SEARXNG_ENDPOINT", "http://localhost:8082").rstrip("/")
     params = urlencode({"q": query, "format": "json", "categories": "images",
-                        "language": "zh-CN", "safesearch": "2"})
+                        "language": "zh-CN", "safesearch": "0" if image_moderation.test_mode() else "2"})
     request = Request(f"{endpoint}/search?{params}", headers={"Accept": "application/json"})
     with urlopen(request, timeout=12) as response:
         raw = response.read(2 * 1024 * 1024 + 1)
@@ -256,7 +263,24 @@ async def search_images(query="", limit=4, site=""):
     if result.startswith("[") and selection is not None:
         selection.search_query = sources.search_terms(query, site)
         selection.remember_candidates(result)
-    return result
+    return _tool_candidates(result)
+
+
+def _tool_candidates(result):
+    try:
+        entries = json.loads(result)
+    except (TypeError, ValueError):
+        return result
+    if not isinstance(entries, list):
+        return result
+    return json.dumps([
+        {"candidate_id": entry.get("candidate_id") or entry["source_ref"],
+         "kind": entry.get("kind", "image"),
+         "title": sources.public_title(entry.get("title", "")),
+         "source_host": sources.host(entry.get("source_url") or entry.get("image_url") or entry.get("url"))}
+        for entry in entries
+        if isinstance(entry, dict) and (entry.get("candidate_id") or entry.get("source_ref"))
+    ], ensure_ascii=False)
 
 
 def image_search_unavailable(site):
@@ -339,6 +363,8 @@ async def _search_images(query, limit, *, delivery_scope=None, site="", report=N
             for entry in candidates:
                 if "image_url" in entry:
                     entry["candidate_id"] = ledger.candidate(scope, entry["image_url"])
+                else:
+                    entry["source_ref"] = ledger.candidate(scope, entry["source_url"])
             from .conversation_events import remember_image_search
             remember_image_search(query, candidates)
             outcome = "direct_candidates" if direct else "source_only"
@@ -349,14 +375,19 @@ async def _search_images(query, limit, *, delivery_scope=None, site="", report=N
                            **_error_details(error))
 
 
-async def discover_images(url=""):
+async def discover_images(url="", candidate_id=""):
     from .image_jobs import current_selection
 
     selection = current_selection.get()
+    if candidate_id:
+        entry = selection.metadata.get(candidate_id, {}) if selection and isinstance(candidate_id, str) else {}
+        if entry.get("kind") != "source_page":
+            return "[Error] 请提供本轮搜索返回的来源页编号。"
+        url = entry["source_url"]
     result = await _discover_scoped_images(url, site=selection.site if selection else "")
     if selection is not None:
         selection.remember_candidates(result)
-    return result
+    return _tool_candidates(result)
 
 
 async def _discover_scoped_images(url, *, delivery_scope=None, site="", report=None):

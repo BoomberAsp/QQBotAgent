@@ -8,6 +8,8 @@
         queued: "待取图", source_failed: "来源页取图失败", download_failed: "取图失败", downloaded: "已下载，等待选图",
         reviewing: "选图中", pass: "已选中",
         skip: "已跳过", duplicate: "重复图片", not_processed: "未继续处理", ineligible: "处理规则已变化",
+        moderation_blocked: "内容审核未通过", moderation_unavailable: "内容审核不可用",
+        moderation_link_only: "仅来源页",
     };
 
     function render(job) {
@@ -26,10 +28,12 @@
             const entry = document.createElement("li");
             const description = document.createElement("p");
             description.textContent = [labels[item.state], item.delivery === 'uncertain' ? '投递结果未确认' : labels[item.delivery],
+                {clean: "Sightengine 通过", redacted: "打码后复检通过"}[item.moderation],
                 item.display_order && "展示第 " + item.display_order + " 张",
                 item.source_host && "来源 " + item.source_host,
                 item.download_host && "请求 " + item.download_host,
-                {proxy: "代理", direct: "直连"}[item.route], item.description, item.reason]
+                {proxy: "代理", direct: "直连"}[item.route], item.description, item.reason,
+                item.moderation_code && item.moderation_code !== "passed" && item.moderation_code]
                 .filter(Boolean).join(" · ");
             entry.append(description);
             if (item.preview) {

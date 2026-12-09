@@ -99,7 +99,8 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
   self.assertEqual([x["title"] for x in out], ["合法图片", "只有页面"])
   self.assertIn("direct_candidates", str(log.info.call_args_list))
   self.assertNotIn("不应记录的私聊关键字", str(log.info.call_args_list))
-  self.assertEqual(out[0]['source_url'],'https://pages.example/post')
+  self.assertEqual(out[0]['source_host'],'pages.example')
+  self.assertNotIn('source_url',out[0]);self.assertNotIn('image_url',out[0])
   self.assertEqual(ledger.candidate_url('g',out[0]['candidate_id']),'https://images.example/art.png')
   self.assertEqual(ledger.candidate_url('other',out[0]['candidate_id']),'')
   self.assertNotIn('image_url',out[1]);deliver.assert_not_awaited()
@@ -119,8 +120,8 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
    self.assertEqual(upstream.call_args.args, ("site:pixiv.net 向日葵",))
    self.assertEqual([(entry["title"], entry["kind"]) for entry in out],
                     [("直链", "image"), ("作品页", "source_page")])
-   self.assertEqual(out[1]["source_url"], page)
-   self.assertNotIn("candidate_id", out[1])
+   self.assertNotIn("source_url", out[1])
+   self.assertEqual(ledger.candidate_url(self.run.scope, out[1]["candidate_id"]), page)
    self.assertEqual(ledger.candidate_url(self.run.scope, out[0]["candidate_id"]), direct)
    self.assertIn("来源必须是公网网站域名", await media.search_images("向日葵", site="https://pixiv.net"))
 
@@ -171,7 +172,8 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
   download=AsyncMock(side_effect=[MediaHTTPError(404),(page,'text/html','https://pages.example/post')])
   with patch('lib.media_download.download',download):
    out=json.loads(await media.discover_images('https://pages.example/post'))
-  self.assertEqual(out[0]['url'],'https://images.example/allowed.png')
+  self.assertNotIn('url',out[0])
+  self.assertEqual(ledger.candidate_url(self.run.scope,out[0]['candidate_id']),'https://images.example/allowed.png')
   self.assertEqual(download.await_args_list[0].args[1], {"images.example"})
 
  async def test_discover_logs_script_page_before_domain_filter_and_does_not_create_candidate(self):

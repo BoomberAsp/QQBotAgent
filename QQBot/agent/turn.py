@@ -7615,8 +7615,8 @@ from .media_tools import discover_images, search_images, send_sticker
 _tool_registry.register(
     "search_images", search_images,
     "用 query 提供主题。用户明确指定来源网站时，独立传 site 域名，例如 pixiv.net，并沿用该来源。"
-    "返回图片候选和来源页。用户要求发图时把候选编号交给 fetch_image。"
-    "来源页可交给 discover_images，或作为 source_page URL 交给 fetch_image。"
+    "返回图片及来源页的候选编号。用户要求发图时把编号交给 fetch_image。"
+    "也可以用来源页编号调用 discover_images。候选经内容审核和选图后才能投递。"
     "搜索服务异常时说明本轮暂未查到，指定网站的收录情况仍未确认。"
     "指定网站正常搜索但没有可用候选时，说明本轮结果，再询问用户是否扩大范围。",
     {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"},
@@ -7631,8 +7631,8 @@ _tool_registry.register("send_sticker", send_sticker,
 _tool_registry.register(
     "fetch_image", fetch_image,
     "用户明确要求发送网络图片时使用。传入当前会话的 candidate_id、按优先顺序排列的 candidate_ids，"
-    "或公网 HTTPS 图片直链、搜索返回的来源页 url。count 指定要发几张，用户没指定时填 1。"
-    "工具收集候选，主代理会结合画面选图。投递、进度及失败以系统回执为准。",
+    "或用户给出的公网 HTTPS 图片直链。count 指定要发几张，用户没指定时填 1。"
+    "审核通过的候选才提供给主代理选图。投递、进度及失败以系统回执为准。",
     {"type": "object", "properties": {
         "url": {"type": "string"},
         "candidate_id": {"type": "string"},
@@ -7640,4 +7640,9 @@ _tool_registry.register(
         "count": {"type": "integer", "minimum": 1, "maximum": 4},
     }},
 )
-_tool_registry.register("discover_images",discover_images,"从来源页提取至多 6 个图片候选。当前指定了来源网站时，沿用该来源查找。网页没有图片时返回具体原因。",{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]})
+_tool_registry.register(
+    "discover_images", discover_images,
+    "传本轮搜索给出的来源页 candidate_id 或用户提供的来源页 url，返回至多 6 个图片候选编号。"
+    "仍需交给 fetch_image 审核和选图，指定网站时沿用该来源。",
+    {"type": "object", "properties": {"url": {"type": "string"}, "candidate_id": {"type": "string"}}},
+)

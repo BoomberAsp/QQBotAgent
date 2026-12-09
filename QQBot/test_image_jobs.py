@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from PIL import Image
 
-from agent import group_runtime, image_job_store as store, image_jobs, media_ledger
+from agent import group_runtime, image_job_store as store, image_jobs, image_moderation, media_ledger
 from agent.context import _turn_sender
 from agent.group_state import GroupStore, scope_for
 from agent.inbound import InboundMessage
@@ -70,6 +70,9 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
 
         self.stack.enter_context(patch.object(image_jobs.media, "_search_images", side_effect=search))
         self.stack.enter_context(patch.object(image_jobs, "download", side_effect=download))
+        self.moderate = self.stack.enter_context(patch.object(
+            image_moderation, "moderate",
+            AsyncMock(side_effect=lambda data: image_moderation.Result("clean", "passed", data))))
         self.select = self.stack.enter_context(patch.object(turn.agent, "select_web_images",
                                                            AsyncMock(side_effect=self.selection)))
 
@@ -203,6 +206,77 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         with Image.open(out.path) as picture:
             self.assertEqual(picture.format, "PNG")
             self.assertEqual(picture.size, (10, 5))
+
+    async def test_group_sends_only_the_redacted_copy(self):
+        raw = io.BytesIO()
+        Image.new("RGB", (10, 5), "black").save(raw, format="PNG")
+        masked = raw.getvalue()
+        self.moderate.side_effect = None
+        self.moderate.return_value = image_moderation.Result("redacted", "passed", masked)
+        sender = SimpleNamespace(supports_keyboard=False,
+                                 send_group_reply_image=AsyncMock(return_value="sent"))
+        await self.group_send(sender, "/搜图 图片", "masked")
+        job, = store.audit()
+        self.assertEqual(job["state"], "sent")
+        self.assertEqual(job["items"][0]["moderation"], "redacted")
+        _, seen, _ = self.select.await_args.args[-1][0]
+        sent = Path(sender.send_group_reply_image.await_args.args[0].path)
+        self.assertEqual(seen.read_bytes(), masked)
+        self.assertEqual(sent.read_bytes(), masked)
+        self.assertEqual(store.preview(job["id"], 0).read_bytes(), masked)
+        self.assertEqual(len(list(sent.parent.glob("*.png"))), 1)
+
+    async def test_link_only_and_blocked_candidates_have_no_file_or_manual_override(self):
+        page = "https://www.example.com/artwork/1"
+        async def search(*args, delivery_scope, **kwargs):
+            scope = delivery_scope[0]
+            return json.dumps([{"candidate_id": media_ledger.candidate(scope, f"https://example.com/{i}.png"),
+                                "source_url": page} for i in (0, 2)])
+
+        def result(data):
+            with Image.open(io.BytesIO(data)) as candidate:
+                if candidate.getpixel((0, 0)) == (255, 0, 0):
+                    return image_moderation.Result("link_only", "unchanged_redaction")
+                return image_moderation.Result("blocked", "possible_minor")
+
+        self.moderate.side_effect = result
+        with (patch.object(image_jobs.media, "_search_images", side_effect=search),
+              patch.object(image_jobs, "read_source_page", AsyncMock(
+                  return_value=(b"<html></html>", "text/html", page)))):
+            await self.send("/搜图 2 图", "filtered")
+
+        self.select.assert_not_awaited()
+        self.sender.send_media_confirmed.assert_not_awaited()
+        receipt = self.receipt.await_args.args[0]
+        self.assertIn("https[:]//www[.]example[.]com/artwork/1", receipt)
+        self.assertNotIn("https://", receipt)
+        job, = store.audit()
+        self.assertEqual([item["state"] for item in job["items"]],
+                         ["moderation_link_only", "moderation_blocked"])
+        for index, item in enumerate(job["items"]):
+            self.assertFalse(item["preview"])
+            self.assertFalse(store.image_path(job["id"], index).exists())
+            with self.assertRaises(ValueError):
+                store.preview(job["id"], index)
+            with self.assertRaises(ValueError):
+                image_jobs.approve(job["id"], index)
+
+    async def test_legacy_image_cannot_be_previewed_or_manually_approved(self):
+        self.select.side_effect = None
+        self.select.return_value = None
+        await self.send("/搜图 旧缓存", "legacy")
+        audit, = store.audit()
+        with store.db() as conn:
+            raw, = conn.execute("SELECT items FROM image_jobs WHERE id=?", (audit["id"],)).fetchone()
+            items = json.loads(raw)
+        items[0].pop("moderation_policy")
+        self.assertTrue(store.update(audit["id"], "no_images", "no_images", items))
+        self.assertFalse(store.audit()[0]["items"][0]["preview"])
+        self.assertTrue(store.image_path(audit["id"], 0).is_file())
+        with self.assertRaises(ValueError):
+            store.preview(audit["id"], 0)
+        with self.assertRaises(ValueError):
+            image_jobs.approve(audit["id"], 0)
 
     async def test_onebot_single_message_multiple_segments(self):
         from adapters.onebot import OneBotSender

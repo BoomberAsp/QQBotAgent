@@ -51,6 +51,10 @@ def search_terms(query, site):
     return ("site:" + site + " " + words.strip())[:300].rstrip()
 
 
+def public_title(value):
+    return re.sub(r"(?i)(?:https?://|www\.)[^\s<>]+", "[链接]", str(value or ""))[:120]
+
+
 def host(url):
     try:
         return (urlsplit(url).hostname or "").lower().rstrip(".")
