@@ -19,6 +19,7 @@ SENDABLE = {"clean", "redacted"}
 _API = "https://api.sightengine.com/1.0/"
 _CHECK_MODELS = "nudity-2.1,face-age"
 _MAX_RESPONSE = 12 * 1024 * 1024
+_REQUEST_TIMEOUT = 60
 _SCORES = ("sexual_activity", "sexual_display", "erotica", "very_suggestive", "suggestive")
 _NUDITY_THRESHOLD = 0.25
 _CLEAN_THRESHOLD = 0.70
@@ -156,7 +157,7 @@ async def moderate(data):
 
     errors = (_ProviderError, TimeoutError, aiohttp.ClientError, OSError, ValueError,
               KeyError, TypeError, subprocess.TimeoutExpired)
-    async with _slots, aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10),
+    async with _slots, aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=_REQUEST_TIMEOUT),
                                              trust_env=False) as client:
         try:
             initial = await _request(client, "check.json", data, credentials, models=_CHECK_MODELS)

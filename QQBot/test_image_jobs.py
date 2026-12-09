@@ -697,6 +697,13 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("搜索服务暂时异常", self.receipt.await_args.args[0])
         self.select.assert_not_awaited()
 
+    def test_long_review_stays_working_until_the_job_deadline(self):
+        row = ("job", "scope", "event", "query", 1, "working", "[]", 1000, 1000, "")
+        self.assertEqual(store._decode(row, 1000 + 4 * 60)["state"], "working")
+        self.assertEqual(store._decode(row, 1000 + store.PROCESSING_TIMEOUT + 1)["state"], "interrupted")
+        sending = (*row[:5], "sending", *row[6:])
+        self.assertEqual(store._decode(sending, 1000 + 181)["state"], "uncertain")
+
     def test_previous_image_jobs_read_with_an_empty_site(self):
         import sqlite3
         import time

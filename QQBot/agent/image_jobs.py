@@ -27,8 +27,8 @@ from . import pixiv_search
 from .outbound import OutImage
 
 WAIT_SECONDS = 8
-JOB_TIMEOUT = 120
 REVIEW_TIMEOUT = 22
+_SELECTION_GRACE = 4
 MAX_CANDIDATES = 6
 MAX_SOURCE_PAGES = 2
 _IMAGE_MIME_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
@@ -335,6 +335,9 @@ async def _verified_source(source, image, final_image, site, policy):
 
 
 async def _process(job, delivery_scope, selected=(), fallback=(), pick=None):
+    selection_timeout = REVIEW_TIMEOUT + _SELECTION_GRACE
+    remaining = max(0, store.PROCESSING_TIMEOUT - (time.time() - job["created"]))
+    deadline = asyncio.get_running_loop().time() + remaining
     media_scope, _, _, _, valid = delivery_scope
     ident = job["id"]
     site = job["site"]
@@ -400,7 +403,7 @@ async def _process(job, delivery_scope, selected=(), fallback=(), pick=None):
             persist()
 
     try:
-        async with asyncio.timeout(JOB_TIMEOUT - REVIEW_TIMEOUT):
+        async with asyncio.timeout_at(deadline - selection_timeout):
             if selected:
                 batches = (selected, fallback)
             else:
@@ -451,8 +454,8 @@ async def _process(job, delivery_scope, selected=(), fallback=(), pick=None):
         events.record_image(job, "working", items)
         try:
             if pick is not None:
-                async with _review_slots:
-                    decision = await asyncio.wait_for(pick(job, available), REVIEW_TIMEOUT + 4)
+                async with asyncio.timeout_at(deadline), _review_slots:
+                    decision = await asyncio.wait_for(pick(job, available), selection_timeout)
         except Exception as exc:
             report("selection_failed", error=type(exc).__name__)
 

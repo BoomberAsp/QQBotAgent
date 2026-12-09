@@ -9,7 +9,10 @@ from . import image_moderation as moderation
 from . import media_ledger as ledger
 
 RETENTION = 24 * 3600
-STALE_AFTER = 180
+# Six candidates can run in two waves of three, with up to three 60-second
+# requests each. Leave time for search, download, redaction and final selection.
+PROCESSING_TIMEOUT = 8 * 60
+_SEND_STALE_AFTER = 180
 MAX_IMAGE_BYTES = 512 * 1024 * 1024
 ID = re.compile(r"[a-f0-9]{16}")
 
@@ -44,11 +47,10 @@ def _decode(row, now):
     job = dict(zip(("id", "scope", "origin", "query", "wanted", "state",
                     "items", "created", "updated", "site"), row))
     job["items"] = json.loads(job["items"])
-    if now - job["updated"] > STALE_AFTER:
-        if job["state"] == "working":
-            job["state"] = "interrupted"
-        elif job["state"] == "sending":
-            job["state"] = "uncertain"
+    if job["state"] == "working" and now - job["created"] > PROCESSING_TIMEOUT:
+        job["state"] = "interrupted"
+    elif job["state"] == "sending" and now - job["updated"] > _SEND_STALE_AFTER:
+        job["state"] = "uncertain"
     return job
 
 

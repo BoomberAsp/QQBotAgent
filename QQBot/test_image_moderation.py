@@ -79,8 +79,11 @@ class ModerationTests(unittest.IsolatedAsyncioTestCase):
         app.router.add_post("/check.json", endpoint)
         app.router.add_post("/transform.json", endpoint)
         async with TestServer(app) as server:
-            with patch.object(moderation, "_API", str(server.make_url("/"))), patch.dict(os.environ, MEDIA_DOWNLOAD_PROXY=""):
+            with (patch.object(moderation, "_API", str(server.make_url("/"))),
+                  patch.dict(os.environ, MEDIA_DOWNLOAD_PROXY=""),
+                  patch.object(moderation.aiohttp, "ClientSession", wraps=moderation.aiohttp.ClientSession) as session):
                 result = await moderation.moderate(self.original)
+        self.assertEqual(session.call_args.kwargs["timeout"].total, 60)
         self.assertEqual(result.data, self.masked)
         self.assertEqual(posted, [
             ("/check.json", self.original), ("/transform.json", self.original), ("/check.json", self.masked),
