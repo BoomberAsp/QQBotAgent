@@ -4,11 +4,12 @@ from urllib.parse import urlsplit
 
 from lib.media_download import valid_domain
 
+SITE_NAME_PATTERN = r"(?i:pixiv(?:\.net)?|[a-z0-9-]+(?:\.[a-z0-9-]+)+)"
 _SITE_TOKEN = re.compile(r"(?<![\w-])site:([a-z0-9.-]+)(?![a-z0-9.:-])", re.I)
 _NAMED_SOURCE = re.compile(
-    r"(?:在|去|从|到)\s*(?P<prefix>pixiv(?:\.net)?|[a-z0-9-]+(?:\.[a-z0-9-]+)+)"
+    rf"(?:在|去|从|到)\s*(?P<prefix>{SITE_NAME_PATTERN})"
     r"(?=\s*(?:上|里|站内|官网|找|搜|查))|"
-    r"(?<![a-z0-9_.-])(?P<suffix>pixiv(?:\.net)?|[a-z0-9-]+(?:\.[a-z0-9-]+)+)\s*"
+    rf"(?<![a-z0-9_.-])(?P<suffix>{SITE_NAME_PATTERN})\s*"
     r"(?:站内|上(?=\s*[找搜查])|的(?:原图|原作))",
     re.I,
 )

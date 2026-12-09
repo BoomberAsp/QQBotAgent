@@ -636,10 +636,8 @@ async def run_group_turn(view, sender=None):
             request = image_jobs.request_for(view, image_command or question)
             if request:
                 action, argument, _ = request
-                explicit_command = reason == "direct" or image_command is not None
-                continuing_job = (not explicit_command and action in ("status", "send")
-                                  and image_jobs.has_job(group_image_job_scope(scope, state, persona, ident), argument))
-                if explicit_command or continuing_job:
+                direct_route = action == "search" or reason == "direct" or image_command is not None
+                if direct_route or image_jobs.has_job(group_image_job_scope(scope, state, persona, ident), argument):
                     if reserve_reply():
                         token = conversation_events.begin_command(image_command or "")
                         try:

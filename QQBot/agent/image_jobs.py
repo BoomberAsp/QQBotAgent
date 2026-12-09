@@ -34,12 +34,16 @@ _IMAGE_MIME_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
 _review_slots = asyncio.Semaphore(3)
 _tasks = set()
 
+_NUMBER = r"[0-9]+|[一二两三四五六七八九十几]"
 _SEARCH = re.compile(
     r"(?:你\s*)?(?:(?:请|麻烦|能不能|可以|能|帮我|给我|帮忙)[，, ]*)*"
-    r"(?:从网上|在网上|上网|网上)?(?:搜索|查找|找一找|搜一搜|找|搜)(?:一下)?"
-    r"\s*(?:([0-9]+|[一二两三四五六七八九十几])\s*[张幅]\s*)?"
-    r"(.{1,180}?)(?:的)?(?:图片|照片|图像|图)(?:[，, ]*(?:并)?(?:发给我|发过来|给我看看|给我))?"
-    r"[吧呀嘛吗呢。！!？? ]*"
+    rf"(?:(?:从网上|在网上|上网|网上)|(?:从|在|去|到)?\s*(?P<before>{sources.SITE_NAME_PATTERN})"
+    r"\s*(?:站内|官网|上|里)?)?\s*"
+    r"(?:搜索|查找|找一找|搜一搜|找|搜|(?P<colloquial>来|发(?:给?我)?))(?:一下)?\s*"
+    rf"(?:(?P<count>{_NUMBER})?\s*(?P<measure>[张幅])\s*)?"
+    rf"(?:(?P<after>{sources.SITE_NAME_PATTERN})\s*(?:站内|官网|上|里)?的\s*)?"
+    r"(?P<query>[^。！？!?\r\n]{1,180}?)(?:的)?(?:图片|照片|图像|插画|壁纸|图)"
+    r"(?:[，, ]*(?:并)?(?:发给我|发过来|给我看看|给我))?[吧呀嘛吗呢。！!？? ]*"
 )
 _STATUS = re.compile(r"(?:查(?:一下)?(?:图片|搜图)?进度|搜图进度|(?:刚才(?:搜)?的?|那批)"
     r"(?:图|图片|照片)(?:呢|搜得怎么样了?|好了吗|有结果了吗)?)[啊呀呢？?！!。 ]*")
@@ -71,11 +75,20 @@ def request_for(view, text=None):
     if re.search(r"https?://|原图|出处|以图搜图|反查|表情包|教程|怎么找|怎[么样]搜", text):
         return None
     match = _SEARCH.fullmatch(text)
-    if match:
-        count, query = match.groups()
-        wanted = min(4, max(1, int(count[:6]))) if count and count.isascii() else min(4, _COUNTS.get(count, 1))
-        return "search", query.strip(), wanted
-    return None
+    if not match or (match["colloquial"] and not match["measure"]):
+        return None
+    query = match["query"].strip()
+    if not query or query in {"好看", "好看的"}:
+        return None
+    named_site = match["before"] or match["after"]
+    if named_site and not sources.requested_site(query):
+        try:
+            query = f"site:{sources.normalize_site(named_site)} {query}"
+        except ValueError:
+            return None
+    count = match["count"]
+    wanted = min(4, max(1, int(count[:6]))) if count and count.isascii() else min(4, _COUNTS.get(count, 1))
+    return "search", query, wanted
 
 
 @dataclass
@@ -659,7 +672,11 @@ async def handle_turn(view, scoped, delivery_scope, send_batch, receipt, request
             store.cleanup()
         except OSError as exc:
             logger.warning("[image_job] cleanup failed error={}", type(exc).__name__)
-        site = sources.requested_site(view.text) or (selection.site if selection else "")
+        site = sources.requested_site(view.text)
+        if action == "search":
+            site = site or sources.requested_site(arg)
+        elif selection:
+            site = site or selection.site
         job, created = store.create(scoped, event, arg[:180], wanted, site=site)
         if created:
             set_usage_context(view.user_id, view.group_id, "group" if view.is_group else "private")

@@ -207,6 +207,14 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(picture.format, "PNG")
             self.assertEqual(picture.size, (10, 5))
 
+    async def pixiv_sunflower_candidate(self, query, limit=4, *, delivery_scope, site, **kwargs):
+        self.assertEqual((query, site), ("site:pixiv.net 向日葵", "pixiv.net"))
+        scope = delivery_scope[0]
+        return json.dumps([{
+            "candidate_id": media_ledger.candidate(scope, "https://i.pximg.net/0.png"),
+            "source_url": "https://www.pixiv.net/artworks/123",
+        }])
+
     async def test_group_sends_only_the_redacted_copy(self):
         raw = io.BytesIO()
         Image.new("RGB", (10, 5), "black").save(raw, format="PNG")
@@ -215,9 +223,17 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         self.moderate.return_value = image_moderation.Result("redacted", "passed", masked)
         sender = SimpleNamespace(supports_keyboard=False,
                                  send_group_reply_image=AsyncMock(return_value="sent"))
-        await self.group_send(sender, "/搜图 图片", "masked")
+        room = scope_for(InboundMessage(user_id="1234", group_id="group", self_id="bot",
+                                        platform="qq_official", is_group=True))
+        self.groups.configure(room, mode="natural", receive_all=True, active_enabled=False)
+        with (patch.object(self.turn.agent, "run", new_callable=AsyncMock) as conversation,
+              patch.object(image_jobs.media, "_search_images", side_effect=self.pixiv_sunflower_candidate)):
+            await self.group_send(sender, "来几张 Pixiv 上的向日葵图片", "masked", mentioned=False)
+        conversation.assert_not_awaited()
+        self.assertEqual(sender.send_group_reply_image.await_args.kwargs["mention_user"], "1234")
+        self.moderate.assert_awaited()
         job, = store.audit()
-        self.assertEqual(job["state"], "sent")
+        self.assertEqual((job["site"], job["state"]), ("pixiv.net", "sent"))
         self.assertEqual(job["items"][0]["moderation"], "redacted")
         _, seen, _ = self.select.await_args.args[-1][0]
         sent = Path(sender.send_group_reply_image.await_args.args[0].path)
@@ -225,6 +241,26 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent.read_bytes(), masked)
         self.assertEqual(store.preview(job["id"], 0).read_bytes(), masked)
         self.assertEqual(len(list(sent.parent.glob("*.png"))), 1)
+
+    async def test_private_natural_and_command_search_share_the_safety_gate(self):
+        self.moderate.side_effect = None
+        self.moderate.return_value = image_moderation.Result("blocked", "possible_minor")
+        with patch.object(image_jobs.media, "_search_images", side_effect=self.pixiv_sunflower_candidate):
+            await self.send("/搜图 3 site:pixiv.net 向日葵", "command")
+            await self.send("从 Pixiv 上找几张向日葵插画", "natural-before")
+            await self.send("来几张pixiv上的向日葵图片", "natural-after")
+
+        self.assertEqual(self.moderate.await_count, 3)
+        self.model_turn.assert_not_awaited()
+        self.select.assert_not_awaited()
+        self.sender.send_media_confirmed.assert_not_awaited()
+        jobs = store.audit()
+        self.assertEqual(len(jobs), 3)
+        for job in jobs:
+            self.assertEqual((job["site"], job["wanted"], job["state"]), ("pixiv.net", 3, "no_images"))
+            self.assertEqual(job["items"][0]["state"], "moderation_blocked")
+            self.assertFalse(job["items"][0]["preview"])
+        self.assertIn("内容审核未通过", self.receipt.await_args.args[0])
 
     async def test_link_only_and_blocked_candidates_have_no_file_or_manual_override(self):
         page = "https://www.example.com/artwork/1"
@@ -372,13 +408,13 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_group_image_disabled_or_addressed_elsewhere_does_not_search(self):
         sender = SimpleNamespace(supports_keyboard=False, send_group_reply_text=AsyncMock(return_value="sent"))
-        await self.group_send(sender, "<@other> 找三张长城照片", "other",
+        await self.group_send(sender, "<@other> 来三张长城照片", "other",
                               mentioned=False, other_mentions=("别的成员",))
         sender.send_group_reply_text.assert_not_awaited()
         scope = scope_for(InboundMessage(user_id="1234", self_id="bot", platform="qq_official",
                                          group_id="group", is_group=True))
         self.groups.configure(scope, features={"image": False})
-        await self.group_send(sender, "<@bot> /搜图 3 长城", "disabled")
+        await self.group_send(sender, "<@bot> 从网上找三张长城照片", "disabled")
         self.assertIn("图片功能已关闭", sender.send_group_reply_text.await_args.args[0])
         self.assertEqual(store.audit(), [])
 
@@ -410,7 +446,7 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
     async def test_private_tool_fallback_uses_automatic_review_and_system_receipt(self):
         from agent import survey_flow
 
-        request = "帮我去pixiv上找张好看的大黑塔的图"
+        request = "我想找张好看的大黑塔图，你帮我挑一个作品发过来吧"
         self.assertIsNone(image_jobs.request_for(InboundMessage(
             user_id="alice", platform="qq_official", self_id="bot", message_id="pixiv", text=request)))
         registry = SimpleNamespace(resolve_effective_personality=lambda *_: "assistant", load=lambda _: "",
@@ -550,7 +586,7 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
               patch.object(image_jobs.media, "_search_images", side_effect=search),
               patch.object(image_jobs, "download", download_image),
               patch("lib.media_download.read_source_page", read_page)):
-            await self.group_send(sender, "帮我去 Pixiv 上找一张向日葵插画", "pixiv")
+            await self.group_send(sender, "能在 Pixiv 上找向日葵插画吗？帮我挑一张就好", "pixiv")
         read_page.assert_awaited_once()
         self.assertEqual(read_page.await_args.args[0], source)
         self.assertEqual(read_page.await_args.kwargs["site"], "pixiv.net")
