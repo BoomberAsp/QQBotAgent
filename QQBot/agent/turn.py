@@ -109,11 +109,10 @@ from tools.builtin_tools import (
     web_fetch,
     download_repo,
     shell_exec,
-    summarize_pdf,
     delete_workspace_file,
     _ensure_workspace_dirs,
 )
-from tools.file_tools import read_file
+from .group_documents import read_file, summarize_pdf
 from tools import image_source_followup, image_source_tools
 from tools.map_tools import (
     geocode,
@@ -398,10 +397,11 @@ def _build_tool_registry() -> ToolRegistry:
     )
     registry.register(
         "summarize_pdf", summarize_pdf,
-        "提取并总结PDF文件内容",
+        "提取 PDF 的文本供总结。群聊只处理本轮列出的 PDF 附件。",
         {
             "type": "object",
-            "properties": {"file_path": {"type": "string", "description": "服务器上的PDF文件路径"}},
+            "properties": {"file_path": {"type": "string",
+                                         "description": "私聊传工作区 PDF 路径，群聊传本轮 PDF 附件标识。"}},
             "required": ["file_path"],
         },
     )
@@ -409,13 +409,14 @@ def _build_tool_registry() -> ToolRegistry:
         "read_file", read_file,
         "读取用户上传的文件内容。支持文本文件（代码、日志、配置等）、PDF文件、图片和语音/音频消息。"
         "文本和PDF返回文字内容，图片返回基础信息+AI分析，音频返回元数据+AI转录和情绪分析（需配置音频模型）。"
-        "大文本文件单次最多返回 50K 字符，截断时会提示下一段的 offset，可分段续读。",
+        "大文本文件单次最多返回 50K 字符，截断时会提示下一段的 offset，可分段续读。"
+        "群聊只处理本轮列出的文本或 PDF 附件。",
         {
             "type": "object",
             "properties": {
                 "file_path": {
                     "type": "string",
-                    "description": "文件路径。用户上传的文件会自动保存到 data/workspace/uploads/ 目录。",
+                    "description": "私聊传工作区文件路径，群聊传本轮附件标识。",
                 },
                 "offset": {
                     "type": "integer",

@@ -887,6 +887,99 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         await runtime.run_group_turn(ask, self.sender)
         self.assertNotIn("lookup_character_rating", self.calls[-1].tools)
 
+    async def test_group_document_tools_read_current_attachments_and_reject_other_paths(self):
+        from hashlib import sha256
+
+        from PyPDF2 import PdfWriter
+        from PyPDF2.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+        from agent import group_documents
+        from agent.inbound import Attachment
+
+        scope = scope_for(view())
+        uploads = self.store.root / "workspaces" / sha256(scope.encode()).hexdigest() / "uploads"
+        uploads.mkdir(parents=True)
+        text_path = uploads / "notes.md"
+        text_path.write_text("# group attachment contents", encoding="utf-8")
+        previous_path = uploads / "previous.md"
+        previous_path.write_text("previous upload", encoding="utf-8")
+        outside = self.store.root / "private.md"
+        outside.write_text("private contents", encoding="utf-8")
+        link = uploads / "escape.md"
+        link.symlink_to(outside)
+
+        pdf_path = uploads / "notes.pdf"
+        writer = PdfWriter()
+        writer.add_blank_page(200, 200)
+        page = writer.pages[0]
+        pdf_name = NameObject
+        page[pdf_name("/Resources")] = DictionaryObject({
+            pdf_name("/Font"): DictionaryObject({
+                pdf_name("/F1"): DictionaryObject({
+                    pdf_name("/Type"): pdf_name("/Font"),
+                    pdf_name("/Subtype"): pdf_name("/Type1"),
+                    pdf_name("/BaseFont"): pdf_name("/Helvetica"),
+                }),
+            }),
+        })
+        stream = DecodedStreamObject()
+        stream.set_data(b"BT /F1 12 Tf 10 30 Td (PDF on this turn) Tj ET")
+        page[pdf_name("/Contents")] = writer._add_object(stream)
+        with pdf_path.open("wb") as output:
+            writer.write(output)
+
+        self.fake._perm_manager.get_allowed_tools = lambda _: {"read_file", "summarize_pdf"}
+        previous_references = []
+
+        async def respond(prompt, user, **kwargs):
+            run = runtime.current_group_run.get()
+            if previous_references:
+                self.assertNotIn("read_file", kwargs["allowed_tools"])
+                self.assertNotIn("summarize_pdf", kwargs["allowed_tools"])
+                self.assertIn("无法读取", await group_documents.read_file(previous_references[0]))
+                return "请引用原文件"
+
+            self.assertTrue({"read_file", "summarize_pdf"} <= kwargs["allowed_tools"])
+            self.assertEqual(set(run.document_paths.values()), {text_path, pdf_path})
+            references = {path: ref for ref, path in run.document_paths.items()}
+            self.assertIn(references[text_path], prompt)
+            self.assertIn("notes.pdf", prompt)
+            self.assertNotIn(str(uploads), prompt)
+            self.assertIn("group attachment contents", await group_documents.read_file(references[text_path]))
+            self.assertIn("PDF on this turn", await group_documents.summarize_pdf(references[pdf_path]))
+            self.assertIn("PDF on this turn", await group_documents.read_file(references[pdf_path]))
+            self.assertIn("请选择", await group_documents.summarize_pdf(references[text_path]))
+            for candidate in (str(text_path), str(previous_path), str(outside), "notes.md", "../private.md"):
+                self.assertIn("无法读取", await group_documents.read_file(candidate))
+            previous_references.extend(run.document_paths)
+            return "已读取"
+
+        failure = None
+
+        async def capture(*args, **kwargs):
+            nonlocal failure
+            try:
+                return await respond(*args, **kwargs)
+            except Exception as exc:
+                failure = exc
+                raise
+
+        self.fake.agent.run = capture
+        request = view(message="group-with-documents")
+        request.text = "读取这份文件并总结 PDF"
+        request.attachment_kinds = ("file", "file")
+        request.attachments = [
+            Attachment("file", str(text_path), quoted=True),
+            Attachment("file", str(pdf_path)),
+            Attachment("file", str(link)),
+        ]
+        await runtime.run_group_turn(request, self.sender)
+        if failure is not None:
+            raise failure
+        self.assertEqual(len(previous_references), 2)
+        await runtime.run_group_turn(view(message="unrelated-next-message"), self.sender)
+        self.assertIn("请引用原文件", self.sender.send_group_text.await_args.args[0])
+
     async def test_group_image_references_preserve_speaker_and_explicit_quote(self):
         from hashlib import sha256
         from PIL import Image

@@ -487,6 +487,43 @@ def test_official_group_decode_preserves_avatar_in_both_event_modes():
 
 
 @pytest.mark.asyncio
+async def test_official_group_document_quote_requires_the_selected_message(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from adapters import qq_official
+
+    download = AsyncMock(return_value=("/test/uploads/notes.md", None))
+    monkeypatch.setattr(qq_official, "_download_and_save_file", download)
+    payload = {
+        "id": "reply", "group_openid": "group", "group_id": "group", "content": "读取原文件",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "author": {"id": "reader", "member_openid": "reader", "bot": False, "member_role": "member"},
+        "message_type": 103,
+        "message_scene": {"source": "group", "ext": ["ref_msg_idx=selected"]},
+        "msg_elements": [
+            {"msg_idx": "other", "content": "", "attachments": [
+                {"content_type": "file", "filename": "other.md", "url": "https://example.invalid/other.md"},
+            ]},
+            {"msg_idx": "selected", "content": "", "attachments": [
+                {"content_type": "file", "filename": "notes.md", "url": "https://example.invalid/notes.md"},
+            ]},
+        ],
+    }
+    bot = SimpleNamespace(self_id="bot")
+    model = qq_official._MentionGroupEventWithCards
+    reply = qq_official.build_view(bot, model.model_validate(payload))
+    attachments = await reply.load_attachments()
+    assert [(att.name, att.quoted) for att in attachments] == [("notes.md", True)]
+    download.assert_awaited_once_with("https://example.invalid/notes.md", "notes.md", bot=None)
+
+    download.reset_mock()
+    payload["message_scene"]["ext"] = ["ref_msg_idx=missing"]
+    reply = qq_official.build_view(bot, model.model_validate(payload))
+    assert not await reply.load_attachments()
+    download.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_checkin_receipt_survives_send_failure_and_scope_isolation(group, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
