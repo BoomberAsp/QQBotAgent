@@ -14,10 +14,13 @@ from PIL import Image, ImageChops
 
 from lib.media_download import _configured_proxy
 
-POLICY = "sightengine-v1"
+POLICY = "sightengine-v2"
 SENDABLE = {"clean", "redacted"}
 _API = "https://api.sightengine.com/1.0/"
-_CHECK_MODELS = "nudity-2.1,face-age"
+_CHECK_MODELS = "nudity-2.1,face-age,gore-2.0,text-content-2.0"
+_PRIVATE_TEXT = ("email", "phone_number", "ssn", "ip_address")
+_CHECK_OPTIONS = {"models": _CHECK_MODELS, "text_categories": ",".join(_PRIVATE_TEXT), "opt_countries": "cn,jp,us"}
+_GORE_THRESHOLD = 0.50
 _MAX_RESPONSE = 12 * 1024 * 1024
 _REQUEST_TIMEOUT = 60
 _SCORES = ("sexual_activity", "sexual_display", "erotica", "very_suggestive", "suggestive")
@@ -93,8 +96,16 @@ def _review(response, *, original_sensitive=False):
         if not isinstance(faces, list) or not isinstance(artificial, list):
             raise _ProviderError("invalid_faces")
         ages = [_probability(face["attributes"]["age"]["minor"]) for face in faces]
+        gore = _probability(response["gore"]["prob"])
+        private_categories = response["text"]["detected_categories"]
+        if not isinstance(private_categories, list) or any(not isinstance(category, str) for category in private_categories):
+            raise _ProviderError("invalid_text_moderation")
     except (KeyError, TypeError) as error:
         raise _ProviderError("incomplete_review") from error
+    if gore >= _GORE_THRESHOLD:
+        return "blocked", "gore"
+    if any(category in _PRIVATE_TEXT for category in private_categories):
+        return "blocked", "private_information"
     minor = any(age >= _MINOR_THRESHOLD for age in ages)
     if minor and (original_sensitive or not clean or score >= _MINOR_CONTEXT_THRESHOLD):
         return "blocked", "possible_minor"
@@ -160,7 +171,7 @@ async def moderate(data):
     async with _slots, aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=_REQUEST_TIMEOUT),
                                              trust_env=False) as client:
         try:
-            initial = await _request(client, "check.json", data, credentials, models=_CHECK_MODELS)
+            initial = await _request(client, "check.json", data, credentials, **_CHECK_OPTIONS)
             state, code = _review(initial)
         except errors as error:
             return Result("unavailable", _error_code(error))
@@ -172,12 +183,12 @@ async def moderate(data):
         try:
             result = await _request(client, "transform.json", data, credentials, concepts="nudity")
             redacted = await asyncio.to_thread(_normalize_redaction, data, result["transform"])
-            response = await _request(client, "check.json", redacted, credentials, models=_CHECK_MODELS)
+            response = await _request(client, "check.json", redacted, credentials, **_CHECK_OPTIONS)
             state, code = _review(response, original_sensitive=True)
         except errors as error:
             return Result("link_only", _error_code(error))
         if state == "clean":
             return Result("redacted", "passed", redacted)
-        if state == "blocked" and code == "possible_minor":
+        if state == "blocked":
             return Result("blocked", code)
         return Result("link_only", "redaction_not_cleared")

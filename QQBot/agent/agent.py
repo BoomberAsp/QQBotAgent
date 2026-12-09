@@ -320,10 +320,6 @@ class Agent:
 
     # ── Main Entry Point ──────────────────────────────────────────
 
-    async def select_web_images(self, client, persona, context, query, wanted, candidates, *, timeout):
-        from .image_selection import select
-        return await select(client, persona, context, query, wanted, candidates, timeout=timeout)
-
     @_scoped_run
     async def run(
         self,
@@ -649,7 +645,7 @@ class Agent:
                 paths = conversation_events.recall_images.get()
                 if paths:
                     from lib.image_parts import build_image_parts
-                    from .image_selection import vision_client
+                    from .image_context import vision_client
                     vision = vision_client(self.model_router, llm_client)
                     parts = build_image_parts(paths, max_count=2) if vision else []
                     if parts:

@@ -2640,22 +2640,8 @@ def _stream_delivery(kind: str) -> None:
         pass
 
 
-async def _run_private_image_job(view, scope, sender, request, *, selection=None, preferred=None):
-    from . import conversation_events, image_jobs, image_selection
-
-    persona = json.loads(scope)[2]
-    persona_text = get_character_registry().load(persona) or ""
-    session = _special_sessions.get_active(view.user_id)
-    if session is None and hasattr(_session_manager, "get_or_create"):
-        session = _session_manager.get_or_create(view.user_id)
-    context = {"用户原话": conversation_events.clean(view.text, 1200),
-               "历史": image_selection.history_excerpt(getattr(session, "context", [])),
-               "近期事件": conversation_events.prompt(view.text)}
-
-    async def pick(job, candidates):
-        client = image_selection.vision_client(_model_router, preferred)
-        return await agent.select_web_images(client, persona_text, context, job["query"], job["wanted"],
-                                             candidates, timeout=image_jobs.REVIEW_TIMEOUT)
+async def _run_private_image_job(view, scope, sender, request, *, selection=None):
+    from . import conversation_events, image_jobs
 
     async def receipt(text, rows):
         await _send_receipt_kb(text, rows, sender=sender, label="image_job")
@@ -2666,7 +2652,7 @@ async def _run_private_image_job(view, scope, sender, request, *, selection=None
     def valid():
         return _view_scope(view) == scope and _private_event_generation(view, scope) == generation
 
-    await image_jobs.handle_private_turn(view, scope, sender, receipt, request, selection=selection, pick=pick,
+    await image_jobs.handle_private_turn(view, scope, sender, receipt, request, selection=selection,
                                          generation=generation, still_current=valid)
 
 
@@ -3582,7 +3568,7 @@ async def handle_agent_turn(view: InboundMessage):
             if streamer is not None:
                 await streamer.close()
             await _run_private_image_job(view, current_scope.get(), _sdr, selection.request(view.text),
-                                         selection=selection, preferred=client)
+                                         selection=selection)
             return
 
         # ── Revoicing layer (Bond-System-Design.md §3.3) ──
@@ -7627,7 +7613,7 @@ _tool_registry.register(
     "search_images", search_images,
     "用 query 提供主题。用户明确指定来源网站时，独立传 site 域名，例如 pixiv.net，并沿用该来源。"
     "返回图片及来源页的候选编号。用户要求发图时把编号交给 fetch_image。"
-    "也可以用来源页编号调用 discover_images。候选经内容审核和选图后才能投递。"
+    "也可以用来源页编号调用 discover_images。候选通过内容审核后按搜索顺序投递。"
     "搜索服务异常时说明本轮暂未查到，指定网站的收录情况仍未确认。"
     "Pixiv 支持 filters。最近天数与起止日期二选一，点赞和收藏是独立门槛。"
     "用户指定筛选条件时应保留，筛选无结果或分级不可用时如实说明。",
@@ -7652,9 +7638,9 @@ _tool_registry.register("send_sticker", send_sticker,
                                    "use":{"type":"string"},"repeat":{"type":"boolean"}}})
 _tool_registry.register(
     "fetch_image", fetch_image,
-    "用户明确要求发送网络图片时使用。传入当前会话的 candidate_id、按优先顺序排列的 candidate_ids，"
+    "用户明确要求发送网络图片时使用。传入当前会话的 candidate_id 或 candidate_ids，"
     "或用户给出的公网 HTTPS 图片直链。count 指定要发几张，用户没指定时填 1。"
-    "审核通过的候选才提供给主代理选图。投递、进度及失败以系统回执为准。",
+    "服务按搜索顺序发送符合条件并通过审核的图片。投递、进度及失败以系统回执为准。",
     {"type": "object", "properties": {
         "url": {"type": "string"},
         "candidate_id": {"type": "string"},

@@ -1,4 +1,4 @@
-"""Regression tests for scoped conversation summaries and batch image selection."""
+"""Regression tests for scoped conversation summaries and image recall."""
 import json
 import tempfile
 import unittest
@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 from PIL import Image
 
-from agent import conversation_events as events, image_selection, search_archive
+from agent import conversation_events as events, search_archive
 from agent.group_state import scope_for
 from agent.inbound import InboundMessage
 
@@ -77,27 +77,7 @@ class ConversationEventTests(unittest.TestCase):
         self.assertNotIn("123456", summaries)
 
 
-class ImageSelectionTests(unittest.IsolatedAsyncioTestCase):
-    async def test_validates_and_orders_a_single_visual_batch(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "small.png"
-            Image.new("RGB", (20, 10)).save(path)
-            candidates = [(0, path, {"title": "候选甲"}), (2, path, {"title": "候选乙"})]
-            client = SimpleNamespace(chat_completion=AsyncMock(return_value=json.dumps({"selected": [
-                {"index": 2, "description": "候选乙的画面"}, {"index": 0, "description": "候选甲的画面"}]})))
-            selected, uncertain = await image_selection.select(client, "本轮人格", {"先前": "关注顺序"},
-                                                                "长城", 2, candidates, timeout=2)
-            self.assertEqual([entry[0] for entry in selected], [2, 0])
-            self.assertFalse(uncertain)
-            client.chat_completion.assert_awaited_once()
-            call = client.chat_completion.await_args
-            self.assertEqual(sum(part["type"] == "image_url" for part in call.args[0]), 2)
-            self.assertIn("关注顺序", call.args[0][0]["text"])
-            self.assertIn("本轮人格", call.kwargs["history"][0]["content"])
-
-            client.chat_completion.return_value = '{"selected":[{"index":4,"description":"不存在"}]}'
-            self.assertIsNone(await image_selection.select(client, "", {}, "长城", 2, candidates, timeout=2))
-
+class ImageRecallTests(unittest.IsolatedAsyncioTestCase):
     async def test_recall_uses_vision_then_falls_back_to_the_saved_description(self):
         from agent.agent import Agent
         from agent.tool_registry import ToolRegistry

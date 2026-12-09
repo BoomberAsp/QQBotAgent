@@ -1,4 +1,4 @@
-"""Scoped web image search, main-agent selection and confirmed delivery."""
+"""Scoped web image search, content review and ranked delivery."""
 import asyncio
 import hashlib
 import json
@@ -27,12 +27,9 @@ from . import pixiv_search
 from .outbound import OutImage
 
 WAIT_SECONDS = 8
-REVIEW_TIMEOUT = 22
-_SELECTION_GRACE = 4
 MAX_CANDIDATES = 6
 MAX_SOURCE_PAGES = 2
 _IMAGE_MIME_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
-_review_slots = asyncio.Semaphore(3)
 _tasks = set()
 
 _NUMBER = r"[0-9]+|[一二两三四五六七八九十几]"
@@ -123,6 +120,15 @@ class FetchSelection:
                 if token:
                     self.metadata[token] = item
 
+    def delivery_candidates(self):
+        if self.search_query and self.candidates.keys() & self.available.keys():
+            ranked = tuple(self.candidates.get(url, item) for url, item in self.available.items()
+                           if sources.permits(self.site, item.get("source_url") or "",
+                                              url if item.get("candidate_id") else ""))
+            direct = tuple(item for url, item in self.candidates.items() if url not in self.available)
+            return ranked, direct
+        return tuple(self.candidates.values()), self.other_candidates()
+
     def other_candidates(self):
         if not self.site:
             return ()
@@ -137,7 +143,7 @@ class FetchSelection:
         return "fetch", query, self.count or min(4, len(self.candidates))
 
     def finalize_answer(self, answer):
-        return "已收集候选图片，接下来查看画面并选图。" if self.candidates else answer
+        return "已收集候选图片，接下来按搜索顺序审核。" if self.candidates else answer
 
 
 current_selection: ContextVar[FetchSelection | None] = ContextVar("image_fetch_selection", default=None)
@@ -155,7 +161,7 @@ def collect_candidates(text=""):
 
 
 async def fetch_image(url="", candidate_id="", candidate_ids=None, count=None):
-    """Collect candidates for main-agent selection and confirmed delivery."""
+    """Queue matching candidates for content review and delivery."""
     selection = current_selection.get()
     if selection is None:
         return "[Error] 当前没有可发送图片的聊天回合。"
@@ -213,14 +219,14 @@ async def fetch_image(url="", candidate_id="", candidate_ids=None, count=None):
         accepted += 1
     if not accepted:
         if len(selection.candidates) >= MAX_CANDIDATES:
-            return "本轮候选已收满，接下来由主代理看图选择，投递状态以系统回执为准。"
+            return "本轮候选已收满，接下来按顺序进行内容审核，投递状态以系统回执为准。"
         scope_note = f"本轮仅接受来自 {selection.site} 的候选。" if selection.site else ""
         return "[Error] 候选无效、已过期、属于其他会话，或图片地址不符合 HTTPS / 图片黑名单规则。" + scope_note
     if count is not None:
         selection.count = count
     elif candidate_ids and selection.count is None:
         selection.count = 1
-    result = f"已收集 {len(selection.candidates)} 个候选，接下来由主代理看图选择。投递以系统回执为准。"
+    result = f"已收集 {len(selection.candidates)} 个候选，接下来按顺序进行内容审核。投递以系统回执为准。"
     if rejected:
         result += f" 有 {rejected} 个候选不可用。"
     return result
@@ -247,7 +253,7 @@ def _candidate_report(item, report, index):
     return update
 
 
-async def _prepare(job, candidate, index, media_scope, seen, report):
+async def _prepare(job, candidate, index, media_scope, report):
     site = job["site"]
     source = candidate.get("source_url") or ""
     url = ledger.candidate_url(media_scope, candidate["candidate_id"])
@@ -298,7 +304,9 @@ async def _prepare(job, candidate, index, media_scope, seen, report):
     report_item("moderation", outcome=result.state, code=result.code)
     if result.state not in moderation.SENDABLE or result.data is None:
         if result.state == "blocked":
-            return item | {"state": "moderation_blocked", "title": "", "reason": "内容审核未通过"}
+            reason = {"gore": "检测到血腥画面", "private_information": "检测到疑似私人信息"}.get(
+                result.code, "内容审核未通过")
+            return item | {"state": "moderation_blocked", "title": "", "reason": reason}
         if result.state == "link_only":
             fallback_url = await _verified_source(source, url, final, site, policy)
             return item | {"state": "moderation_link_only", "fallback_url": fallback_url,
@@ -308,11 +316,8 @@ async def _prepare(job, candidate, index, media_scope, seen, report):
         return item | {"state": "moderation_unavailable", "reason": reason}
 
     digest = hashlib.sha256(result.data).hexdigest()
-    if digest in seen:
-        return item | {"state": "duplicate", "reason": "与本批其它候选图片相同"}
     if not store.record_file(job["id"], index, result.data):
         return item | {"error_code": "storage_limit", "reason": "候选图片暂存已满"}
-    seen.add(digest)
     return item | {"state": "downloaded", "source_url": source, "image_url": url, "final_url": final,
                    "sha256": digest, "policy": policy.get("review_policy", "v1")}
 
@@ -334,8 +339,7 @@ async def _verified_source(source, image, final_image, site, policy):
     return final
 
 
-async def _process(job, delivery_scope, selected=(), fallback=(), pick=None):
-    selection_timeout = REVIEW_TIMEOUT + _SELECTION_GRACE
+async def _process(job, delivery_scope, selected=(), fallback=()):
     remaining = max(0, store.PROCESSING_TIMEOUT - (time.time() - job["created"]))
     deadline = asyncio.get_running_loop().time() + remaining
     media_scope, _, _, _, valid = delivery_scope
@@ -344,21 +348,21 @@ async def _process(job, delivery_scope, selected=(), fallback=(), pick=None):
     report = media._diagnostic("image_job")
     report("begin", job=ident)
     items = job["items"]
-    seen_files, seen_urls, seen_pages = set(), set(), set()
+    seen_urls, seen_pages = set(), set()
     search_state = "no_images"
 
     def enough_images():
-        return sum(item["state"] == "downloaded" for item in items) >= job["wanted"]
+        return len({item["sha256"] for item in items if item["state"] == "downloaded"}) >= job["wanted"]
 
     def persist():
         store.update(ident, "working", "working", items)
 
     async def prepare_one(index, candidate):
-        items[index] = await _prepare(job, candidate, index, media_scope, seen_files, report)
+        items[index] = await _prepare(job, candidate, index, media_scope, report)
         persist()
 
     async def prepare_images(entries):
-        if not valid():
+        if not entries or enough_images() or not valid() or len(items) >= MAX_CANDIDATES:
             return
         pending = []
         for entry in entries:
@@ -374,10 +378,16 @@ async def _process(job, delivery_scope, selected=(), fallback=(), pick=None):
                 break
         start = len(items)
         items.extend({"state": "queued"} for _ in pending)
-        if pending:
-            persist()
+        if not pending:
+            return
+        persist()
+        for offset in range(0, len(pending), 3):
+            if enough_images() or not valid():
+                break
+            batch = pending[offset:offset + 3]
+            first = start + offset
             async with asyncio.TaskGroup() as tasks:
-                for index, entry in enumerate(pending, start):
+                for index, entry in enumerate(batch, first):
                     tasks.create_task(prepare_one(index, entry))
 
     async def prepare_source(entry):
@@ -403,7 +413,7 @@ async def _process(job, delivery_scope, selected=(), fallback=(), pick=None):
             persist()
 
     try:
-        async with asyncio.timeout_at(deadline - selection_timeout):
+        async with asyncio.timeout_at(deadline):
             if selected:
                 batches = (selected, fallback)
             else:
@@ -423,52 +433,44 @@ async def _process(job, delivery_scope, selected=(), fallback=(), pick=None):
                 if search_state in ("search_invalid", "search_restricted"):
                     items.append({"state": search_state, "reason": events.clean(result, 180)})
             for batch in batches:
-                if not valid() or enough_images() or len(items) >= MAX_CANDIDATES:
-                    break
-                await prepare_images(batch)
+                direct = []
                 for entry in batch:
-                    if (not valid() or enough_images() or len(items) >= MAX_CANDIDATES
-                            or len(seen_pages) >= MAX_SOURCE_PAGES):
+                    if not valid() or enough_images() or len(items) >= MAX_CANDIDATES:
                         break
-                    page = entry.get("source_url")
-                    if entry.get("candidate_id") or not page or page in seen_pages:
+                    if entry.get("candidate_id"):
+                        direct.append(entry)
                         continue
+                    page = entry.get("source_url")
+                    if not page or page in seen_pages or len(seen_pages) >= MAX_SOURCE_PAGES:
+                        continue
+                    await prepare_images(direct)
+                    direct.clear()
+                    if not valid() or enough_images() or len(items) >= MAX_CANDIDATES:
+                        break
                     seen_pages.add(page)
                     await prepare_source(entry)
+                await prepare_images(direct)
     except TimeoutError:
         report("timeout")
     except Exception as exc:
         report("job_failed", error=type(exc).__name__)
 
-    available = [(index, store.image_path(ident, index),
-                  {"title": sources.public_title(item["title"]), "source_host": item["source_host"],
-                   "moderation": item["moderation"], **({"pixiv": item["pixiv"]} if "pixiv" in item else {})})
-                 for index, item in enumerate(items)
-                 if item["state"] == "downloaded" and _eligible(store.image_path(ident, index), item)]
-    for item in items:
+    selected_hashes = set()
+    for index, item in enumerate(items):
         if item["state"] == "queued":
             item["state"] = "not_processed"
-    decision = None
-    if available and valid():
-        store.update(ident, "working", "working", items)
-        events.record_image(job, "working", items)
-        try:
-            if pick is not None:
-                async with asyncio.timeout_at(deadline), _review_slots:
-                    decision = await asyncio.wait_for(pick(job, available), selection_timeout)
-        except Exception as exc:
-            report("selection_failed", error=type(exc).__name__)
-
-    if decision is None:
-        for index, _, _ in available:
-            items[index].update(state="uncertain", reason="主代理暂未完成选图")
-    else:
-        ordered, uncertain = decision
-        for index, _, _ in available:
-            items[index].update(state="uncertain" if index in uncertain else "skip",
-                                reason="主代理暂无法确定" if index in uncertain else "主代理未选中")
-        for position, (index, description, reason) in enumerate(ordered, 1):
-            items[index].update(state="pass", description=description, reason=reason, selection_order=position)
+        if item["state"] != "downloaded":
+            continue
+        if not _eligible(store.image_path(ident, index), item):
+            item.update(state="ineligible", reason="图片文件或抓取规则已变化")
+        elif item["sha256"] in selected_hashes:
+            item.update(state="duplicate", reason="与顺序更靠前的候选图片相同")
+        elif len(selected_hashes) < job["wanted"]:
+            selected_hashes.add(item["sha256"])
+            item.update(state="pass", description=sources.public_title(item.get("title")),
+                        reason="通过内容审核，按候选顺序发送", selection_order=len(selected_hashes))
+        else:
+            item.update(state="skip", reason="已达到本次请求的图片数量")
 
     state = "interrupted"
     if valid():
@@ -534,7 +536,7 @@ async def _deliver(job, view, delivery_scope, send_batch):
             item = items[index]
             path = store.image_path(job["id"], index)
             if not _eligible(path, item):
-                item.update(state="ineligible", reason="图片文件或抓取规则已变化")
+                item.update(state="ineligible", reason="图片文件或审核规则已变化，请重新搜图")
                 continue
             indices.append(index)
             paths.append(path)
@@ -599,7 +601,7 @@ def _receipt(job, keyboard, step="", *, group=False):
     if counts["source_failed"]:
         notes.append(f"{counts['source_failed']} 个来源页未能取图")
     text = {
-        "working": "还在找图，找到后会先看一下合不合适。",
+        "working": "还在找图，通过内容审核后会按搜索顺序发送。",
         "ready": f"找到了 {counts['pass']} 张，现在可以发给你。",
         "no_images": "这次没找到可以发的图片。可以换个关键词再试试。",
         "search_unavailable": media.image_search_unavailable(job["site"]),
@@ -625,16 +627,16 @@ def _receipt(job, keyboard, step="", *, group=False):
     if state in ("working", "sending") or step == "search":
         rows.append(Btn(label="查进度", data=f"/图片进度 {ident}", reply=group))
     if state in ("ready", "send_failed", "working"):
-        rows.append(Btn(label="发送已选图", data=f"/发送已通过 {ident}", reply=group))
+        rows.append(Btn(label="发送已通过", data=f"/发送已通过 {ident}", reply=group))
     if group and rows:
         prefix = "也可以回复这条消息并发送 " if keyboard else "请回复这条消息并发送 "
         text += "\n" + prefix + " 或 ".join(button.data for button in rows)
     elif not keyboard and rows:
         text += "\n" + "\n".join(button.data for button in rows)
     elif state == "working":
-        text += "\n稍后也可以直接发「查进度」或「发送已选图」。"
+        text += "\n稍后也可以直接发「查进度」或「发送已通过」。"
     elif state in ("ready", "send_failed"):
-        text += "\n也可以直接发「发送已选图」。"
+        text += "\n也可以直接发「发送已通过」。"
     return text, [rows] if rows else []
 
 
@@ -664,7 +666,7 @@ def has_job(scope, ident):
     return store.get(scope, ident) is not None
 
 
-async def handle_private_turn(view, scope, sender, receipt, request, *, selection=None, pick=None,
+async def handle_private_turn(view, scope, sender, receipt, request, *, selection=None,
                               generation=0, still_current=lambda: True):
     try:
         delivery_scope = media.context()
@@ -680,10 +682,10 @@ async def handle_private_turn(view, scope, sender, receipt, request, *, selectio
 
     scoped = json.dumps([media_scope, scope, generation] if generation else [media_scope, scope], ensure_ascii=False)
     await handle_turn(view, scoped, (media_scope, actor, json.loads(scope)[2], event, lambda: valid() and still_current()),
-                      send_batch, receipt, request, keyboard=sender.supports_keyboard, selection=selection, pick=pick)
+                      send_batch, receipt, request, keyboard=sender.supports_keyboard, selection=selection)
 
 
-async def handle_turn(view, scoped, delivery_scope, send_batch, receipt, request, *, keyboard, selection=None, pick=None):
+async def handle_turn(view, scoped, delivery_scope, send_batch, receipt, request, *, keyboard, selection=None):
     from lib.token_ledger import set_usage_context
 
     action, arg, wanted = request
@@ -717,9 +719,8 @@ async def handle_turn(view, scoped, delivery_scope, send_batch, receipt, request
         if created:
             set_usage_context(view.user_id, view.group_id, "group" if view.is_group else "private")
             events.record_image(job, "working", [])
-            selected = tuple(selection.candidates.values()) if selection else ()
-            fallback = selection.other_candidates() if selection else ()
-            task = asyncio.create_task(_process(job, delivery_scope, selected, fallback, pick=pick))
+            selected, fallback = selection.delivery_candidates() if selection else ((), ())
+            task = asyncio.create_task(_process(job, delivery_scope, selected, fallback))
             _tasks.add(task)
             task.add_done_callback(_tasks.discard)
             await asyncio.wait({task}, timeout=WAIT_SECONDS)

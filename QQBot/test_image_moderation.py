@@ -23,11 +23,13 @@ def png(color, *, cover=None, fill="black"):
     return output.getvalue()
 
 
-def scores(nudity=0.01, minor=0.01, *, artificial=False):
+def scores(nudity=0.01, minor=0.01, *, artificial=False, gore=0.01, private=()):
     return {
         "nudity": {key: nudity for key in moderation._SCORES} | {"none": 1 - nudity},
         "faces": [] if artificial else [{"attributes": {"age": {"minor": minor}}}],
         "artificial_faces": [{"x1": 0.1}] if artificial else [],
+        "gore": {"prob": gore},
+        "text": {"detected_categories": list(private)},
     }
 
 
@@ -72,7 +74,9 @@ class ModerationTests(unittest.IsolatedAsyncioTestCase):
                 result["faces"] = []
                 del result["artificial_faces"]
             else:
-                self.assertEqual(form["models"], "nudity-2.1,face-age")
+                self.assertEqual(form["models"], "nudity-2.1,face-age,gore-2.0,text-content-2.0")
+                self.assertEqual(form["text_categories"], "email,phone_number,ssn,ip_address")
+                self.assertEqual(form["opt_countries"], "cn,jp,us")
             return web.json_response({"status": "success"} | result)
 
         app = web.Application()
@@ -98,13 +102,26 @@ class ModerationTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_incomplete_or_unavailable_check_never_sends(self):
         face_only_response = scores() | {"faces": []}
         del face_only_response["artificial_faces"]
-        for result in (TimeoutError(), face_only_response, {"nudity": {"none": 1}}, scores(minor=float("nan"))):
+        missing_ocr = scores()
+        del missing_ocr["text"]
+        for result in (TimeoutError(), face_only_response, missing_ocr, {"nudity": {"none": 1}}, scores(minor=float("nan"))):
             with self.subTest(result=result), patch.object(moderation, "_request", AsyncMock(side_effect=[result])):
                 outcome = await moderation.moderate(self.original)
                 self.assertEqual(outcome.state, "unavailable")
                 self.assertIsNone(outcome.data)
         with patch.dict(os.environ, SIGHTENGINE_API_SECRET=""):
             self.assertEqual((await moderation.moderate(self.original)).code, "missing_credentials")
+
+    async def test_gore_and_private_text_never_pass_or_fall_back_to_links(self):
+        cases = ((scores(gore=0.9), "gore"), (scores(private=("phone_number",)), "private_information"))
+        for response, code in cases:
+            for after_redaction in (False, True):
+                replies = [scores(0.9), self.transform(self.transformed), response] if after_redaction else [response]
+                with self.subTest(code=code, after_redaction=after_redaction):
+                    with patch.object(moderation, "_request", AsyncMock(side_effect=replies)) as provider:
+                        result = await moderation.moderate(self.original)
+                    self.assertEqual(result, moderation.Result("blocked", code))
+                    self.assertEqual(provider.await_count, len(replies))
 
     async def test_age_signal_or_missing_illustration_age_blocks_before_transform(self):
         for result in (scores(0.9, minor=0.6), scores(0.9, artificial=True)):

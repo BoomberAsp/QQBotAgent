@@ -122,6 +122,17 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
   self.assertEqual(ledger.candidate_url(self.run.scope, out[0]["candidate_id"]), direct)
   self.assertIn("来源必须是公网网站域名", await media.search_images("向日葵", site="https://pixiv.net"))
 
+ async def test_fetch_preserves_original_search_rank_when_the_model_passes_a_later_candidate(self):
+  from agent import image_jobs
+  urls = [f"https://cdn.example/{i}.png" for i in range(3)]
+  with image_jobs.collect_candidates() as selection:
+   with patch.object(media,"_image_search_results",return_value=([{"img_src":url} for url in urls],0)):
+    result = json.loads(await media.search_images("长城"))
+   self.assertIn("内容审核", await image_jobs.fetch_image(candidate_id=result[-1]["candidate_id"]))
+   ranked, fallback = selection.delivery_candidates()
+  self.assertFalse(fallback)
+  self.assertEqual([ledger.candidate_url(self.run.scope, item["candidate_id"]) for item in ranked], urls)
+
  async def test_search_distinguishes_upstream_errors_from_a_healthy_empty_result(self):
   with patch.object(media, "_image_search_results", return_value=([], 5)):
    failed = await media.search_images("挽昼", site="photos.example")
@@ -198,7 +209,7 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
    self.assertIn("图片黑名单", await image_jobs.fetch_image("https://blocked.example/a"))
    self.assertIn("属于其他会话", await image_jobs.fetch_image(candidate_id=foreign))
    self.assertFalse(selection.candidates)
-   self.assertIn("看图选择", await image_jobs.fetch_image(candidate_id=owned))
+   self.assertIn("内容审核", await image_jobs.fetch_image(candidate_id=owned))
    self.assertEqual(list(selection.candidates), ["https://images.example/a"])
   self.assertIn("没有可发送图片的聊天回合", await image_jobs.fetch_image(candidate_id=owned))
 

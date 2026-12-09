@@ -361,11 +361,11 @@ def record_image(job, state, items, *, conn=None, context=None):
     if state == "sent":
         summary = f"搜图已由 QQ 确认发送 {len(sent)} 张。主题 {clean(job['query'], 60)}。"
         for entry in sent:
-            description = clean(entry["description"], 56) or "画面描述暂缺"
+            description = clean(entry["description"], 56) or "作品标题暂缺"
             summary += f"第{entry['number']}张：{description}。"
     else:
-        label = {"working": "搜图处理中", "ready": "已选图，等待发送",
-                 "no_images": "本次没有选定可发送的图片", "interrupted": "搜图已中断",
+        label = {"working": "搜图处理中", "ready": "图片已审核，等待发送",
+                 "no_images": "本次没有可发送的图片", "interrupted": "搜图已中断",
                  "search_unavailable": "图片搜索服务异常，暂未取得可用候选",
                  "search_filtered": "本轮 Pixiv 搜索未找到符合条件的作品",
                  "search_invalid": "图片搜索筛选参数有误",

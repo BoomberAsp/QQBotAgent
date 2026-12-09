@@ -429,20 +429,9 @@ def group_image_job_scope(scope, state, persona, ident):
 
 async def handle_group_image_request(view, sender, store, scope, state, ident, persona, request, *,
                                      selection=None, mention_user=None):
-    from . import image_jobs, image_selection, turn
-    from .character_registry import get_character_registry
+    from . import image_jobs
 
     config = state["config"]
-    persona_text = get_character_registry().load(persona) or ""
-    history = store.history(scope, names=conversation_events.names_for(conversation_events.current.get()))
-    context = {"用户原话": conversation_events.clean(view.text, 1200),
-               "历史": image_selection.history_excerpt(history),
-               "近期事件": conversation_events.prompt(view.text)}
-
-    async def pick(job, candidates):
-        client = image_selection.vision_client(turn._model_router, turn._model_router.flash_client)
-        return await turn.agent.select_web_images(client, persona_text, context, job["query"], job["wanted"],
-                                                  candidates, timeout=image_jobs.REVIEW_TIMEOUT)
     keyboard = bool(getattr(sender, "supports_keyboard", False) and hasattr(sender, "send_group_keyboard"))
 
     def valid():
@@ -486,7 +475,7 @@ async def handle_group_image_request(view, sender, store, scope, state, ident, p
     job_scope = group_image_job_scope(scope, state, persona, ident)
     delivery_scope = (scope, ident["canonical"], persona, view.message_id, valid)
     await image_jobs.handle_turn(view, job_scope, delivery_scope, send_batch, receipt, request,
-                                 keyboard=keyboard, selection=selection, pick=pick)
+                                 keyboard=keyboard, selection=selection)
 
 
 async def run_group_turn(view, sender=None):

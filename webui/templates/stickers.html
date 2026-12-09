@@ -21,7 +21,7 @@ if(reviewButton)reviewButton.onclick=async()=>{const list=document.getElementByI
 
 <div class="card">
   <h3>自动搜图记录</h3>
-  <p>查看最近 24 小时的取图、内容审核、主代理选图和投递记录。仅预览通过内容审核的版本，人工确认选图后可在原会话发送「发送已通过」指令。</p>
+  <p>查看最近 24 小时的取图、内容审核和投递记录。通过审核的图片按搜索顺序发送。任务完成后可在原会话发送「发送已通过」。</p>
   <button class="btn" id="image-jobs-refresh">刷新记录</button>
   <div id="image-jobs-list" aria-live="polite"></div>
 </div>
