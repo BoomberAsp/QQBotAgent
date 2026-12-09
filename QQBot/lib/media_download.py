@@ -172,6 +172,8 @@ async def download(url, blocked_hosts=(), max_bytes=8*1024*1024, before_request=
                 _next_request[host] = due + 0.5
                 await asyncio.sleep(max(0, due-now))
                 headers = {"Accept-Encoding": "identity", "User-Agent": "QQBotAgent-Media/1.0"}
+                if host == "i.pximg.net":
+                    headers["Referer"] = "https://www.pixiv.net/"
                 request_url = url
                 options = {}
                 if report:

@@ -191,6 +191,7 @@ def audit():
                 "http_status": item.get("http_status"),
                 "moderation": item.get("moderation", ""),
                 "moderation_code": item.get("moderation_code", ""),
+                **({"pixiv": item["pixiv"]} if "pixiv" in item else {}),
                 "preview": (item.get("moderation_policy") == moderation.POLICY
                             and item.get("moderation") in moderation.SENDABLE
                             and image_path(job["id"], index).is_file()),

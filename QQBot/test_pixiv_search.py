@@ -1,0 +1,110 @@
+"""Pixiv filtering, pagination and account visibility regressions."""
+import os
+import unittest
+from datetime import date
+from unittest.mock import AsyncMock, patch
+
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+
+from agent import pixiv_search as pixiv
+
+
+def artwork(pid, rating=0, published="2026-11-24T23:15:00+09:00", **extra):
+    return {"id": str(pid), "title": f"作品 {pid}", "xRestrict": rating, "createDate": published,
+            "url": f"https://i.pximg.net/c/250x250/img-master/{pid}_p0_square1200.jpg"} | extra
+
+
+class PixivFiltersTests(unittest.TestCase):
+    def test_cli_and_natural_language_produce_the_same_filters(self):
+        sample_day = date(2026, 12, 9)
+        cmd = "向日葵 --days 30 --min-likes 100 --min-bookmarks 50 --sort popular --rating all-ages"
+        natural = "近 30 天发布、至少 100 点赞、收藏数至少 50、按热度排序的全年龄向日葵"
+        expected = pixiv.Filters(date(2026, 11, 10), sample_day, "popular", 100, 50)
+        self.assertEqual(pixiv.parse(cmd, today=sample_day), ("向日葵", expected))
+        self.assertEqual(pixiv.parse(natural, today=sample_day), ("向日葵", expected))
+        self.assertEqual(pixiv.parse("向日葵", {"days": 30, "min_likes": 100, "min_bookmarks": 50,
+                                              "sort": "popular"}, today=sample_day), ("向日葵", expected))
+
+    def test_rejects_conflicting_missing_or_invalid_filters(self):
+        for query in ("向日葵 --days 3 --from 2026-01-01", "向日葵 --from 2026-02-30",
+                      "向日葵 --from 2026-03-01 --to 2026-02-01", "向日葵 --sort whatever",
+                      "向日葵 --min-likes", "向日葵 --min-likes -1", "--rating r18"):
+            with self.subTest(query=query), self.assertRaises(ValueError):
+                pixiv.parse(query)
+        self.assertEqual(pixiv.parse("全年龄 彩虹")[1].rating, "all-ages")
+        self.assertEqual(pixiv.parse("彩虹 --rating R-18G")[1].rating, "r18g")
+        self.assertEqual(pixiv.parse("彩虹 不要R-18")[1].rating, "all-ages")
+
+
+class PixivSearchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_bounds_pagination_ranking_uses_distinct_likes_and_bookmarks(self):
+        paths = []
+
+        async def get(session, path, params, proxy):
+            paths.append((path, params))
+            if path.startswith("/ajax/search/"):
+                rows = ([artwork(1), artwork(2, rating=1), artwork(3, published="2026-09-01")]
+                        if params["p"] == 1 else [artwork(4), artwork(5), artwork(1)])
+                return {"illustManga": {"data": rows, "total": 5}}
+            pid = int(path.rsplit("/", 1)[-1])
+            likes, bookmarks = {1: (125, 90), 4: (106, 150), 5: (5, 300)}[pid]
+            return artwork(pid, likeCount=likes, bookmarkCount=bookmarks,
+                           urls={"regular": f"https://i.pximg.net/img-master/{pid}_p0_master1200.jpg"})
+
+        filters = pixiv.Filters(date(2026, 11, 10), date(2026, 12, 9), "popular", 100, 50)
+        with (patch.dict(os.environ, PIXIV_PHPSESSID="", PIXIV_PREMIUM_SEARCH="0"),
+              patch.object(pixiv, "_get", side_effect=get)):
+            result = await pixiv.search("向日葵", filters, 2)
+        self.assertEqual(result.rank_scope, "candidate_bookmarks")
+        self.assertEqual(result.scanned, 5)
+        self.assertEqual([item["pixiv"]["id"] for item in result.entries], ["4", "1"])
+        self.assertEqual([item["pixiv"]["likes"] for item in result.entries], [106, 125])
+        self.assertTrue(result.entries[0]["img_src"].endswith("4_p0_master1200.jpg"))
+        self.assertEqual([param["p"] for path, param in paths if path.startswith("/ajax/search/")], [1, 2])
+        self.assertEqual(paths[0][1]["mode"], "safe")
+        self.assertEqual((paths[0][1]["scd"], paths[0][1]["ecd"]), ("2026-11-10", "2026-12-09"))
+        self.assertEqual([path for path, _ in paths[2:]], ["/ajax/illust/1", "/ajax/illust/4", "/ajax/illust/5"])
+
+    async def test_missing_likes_and_restricted_detail_are_never_assumed_valid(self):
+        responses = [
+            {"illustManga": {"data": [artwork(1), artwork(2)], "total": 2}},
+            artwork(1, bookmarkCount=1000),
+            artwork(2, rating=2, bookmarkCount=120, likeCount=120),
+        ]
+        with (patch.dict(os.environ, PIXIV_PHPSESSID=""),
+              patch.object(pixiv, "_get", AsyncMock(side_effect=responses))):
+            found = await pixiv.search("向日葵", pixiv.Filters(min_likes=100), 4)
+        self.assertEqual(found.entries, [])
+        self.assertEqual(found.metadata_unavailable, 1)
+
+    async def test_restricted_search_requires_session_and_respects_provider_http_denial(self):
+        with (patch.dict(os.environ, PIXIV_PHPSESSID=""),
+              patch.object(pixiv, "_get", new_callable=AsyncMock) as upstream):
+            with self.assertRaises(pixiv.RestrictedSearch):
+                await pixiv.search("测试", pixiv.Filters(rating="r18"), 1)
+            upstream.assert_not_awaited()
+
+        requests = []
+
+        async def denied(request):
+            requests.append((request.query["mode"], request.cookies.get("PHPSESSID")))
+            return web.Response(status=403)
+
+        app = web.Application()
+        app.router.add_get("/ajax/search/artworks/{keyword}", denied)
+        async with TestServer(app) as server:
+            with (patch.object(pixiv, "_ORIGIN", str(server.make_url("/")).rstrip("/")),
+                  patch.dict(os.environ, PIXIV_PHPSESSID="fixture", MEDIA_DOWNLOAD_PROXY="")):
+                with self.assertRaises(pixiv.RestrictedSearch):
+                    await pixiv.search("测试", pixiv.Filters(rating="r18"), 1)
+        self.assertEqual(requests, [("r18", "fixture")])
+
+    async def test_restricted_ratings_are_filtered_exactly(self):
+        page = {"illustManga": {"data": [artwork(1, rating=1), artwork(2, rating=2)], "total": 2}}
+        api = AsyncMock(side_effect=[page, artwork(2, rating=2, likeCount=18)])
+        with (patch.dict(os.environ, PIXIV_PHPSESSID="fixture", PIXIV_PREMIUM_SEARCH="0"),
+              patch.object(pixiv, "_get", api)):
+            result = await pixiv.search("测试", pixiv.Filters(rating="r18g"), 1)
+        self.assertEqual([entry["pixiv"]["rating"] for entry in result.entries], ["r18g"])
+        self.assertEqual(api.await_args_list[1].args[1], "/ajax/illust/2")

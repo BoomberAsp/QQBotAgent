@@ -43,13 +43,17 @@ def requested_site(text):
     return ""
 
 
-def search_terms(query, site):
-    if not site:
-        return query.strip()[:300]
+def site_keywords(query, site):
     words = _SITE_TOKEN.sub("", query).strip()
     if site == "pixiv.net":
         words = re.sub(r"(?<![a-z0-9.])pixiv(?:\.net)?(?![a-z0-9.])", "", words, flags=re.I)
-    return ("site:" + site + " " + words.strip())[:300].rstrip()
+    return words.strip()
+
+
+def search_terms(query, site):
+    if not site:
+        return query.strip()[:300]
+    return ("site:" + site + " " + site_keywords(query, site))[:300].rstrip()
 
 
 def public_title(value):

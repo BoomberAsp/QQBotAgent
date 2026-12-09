@@ -23,6 +23,7 @@ from . import image_moderation as moderation
 from . import image_sources as sources
 from . import media_ledger as ledger
 from . import media_tools as media
+from . import pixiv_search
 from .outbound import OutImage
 
 WAIT_SECONDS = 8
@@ -41,7 +42,7 @@ _SEARCH = re.compile(
     r"\s*(?:站内|官网|上|里)?)?\s*"
     r"(?:搜索|查找|找一找|搜一搜|找|搜|(?P<colloquial>来|发(?:给?我)?))(?:一下)?\s*"
     rf"(?:(?P<count>{_NUMBER})?\s*(?P<measure>[张幅])\s*)?"
-    rf"(?:(?P<after>{sources.SITE_NAME_PATTERN})\s*(?:站内|官网|上|里)?的\s*)?"
+    rf"(?:(?P<after>{sources.SITE_NAME_PATTERN})\s*(?:(?:站内|官网|上|里)\s*的?|的)\s*)?"
     r"(?P<query>[^。！？!?\r\n]{1,180}?)(?:的)?(?:图片|照片|图像|插画|壁纸|图)"
     r"(?:[，, ]*(?:并)?(?:发给我|发过来|给我看看|给我))?[吧呀嘛吗呢。！!？? ]*"
 )
@@ -75,6 +76,17 @@ def request_for(view, text=None):
     if re.search(r"https?://|原图|出处|以图搜图|反查|表情包|教程|怎么找|怎[么样]搜", text):
         return None
     match = _SEARCH.fullmatch(text)
+    suffix = ""
+    if not match and re.search(r"pixiv", text, re.I):
+        parts = re.split(r"[，,；;]", text, maxsplit=1)
+        if len(parts) == 2:
+            try:
+                remainder, filters = pixiv_search.extract_natural(parts[1])
+                if filters and not remainder:
+                    match = _SEARCH.fullmatch(parts[0].strip())
+                    suffix = parts[1].strip()
+            except ValueError:
+                pass
     if not match or (match["colloquial"] and not match["measure"]):
         return None
     query = match["query"].strip()
@@ -86,6 +98,8 @@ def request_for(view, text=None):
             query = f"site:{sources.normalize_site(named_site)} {query}"
         except ValueError:
             return None
+    if suffix:
+        query = f"{query} {suffix}"
     count = match["count"]
     wanted = min(4, max(1, int(count[:6]))) if count and count.isascii() else min(4, _COUNTS.get(count, 1))
     return "search", query, wanted
@@ -189,6 +203,8 @@ async def fetch_image(url="", candidate_id="", candidate_ids=None, count=None):
             rejected += 1
             continue
         item = {"title": metadata.get("title", ""), "source_url": source}
+        if "pixiv" in metadata:
+            item["pixiv"] = metadata["pixiv"]
         if is_page:
             item["kind"] = "source_page"
         else:
@@ -238,6 +254,8 @@ async def _prepare(job, candidate, index, media_scope, seen, report):
     item = {"state": "download_failed", "kind": "image", "source_host": sources.host(source),
             "download_host": sources.host(url), "site": site,
             "title": events.clean(candidate.get("title"), 100)}
+    if "pixiv" in candidate:
+        item["pixiv"] = candidate["pixiv"]
     if not url:
         return item | {"error_code": "expired", "reason": "候选图片已失效"}
     policy, _ = media.registry()
@@ -324,7 +342,7 @@ async def _process(job, delivery_scope, selected=(), fallback=(), pick=None):
     report("begin", job=ident)
     items = job["items"]
     seen_files, seen_urls, seen_pages = set(), set(), set()
-    search_unavailable = False
+    search_state = "no_images"
 
     def enough_images():
         return sum(item["state"] == "downloaded" for item in items) >= job["wanted"]
@@ -389,14 +407,18 @@ async def _process(job, delivery_scope, selected=(), fallback=(), pick=None):
                 search_report = media._diagnostic("search_images")
 
                 def note_search(stage, **details):
-                    nonlocal search_unavailable
+                    nonlocal search_state
                     search_report(stage, **details)
                     if stage == "result":
-                        search_unavailable = details["outcome"] in {"upstream_unavailable", "search_failed"}
+                        search_state = {"upstream_unavailable": "search_unavailable", "search_failed": "search_unavailable",
+                                        "filters_no_results": "search_filtered", "pixiv_restricted": "search_restricted",
+                                        "invalid_filters": "search_invalid"}.get(details["outcome"], "no_images")
 
                 result = await media._search_images(job["query"], limit=MAX_CANDIDATES,
                                                      delivery_scope=delivery_scope, site=site, report=note_search)
                 batches = (_entries(result),)
+                if search_state in ("search_invalid", "search_restricted"):
+                    items.append({"state": search_state, "reason": events.clean(result, 180)})
             for batch in batches:
                 if not valid() or enough_images() or len(items) >= MAX_CANDIDATES:
                     break
@@ -417,7 +439,7 @@ async def _process(job, delivery_scope, selected=(), fallback=(), pick=None):
 
     available = [(index, store.image_path(ident, index),
                   {"title": sources.public_title(item["title"]), "source_host": item["source_host"],
-                   "moderation": item["moderation"]})
+                   "moderation": item["moderation"], **({"pixiv": item["pixiv"]} if "pixiv" in item else {})})
                  for index, item in enumerate(items)
                  if item["state"] == "downloaded" and _eligible(store.image_path(ident, index), item)]
     for item in items:
@@ -447,7 +469,7 @@ async def _process(job, delivery_scope, selected=(), fallback=(), pick=None):
 
     state = "interrupted"
     if valid():
-        state = "search_unavailable" if search_unavailable else "no_images"
+        state = search_state
         if any(item["state"] == "pass" for item in items):
             state = "ready"
     if store.update(ident, "working", state, items):
@@ -578,12 +600,17 @@ def _receipt(job, keyboard, step="", *, group=False):
         "ready": f"找到了 {counts['pass']} 张，现在可以发给你。",
         "no_images": "这次没找到可以发的图片。可以换个关键词再试试。",
         "search_unavailable": media.image_search_unavailable(job["site"]),
+        "search_filtered": "本轮 Pixiv 搜索未找到符合条件的作品。",
+        "search_invalid": "搜图筛选参数有误。",
+        "search_restricted": "Pixiv 受限分级暂不可用。",
         "interrupted": "刚才的搜图中断了，可以重新搜一次。",
         "sending": "图片正在发送，稍后可以查一下。",
         "sent": f"这批 {sent} 张图已经发给你了。",
         "send_failed": f"这批图没发出去，{counts['pass']} 张通过的图还在。可以稍后再试。",
         "uncertain": "QQ 没有确认收到这批图。为避免重复发送，请先看看聊天记录里有没有。",
     }[state]
+    if state in ("search_invalid", "search_restricted") and job["items"]:
+        text = job["items"][0].get("reason") or text
     if state == "no_images" and job["site"]:
         text = f"这次在 {job['site']} 没找到能发的图片。可以换关键词，或告诉我可以看看其他网站。"
     if notes:
@@ -677,7 +704,13 @@ async def handle_turn(view, scoped, delivery_scope, send_batch, receipt, request
             site = site or sources.requested_site(arg)
         elif selection:
             site = site or selection.site
-        job, created = store.create(scoped, event, arg[:180], wanted, site=site)
+        query_limit = 180
+        if action == "search" and site == "pixiv.net":
+            query_limit = 300
+            if len(arg) > query_limit:
+                await receipt("Pixiv 搜图关键词和筛选条件合计请控制在 300 字内。", [])
+                return
+        job, created = store.create(scoped, event, arg[:query_limit], wanted, site=site)
         if created:
             set_usage_context(view.user_id, view.group_id, "group" if view.is_group else "private")
             events.record_image(job, "working", [])

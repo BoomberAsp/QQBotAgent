@@ -367,6 +367,9 @@ def record_image(job, state, items, *, conn=None, context=None):
         label = {"working": "搜图处理中", "ready": "已选图，等待发送",
                  "no_images": "本次没有选定可发送的图片", "interrupted": "搜图已中断",
                  "search_unavailable": "图片搜索服务异常，暂未取得可用候选",
+                 "search_filtered": "本轮 Pixiv 搜索未找到符合条件的作品",
+                 "search_invalid": "图片搜索筛选参数有误",
+                 "search_restricted": "Pixiv 受限分级暂不可用",
                  "send_failed": "发送失败", "uncertain": "QQ 尚未确认是否送达"}[state]
         summary = f"{label}。主题 {clean(job['query'], 90)}。"
         if items:

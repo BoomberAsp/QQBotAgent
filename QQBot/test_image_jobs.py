@@ -68,6 +68,7 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
             image.save(raw, format="PNG")
             return raw.getvalue(), "image/png", url
 
+        self.real_search = image_jobs.media._search_images
         self.stack.enter_context(patch.object(image_jobs.media, "_search_images", side_effect=search))
         self.stack.enter_context(patch.object(image_jobs, "download", side_effect=download))
         self.moderate = self.stack.enter_context(patch.object(
@@ -620,6 +621,58 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job["items"][0]["http_status"], 403)
         self.assertEqual([item["route"] for item in job["items"]], ["direct"] * 3)
         self.select.assert_not_awaited()
+
+    async def test_pixiv_command_and_natural_request_preserve_filters_through_review(self):
+        from agent import pixiv_search
+
+        pid = "103"
+        fixture = pixiv_search.Results([{
+            "title": "向日葵", "url": f"https://www.pixiv.net/artworks/{pid}",
+            "img_src": f"https://i.pximg.net/{pid}_p0.png",
+            "pixiv": {"id": pid, "rating": "all-ages", "likes": 120, "bookmarks": 80},
+        }], 1, 0, "candidate_bookmarks")
+        data = io.BytesIO()
+        Image.new("RGB", (10, 10), "yellow").save(data, "PNG")
+        download = AsyncMock(return_value=(data.getvalue(), "image/png", fixture.entries[0]["img_src"]))
+
+        # The setup's generic search stub is replaced with the actual search router.
+        with (patch.object(image_jobs.media, "_search_images", self.real_search),
+              patch.object(pixiv_search, "search", AsyncMock(return_value=fixture)) as upstream,
+              patch.object(image_jobs, "download", download)):
+            await self.send("/搜图 1 site:pixiv.net 向日葵 --days 30 --min-likes 100 --sort popular", "pixiv-cli")
+            sender = SimpleNamespace(supports_keyboard=False, send_group_reply_image=AsyncMock(return_value="sent"))
+            await self.group_send(sender, "来一张 Pixiv 上近 30 天发布、至少 100 点赞、按热度排序的全年龄向日葵插画",
+                                  "pixiv-natural")
+        self.assertEqual(upstream.await_count, 2)
+        first, second = upstream.await_args_list
+        self.assertEqual(first.args, second.args)
+        self.assertEqual(first.args[0], "向日葵")
+        self.assertEqual(first.args[1].min_likes, 100)
+        self.assertEqual(first.args[1].sort, "popular")
+        self.assertEqual(self.moderate.await_count, 2)
+        self.sender.send_media_confirmed.assert_awaited_once()
+        sender.send_group_reply_image.assert_awaited_once()
+        self.assertEqual({job["state"] for job in store.audit()}, {"sent"})
+        self.assertEqual([job["items"][0]["pixiv"]["likes"] for job in store.audit()], [120, 120])
+
+    async def test_pixiv_job_distinguishes_no_match_and_age_access_from_outage(self):
+        from agent import pixiv_search
+
+        responses = [pixiv_search.Results([], 4, 0, "pixiv_order"),
+                     pixiv_search.RestrictedSearch("Pixiv 账号权限未确认"),
+                     pixiv_search.Unavailable("http_429")]
+        with (patch.object(image_jobs.media, "_search_images", self.real_search),
+              patch.object(pixiv_search, "search", AsyncMock(side_effect=responses))):
+            for index, (flag, expected) in enumerate((
+                ("--min-likes 100", "符合条件"),
+                ("--rating r18", "账号权限"),
+                ("--min-bookmarks 100", "搜索服务暂时异常"),
+            )):
+                await self.send(f"/搜图 site:pixiv.net 主题 {flag}", f"pixiv-status-{index}")
+                self.assertIn(expected, self.receipt.await_args.args[0])
+        self.assertEqual({job["state"] for job in store.audit()},
+                         {"search_filtered", "search_restricted", "search_unavailable"})
+        self.moderate.assert_not_awaited()
 
     async def test_private_site_search_reports_no_images_and_retains_scope_in_status(self):
         search = AsyncMock(return_value="该站没有可用候选。")

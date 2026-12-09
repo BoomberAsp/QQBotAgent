@@ -7618,10 +7618,21 @@ _tool_registry.register(
     "返回图片及来源页的候选编号。用户要求发图时把编号交给 fetch_image。"
     "也可以用来源页编号调用 discover_images。候选经内容审核和选图后才能投递。"
     "搜索服务异常时说明本轮暂未查到，指定网站的收录情况仍未确认。"
-    "指定网站正常搜索但没有可用候选时，说明本轮结果，再询问用户是否扩大范围。",
-    {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"},
-                                     "site": {"type": "string", "description": "用户指定的来源域名，例如 pixiv.net"}},
-     "required": ["query"]},
+    "Pixiv 支持 filters。最近天数与起止日期二选一，点赞和收藏是独立门槛。"
+    "用户指定筛选条件时应保留，筛选无结果或分级不可用时如实说明。",
+    {"type": "object", "properties": {
+        "query": {"type": "string"}, "limit": {"type": "integer"},
+        "site": {"type": "string", "description": "用户指定的来源域名，例如 pixiv.net"},
+        "filters": {"type": "object", "additionalProperties": False, "properties": {
+            "days": {"type": "integer", "minimum": 1, "maximum": 3650},
+            "start_date": {"type": "string", "description": "YYYY-MM-DD，含当天"},
+            "end_date": {"type": "string", "description": "YYYY-MM-DD，含当天"},
+            "sort": {"type": "string", "enum": ["latest", "oldest", "popular", "likes", "bookmarks"]},
+            "min_likes": {"type": "integer", "minimum": 0},
+            "min_bookmarks": {"type": "integer", "minimum": 0},
+            "rating": {"type": "string", "enum": ["all-ages", "r18", "r18g"]},
+        }},
+    }, "required": ["query"]},
 )
 _tool_registry.register("send_sticker", send_sticker,
     "发送当前人格已批准表情包。use可指定安慰、庆祝、吐槽运气、问候、感谢、惊讶、无语、认输或接梗。"

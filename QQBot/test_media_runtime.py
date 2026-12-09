@@ -105,38 +105,35 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
   self.assertEqual(ledger.candidate_url('other',out[0]['candidate_id']),'')
   self.assertNotIn('image_url',out[1]);deliver.assert_not_awaited()
 
- async def test_search_limits_results_to_requested_site_and_classifies_pixiv_pages(self):
+ async def test_search_uses_native_pixiv_and_only_exposes_scoped_candidate_refs(self):
   page = "https://www.pixiv.net/artworks/12345"
-  embed = "https://embed.pixiv.net/artwork.php?illust_id=12345"
-  direct = "https://i.pximg.net/img-original/another.png"
-  results = [
-   {"url": "https://pinterest.example/post", "img_src": "https://pinterest.example/result.png"},
-   {"url": "https://pixiv.net.example/artworks/12345", "img_src": direct},
-   {"url": page, "img_src": embed, "title": "作品页"},
-   {"url": "https://www.pixiv.net/en/artworks/54321", "img_src": direct, "title": "直链"},
-  ]
-  with patch.object(media, "_image_search_results", return_value=(results, 0)) as upstream:
-   out = json.loads(await media.search_images("向日葵 pixiv", site="pixiv.net"))
-   self.assertEqual(upstream.call_args.args, ("site:pixiv.net 向日葵",))
-   self.assertEqual([(entry["title"], entry["kind"]) for entry in out],
-                    [("直链", "image"), ("作品页", "source_page")])
-   self.assertNotIn("source_url", out[1])
-   self.assertEqual(ledger.candidate_url(self.run.scope, out[1]["candidate_id"]), page)
-   self.assertEqual(ledger.candidate_url(self.run.scope, out[0]["candidate_id"]), direct)
-   self.assertIn("来源必须是公网网站域名", await media.search_images("向日葵", site="https://pixiv.net"))
+  direct = "https://i.pximg.net/img-original/12345_p0.png"
+  stats = {"id": "12345", "rating": "all-ages", "likes": 120, "bookmarks": 66}
+  fixture = media.pixiv_search.Results([{"url": page, "img_src": direct, "title": "作品", "pixiv": stats}],
+                                       8, 0, "pixiv_order")
+  with (patch.object(media.pixiv_search, "search", AsyncMock(return_value=fixture)) as pixiv,
+        patch.object(media, "_image_search_results") as legacy):
+   out = json.loads(await media.search_images("向日葵 pixiv", site="pixiv.net", filters={"min_likes": 100}))
+  legacy.assert_not_called()
+  self.assertEqual(pixiv.await_args.args, ("向日葵", media.pixiv_search.Filters(min_likes=100), 4))
+  self.assertEqual(out[0]["pixiv"]["likes"], 120)
+  self.assertNotIn("image_url", out[0])
+  self.assertNotIn("source_url", out[0])
+  self.assertEqual(ledger.candidate_url(self.run.scope, out[0]["candidate_id"]), direct)
+  self.assertIn("来源必须是公网网站域名", await media.search_images("向日葵", site="https://pixiv.net"))
 
  async def test_search_distinguishes_upstream_errors_from_a_healthy_empty_result(self):
   with patch.object(media, "_image_search_results", return_value=([], 5)):
-   failed = await media.search_images("挽昼", site="pixiv.net")
+   failed = await media.search_images("挽昼", site="photos.example")
   with patch.object(media, "_image_search_results", return_value=([], 0)):
-   empty = await media.search_images("挽昼", site="pixiv.net")
+   empty = await media.search_images("挽昼", site="photos.example")
   self.assertIn("搜索服务暂时异常", failed)
-  self.assertIn("无法确认 pixiv.net", failed)
-  self.assertIn("这次限定 pixiv.net 的搜索没有找到可用候选", empty)
+  self.assertIn("无法确认 photos.example", failed)
+  self.assertIn("这次限定 photos.example 的搜索没有找到可用候选", empty)
   with patch.object(media, "_image_search_results", return_value=([
-      {"url": "https://www.pixiv.net/artworks/123", "img_src": "https://i.pximg.net/image.png"},
+      {"url": "https://photos.example/artworks/123", "img_src": "https://images.example/image.png"},
   ], 5)):
-   result = json.loads(await media.search_images("挽昼", site="pixiv.net"))
+   result = json.loads(await media.search_images("挽昼", site="photos.example"))
   self.assertEqual(len(result), 1)
 
  async def test_discovery_preserves_scope_on_source_page_redirect(self):
