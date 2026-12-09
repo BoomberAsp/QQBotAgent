@@ -887,6 +887,29 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         await runtime.run_group_turn(ask, self.sender)
         self.assertNotIn("lookup_character_rating", self.calls[-1].tools)
 
+    async def test_group_natural_image_request_only_opens_preview_when_summoned(self):
+        from agent import growth_media
+
+        direct = view(message="generation-direct")
+        direct.text = "帮我画一张雨夜的书店"
+        scope = scope_for(direct)
+        self.store.configure(scope, receive_all=True, mode="natural")
+        quiet = view(message="generation-overheard")
+        quiet.text = direct.text
+        quiet.mentioned = False
+        help_request = view(message="generation-help")
+        help_request.text = "画图功能怎么用"
+        with patch.object(growth_media, "dispatch", new_callable=AsyncMock) as route:
+            await runtime.run_group_turn(quiet, self.sender)
+            await runtime.run_group_turn(help_request, self.sender)
+            text_request = view(message="generation-unrelated-text")
+            text_request.text = "帮我生成一份 Markdown 报告"
+            await runtime.run_group_turn(text_request, self.sender)
+            route.assert_not_awaited()
+            await runtime.run_group_turn(direct, self.sender)
+            route.assert_awaited_once_with(direct, self.sender, self.store, "/生图", direct.text)
+
+
     async def test_group_document_tools_read_current_attachments_and_reject_other_paths(self):
         from hashlib import sha256
 

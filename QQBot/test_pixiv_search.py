@@ -1,13 +1,15 @@
 """Pixiv filtering, pagination and account visibility regressions."""
+import json
 import os
 import unittest
 from datetime import date
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from agent import pixiv_search as pixiv
+from lib import pixiv_browser
 
 
 def artwork(pid, rating=0, published="2026-11-24T23:15:00+09:00", **extra):
@@ -95,9 +97,11 @@ class PixivSearchTests(unittest.IsolatedAsyncioTestCase):
         app.router.add_get("/ajax/search/artworks/{keyword}", denied)
         async with TestServer(app) as server:
             with (patch.object(pixiv, "_ORIGIN", str(server.make_url("/")).rstrip("/")),
-                  patch.dict(os.environ, PIXIV_PHPSESSID="fixture", MEDIA_DOWNLOAD_PROXY="")):
+                  patch.dict(os.environ, PIXIV_PHPSESSID="fixture", MEDIA_DOWNLOAD_PROXY="", PIXIV_BROWSER="ruyipage"),
+                  patch.object(pixiv_browser.Session, "get", new_callable=AsyncMock) as browser):
                 with self.assertRaises(pixiv.RestrictedSearch):
                     await pixiv.search("测试", pixiv.Filters(rating="r18"), 1)
+                browser.assert_not_awaited()
         self.assertEqual(requests, [("r18", "fixture")])
 
     async def test_browser_challenge_is_reported_separately_from_age_denial(self):
@@ -108,7 +112,7 @@ class PixivSearchTests(unittest.IsolatedAsyncioTestCase):
         app.router.add_get("/ajax/search/artworks/{keyword}", challenge)
         async with TestServer(app) as server:
             with (patch.object(pixiv, "_ORIGIN", str(server.make_url("/")).rstrip("/")),
-                  patch.dict(os.environ, PIXIV_PHPSESSID="fixture", MEDIA_DOWNLOAD_PROXY="")):
+                  patch.dict(os.environ, PIXIV_PHPSESSID="fixture", MEDIA_DOWNLOAD_PROXY="", PIXIV_BROWSER="off")):
                 with self.assertRaisesRegex(pixiv.RestrictedSearch, "要求浏览器验证"):
                     await pixiv.search("测试", pixiv.Filters(rating="r18"), 1)
                 with self.assertRaisesRegex(pixiv.Unavailable, "browser_challenge"):
@@ -122,3 +126,71 @@ class PixivSearchTests(unittest.IsolatedAsyncioTestCase):
             result = await pixiv.search("测试", pixiv.Filters(rating="r18g"), 1)
         self.assertEqual([entry["pixiv"]["rating"] for entry in result.entries], ["r18g"])
         self.assertEqual(api.await_args_list[1].args[1], "/ajax/illust/2")
+
+
+    async def test_browser_fallback_reuses_authorized_session_for_search_and_details(self):
+        received = []
+        proxy = "http://127.0.0.1:1081"
+        upstream = AsyncMock(side_effect=pixiv.Unavailable("browser_challenge"))
+
+        async def provide(browser, path, params):
+            received.append((browser, path, params))
+            browser.active = True
+            if path.startswith("/ajax/search/"):
+                body = {"illustManga": {"data": [artwork(42, rating=1)], "total": 1}}
+            else:
+                body = artwork(42, rating=1, likeCount=18)
+            return json.dumps({"error": False, "body": body})
+
+        with (patch.dict(os.environ, PIXIV_PHPSESSID="fixture", PIXIV_BROWSER="ruyipage",
+                         MEDIA_DOWNLOAD_PROXY=proxy),
+              patch.object(pixiv, "_get", upstream),
+              patch.object(pixiv_browser.Session, "get", provide)):
+            result = await pixiv.search("测试", pixiv.Filters(rating="r18"), 1)
+        upstream.assert_awaited_once()
+        listing, details = received
+        self.assertIs(listing[0], details[0])
+        self.assertEqual(listing[0]._config, {"cookie": "fixture", "proxy": proxy})
+        self.assertEqual(listing[2]["mode"], "r18")
+        self.assertEqual(details[1:], ("/ajax/illust/42", {"full": 1}))
+        self.assertEqual(result.entries[0]["pixiv"]["id"], "42")
+
+    async def test_repeated_verification_and_login_redirect_stay_distinct(self):
+        for code, message in (
+                ("browser_challenge", "要求浏览器验证"),
+                ("browser_timeout", "浏览器验证超时"),
+                ("login_required", "未授予本轮分级搜索权限")):
+            with (self.subTest(code=code),
+                  patch.dict(os.environ, PIXIV_PHPSESSID="fixture", PIXIV_BROWSER="ruyipage",
+                             MEDIA_DOWNLOAD_PROXY=""),
+                  patch.object(pixiv, "_get", side_effect=pixiv.Unavailable("browser_challenge")),
+                  patch.object(pixiv_browser.Session, "get", side_effect=pixiv_browser.BrowserError(code))):
+                with self.assertRaisesRegex(pixiv.RestrictedSearch, message):
+                    await pixiv.search("测试", pixiv.Filters(rating="r18"), 1)
+
+
+class PixivBrowserTests(unittest.TestCase):
+    def test_browser_setting_inherits_web_fetch_and_can_be_disabled(self):
+        with patch.dict(os.environ, {"WEB_FETCH_BROWSER": "ruyipage"}, clear=True):
+            self.assertTrue(pixiv_browser.enabled())
+            with patch.dict(os.environ, PIXIV_BROWSER="off"):
+                self.assertFalse(pixiv_browser.enabled())
+
+    def test_accepts_only_the_requested_pixiv_ajax_result(self):
+        page = Mock()
+        request = {"path": "/ajax/search/artworks/%E6%B5%8B%E8%AF%95", "query": "mode=r18"}
+        url = pixiv_browser.ORIGIN + request["path"] + "?" + request["query"]
+        page.url = url
+        page.run_js.return_value = {"url": url, "text": '{"error":false,"body":{}}'}
+        self.assertEqual(pixiv_browser._request(page, request), {"text": '{"error":false,"body":{}}'})
+        page.get.assert_called_once_with(url, wait="interactive", timeout=6)
+        for target, reason in (
+                (url.replace("mode=r18", "mode=safe"), "invalid_response"),
+                (url.replace("www.pixiv.net", "example.com"), "invalid_response"),
+                ("https://accounts.pixiv.net/login", "login_required"),
+                ("about:neterror?e=proxyConnectFailure", "browser_network")):
+            with self.subTest(target=target):
+                page.url = target
+                page.run_js.return_value["url"] = target
+                with self.assertRaisesRegex(pixiv_browser.BrowserError, reason):
+                    pixiv_browser._request(page, request)

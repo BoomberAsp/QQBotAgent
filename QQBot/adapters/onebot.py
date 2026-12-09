@@ -321,7 +321,8 @@ class OneBotAttachmentResolver:
                 or data.get("title") or data.get("file") or "file")
         path, error = await _download_and_save_file(data.get("url", ""), name,
                                                     bot=self._bot, file_id=data.get("file_id", ""))
-        return Attachment(kind="file", path=path or "", name=name, error=error or "", quoted=quoted)
+        return Attachment(kind="file", path=path or "", name=name, error=error or "",
+                          quoted=quoted, explicit_quote=quoted)
 
     async def resolve(self, view: InboundMessage) -> list[Attachment]:
         out: list[Attachment] = []
@@ -356,7 +357,7 @@ class OneBotAttachmentResolver:
                 saved_path, error = await _download_and_save_file(
                     seg.data.get("url", ""), f"image-{file_id}", bot=self._bot, file_id=file_id)
                 out.append(Attachment(kind="image", path=saved_path or "", name=f"image-{file_id}",
-                                      error=error or "", quoted=True))
+                                      error=error or "", quoted=True, explicit_quote=True))
         return out
 
 

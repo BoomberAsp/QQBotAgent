@@ -29,6 +29,7 @@ BUSINESS = {
     "rejected": "未执行",
     "failed": "执行失败",
     "superseded": "已被新预览替换",
+    "cancelled": "已取消",
 }
 DELIVERY = {
     "not_sent": "尚未确认发送",

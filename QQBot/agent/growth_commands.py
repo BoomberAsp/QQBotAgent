@@ -37,16 +37,22 @@ async def recruit(view, sender, store, pool, up, count, *, confirm=False, token=
             from tools.name_resolver import get_resolver
             up = get_resolver().resolve_character(up) or up
         banner = await asyncio.to_thread(growth_gacha.snapshot, store, pool, up)
+        if not confirm:
+            store.identity(view)
+            try:
+                record = growth.draw(store, scope, actor, order, banner, count, expected=expected)
+            except growth.DrawQuoteRequired:
+                confirm = True
         if confirm:
-            ident, cost, balance = growth.offer(store, scope, actor, banner, count)
+            ident, cost, balance = growth.offer(store, scope, actor, banner, count, replaced=token if expected else "")
             command = f"/确认抽卡 {ident}"
             title = f"{banner.pool} · {count} 抽"
+            if expected:
+                title += " · 请确认新报价"
             lines = [f"需 {cost} 群币，当前 {balance} 群币", f"UP {banner.up}" if banner.up else "", command]
             handle = receipts.get_handle(store, scope, actor, "draw", "offer:" + ident)
             reply = GroupReply(title, [line for line in lines if line], [[Btn("确认抽卡", command, reply=True)]])
             return await receipts.send(store, handle, reply, sender)
-        store.identity(view)
-        record = growth.draw(store, scope, actor, order, banner, count, expected=expected)
     try:
         await asyncio.to_thread(collection.inventory, store, store.resolve(actor)["canonical"])
     except (OSError, ValueError):

@@ -65,4 +65,41 @@ class GroupAdminTests(unittest.TestCase):
   self.service.migrate(entries[0]['id'],'','web',None,True)
   self.assertEqual(self.service.legacy(root)[0]['status'],'ignored')
 
+def test_webui_group_growth_policy_routes(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from webui import group_admin, main
+
+    store = GroupStore(tmp_path / "groups")
+    groups = GroupService(store, PM)
+    scope = key("qq_official", "bot", "group", "g")
+    store.group(scope)
+    monkeypatch.setattr(group_admin, "service", lambda: groups)
+    monkeypatch.setattr(main.auth, "require_setup", lambda: False)
+    monkeypatch.setattr(main.auth, "is_authenticated", lambda req: req.headers.get("x-test-admin") == "yes")
+    monkeypatch.setattr(main.audit, "log_action", lambda *args, **kwargs: None)
+    client = TestClient(main.app)
+    admin = {"X-Test-Admin": "yes", "X-Admin-Write": "1", "If-Match": "0"}
+    path = f"/api/groups/{groups.gid(scope)}/growth"
+
+    assert client.get(path).status_code == 401
+    page = client.get("/groups", headers=admin)
+    assert page.status_code == 200
+    assert all(html_id in page.text for html_id in ["growth-form", "growth-milestones", "growth-global-form"])
+    assert client.get(path, headers=admin).json()["daily_reward_max"] == 33
+    data = {"limits": {"member_daily": 2, "group_daily": 9},
+            "rewards": {"checkin": 5, "first": 2, "milestones": [[3, 3]]}}
+    assert client.put(path, headers={**admin, "Origin": "https://other.invalid"}, json=data).status_code == 403
+    bad = {"rewards": {"checkin": 5, "first": 2, "milestones": [[3, 1], [3, 2]]}}
+    assert client.put(path, headers=admin, json=bad).status_code == 400
+    result = client.put(path, headers=admin, json=data)
+    assert result.status_code == 200, result.text
+    assert result.json()["limits"] == data["limits"]
+    assert result.json()["scheduled"]["rewards"] == data["rewards"]
+    assert client.put(path, headers=admin, json=data).status_code == 409
+    global_path = "/api/groups/growth-limits"
+    caps = {"account_daily": 4, "concurrency": 5}
+    assert client.put(global_path, headers=admin, json=caps).json()["values"] == caps
+    assert client.get(path, headers=admin).json()["effective_member_daily"] == 2
+
+
 if __name__=='__main__':unittest.main()

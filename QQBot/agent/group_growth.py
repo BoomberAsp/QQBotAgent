@@ -3,9 +3,8 @@ import json
 import secrets
 import time
 from contextvars import ContextVar
-from datetime import datetime, timedelta, timezone
 
-from . import growth_receipts as receipts
+from . import growth_policy, growth_receipts as receipts
 from .group_state import identity_for, scope_for
 
 current_award = ContextVar("group_growth_award", default="")
@@ -17,9 +16,8 @@ def take_notice():
     return text
 
 
-LOCAL_TIME = timezone(timedelta(hours=8))
-TURN_REWARDS = {1: 5, 5: 3, 15: 5, 30: 10}
-PRICES = {"常规招募": 1, "几率up招募": 1, "神秘招募": 3, "银河招募": 5}
+LOCAL_TIME = growth_policy.LOCAL_TIME
+PRICES = growth_policy.DRAW_PRICES
 LEVELS = ((0, "初识"), (30, "相识"), (80, "熟悉"), (180, "默契"))
 BADGES = {
     "checkin": ("初次报到", "首次群签到"),
@@ -107,7 +105,7 @@ def init(db):
     );
     CREATE TABLE IF NOT EXISTS growth_media_offers (
         id TEXT PRIMARY KEY, scope TEXT, actor TEXT, item TEXT, slot INTEGER,
-        prompt TEXT, expires REAL
+        prompt TEXT, expires REAL, reference TEXT NOT NULL DEFAULT ''
     );
     CREATE TABLE IF NOT EXISTS growth_media (
         id TEXT PRIMARY KEY, scope TEXT, actor TEXT, owner TEXT, day TEXT,
@@ -117,6 +115,7 @@ def init(db):
     CREATE INDEX IF NOT EXISTS growth_media_owner_day ON growth_media(owner, day, state);
     """)
     receipts.init(db)
+    growth_policy.init(db)
     db.execute("BEGIN IMMEDIATE")
     members = {row[1] for row in db.execute("PRAGMA table_info(growth_members)")}
     if "layout_version" not in members:
@@ -125,6 +124,8 @@ def init(db):
         db.execute("ALTER TABLE growth_members ADD COLUMN profile_cache_min INTEGER NOT NULL DEFAULT 0")
     if "layout_version" not in {row[1] for row in db.execute("PRAGMA table_info(growth_edits)")}:
         db.execute("ALTER TABLE growth_edits ADD COLUMN layout_version INTEGER NOT NULL DEFAULT 0")
+    if "reference" not in {row[1] for row in db.execute("PRAGMA table_info(growth_media_offers)")}:
+        db.execute("ALTER TABLE growth_media_offers ADD COLUMN reference TEXT NOT NULL DEFAULT ''")
     db.commit()
 
 
@@ -187,7 +188,7 @@ def reward(store, view, kind, *, when=None):
     """Return this event's award. Validate settings and write each award exactly once."""
     scope, actor = scope_for(view), identity_for(view)
     when = time.time() if when is None else when
-    day = datetime.fromtimestamp(when, LOCAL_TIME).date().isoformat()
+    day = str(growth_policy.day_at(when))
     if kind not in {"interaction", "checkin"}:
         raise ValueError("未知养成事件")
     if not view.message_id or view.author_is_bot or view.user_id == view.self_id:
@@ -213,17 +214,23 @@ def reward(store, view, kind, *, when=None):
         turns, xp_turns = row["turns"], row["xp_turns"]
         coin_checkin, xp_checkin = row["coin_checkin"], row["xp_checkin"]
         coins, exp = 0, 0
+        rewards = growth_policy.rewards_for(db, scope, day)
         if kind == "checkin":
+            if not feature.get("bond") and not (feature.get("wallet") and rewards["checkin"]):
+                receipts.record(db, scope, actor, kind, view.message_id, "rejected",
+                                {"原因": "本群签到奖励暂未启用"}, when=when)
+                return {}
             if feature.get("wallet") and not coin_checkin:
-                coins, coin_checkin = 10, 1
+                coins, coin_checkin = rewards["checkin"], 1
             if feature.get("bond") and not xp_checkin:
                 exp, xp_checkin = 5, 1
             if coins or exp:
                 _badge(db, scope, actor, "checkin", when, view.message_id)
         else:
-            if feature.get("wallet") and turns < max(TURN_REWARDS):
+            turn_rewards = {1: rewards["first"], **dict(rewards["milestones"])}
+            if feature.get("wallet") and turns < max(turn_rewards):
                 turns += 1
-                coins = TURN_REWARDS.get(turns, 0)
+                coins = turn_rewards.get(turns, 0)
             if feature.get("bond") and xp_turns < 3:
                 xp_turns += 1
                 exp = 3
@@ -281,15 +288,21 @@ def _allow_draw(config):
         raise ValueError("收藏抽卡需要本群开启群币")
 
 
-def offer(store, scope, actor, snapshot, count):
+def offer(store, scope, actor, snapshot, count, *, replaced=""):
     now = time.time()
     token = secrets.token_urlsafe(12)
     if count not in {1, 10}:
         raise ValueError("请选择单抽或十连")
-    cost = PRICES[snapshot.pool] * count
     with store.db() as db:
-        _allow_draw(_config(db, scope))
+        db.execute("BEGIN IMMEDIATE")
+        config = _config(db, scope)
+        _allow_draw(config)
+        cost = growth_policy.group_prices(config)["draw"][snapshot.pool] * count
         balance = _member(db, scope, actor)["balance"]
+        if replaced and db.execute("DELETE FROM growth_draw_offers WHERE token=? AND scope=? AND actor=?",
+                                   (replaced, scope, actor)).rowcount:
+            receipts.record(db, scope, actor, "draw", "offer:" + replaced, "superseded",
+                            {"原因": "价格或卡池已更新"})
         db.execute("DELETE FROM growth_draw_offers WHERE expires<?", (now - 86400,))
         db.execute("INSERT INTO growth_draw_offers VALUES (?,?,?,?,?,?,?,?,?)",
                    (token, scope, actor, snapshot.pool, snapshot.up, count, cost, snapshot.version, now + 600))
@@ -316,10 +329,13 @@ def confirm_offer(store, scope, actor, token):
     return dict(row)
 
 
+class DrawQuoteRequired(ValueError):
+    pass
+
+
 def draw(store, scope, actor, order_id, snapshot, count, *, expected=None):
     if count not in {1, 10}:
         raise ValueError("请选择单抽或十连")
-    cost = PRICES[snapshot.pool] * count
     now = time.time()
     with store.db() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -328,9 +344,14 @@ def draw(store, scope, actor, order_id, snapshot, count, *, expected=None):
             if row["actor"] != actor:
                 raise ValueError("抽卡记录不属于当前成员")
             return dict(row)
-        _allow_draw(_config(db, scope))
+        config = _config(db, scope)
+        _allow_draw(config)
+        unit_price = growth_policy.group_prices(config)["draw"][snapshot.pool]
+        cost = unit_price * count
         if expected and (cost, snapshot.version) != (expected["cost"], expected["version"]):
-            raise ValueError("价格或卡池已更新，请重新发起抽卡")
+            raise DrawQuoteRequired("价格或卡池已更新，请确认新报价")
+        if not expected and unit_price != PRICES[snapshot.pool]:
+            raise DrawQuoteRequired("本群使用自定义价格，请先确认报价")
         if _member(db, scope, actor)["balance"] < cost:
             raise ValueError(f"本次需要 {cost} 群币，当前余额不足")
         result = snapshot.draw(count)

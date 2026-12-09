@@ -39,11 +39,12 @@ GROWTH_COMMANDS = (
  GroupCommand('/收藏','any','[分类 页码 星级] 或 [藏品名称 立绘槽位]'),
  GroupCommand('/收藏编辑','any','<藏品名称> <槽位> <改名|封面|删除> [名称]'),
  GroupCommand('/群商店','any','查看媒体配额和价格'),
- GroupCommand('/兑换生图','any','确认'),
+ GroupCommand('/兑换生图','any','[确认 报价编号]，兑换一次生图配额'),
  GroupCommand('/生图','any','<描述>，使用追加生图配额'),
  GroupCommand('/立绘生成','any','<藏品名称> <参考槽位> <场景>'),
  GroupCommand('/立绘改词','any','<预览编号> <新提示词>'),
  GroupCommand('/确认生图','any','<预览编号>，使用追加配额'),
+ GroupCommand('/取消生图','any','<预览编号>，取消待确认生图'),
  GroupCommand('/立绘结果','any','<作业编号>'),
  GroupCommand('/保存立绘','any','<作业编号> [槽位]，可先查看槽位'),
 )
@@ -203,7 +204,7 @@ async def dispatch(view,sender,role,store):
             else:
                 await reply.send(sender)
         return True
-    if cmd.name in {'/群商店', '/兑换生图', '/生图', '/立绘生成', '/立绘改词', '/确认生图', '/立绘结果', '/保存立绘'}:
+    if cmd.name in {'/群商店', '/兑换生图', '/生图', '/立绘生成', '/立绘改词', '/确认生图', '/取消生图', '/立绘结果', '/保存立绘'}:
         from . import growth_media
         try:
             await growth_media.dispatch(view, sender, store, cmd.name, rest)

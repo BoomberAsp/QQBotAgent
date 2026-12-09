@@ -438,7 +438,7 @@ class _Quoted:
     attachments: list = field(default_factory=list)
     author_name: str = ""
     author_id: str = ""
-    document_urls: frozenset[str] = frozenset()
+    selected_urls: frozenset[str] = frozenset()
 
 
 def _scene_ext(event: QQMessageEvent) -> dict[str, str]:
@@ -494,7 +494,7 @@ def _quoted_message(event: QQMessageEvent) -> _Quoted:
                 seen.add(url)
                 attachments.append(att)
 
-    # Group documents require a direct quote, independently of the image fallbacks above.
+    # Documents and reference images require the exact quote, separate from ordinary vision fallbacks.
     document_source = None
     if getattr(event, "message_type", None) == 103:
         if ref_idx:
@@ -505,7 +505,7 @@ def _quoted_message(event: QQMessageEvent) -> _Quoted:
                 document_source = reply
         elif reply is not None or len(elements) == 1:
             document_source = reply if reply is not None else elements[0]
-    document_urls = frozenset(att.url for att in (getattr(document_source, "attachments", None) or ()) if att.url)
+    selected_urls = frozenset(att.url for att in (getattr(document_source, "attachments", None) or ()) if att.url)
 
     author = getattr(target, "author", None)
     # Attribute a quote only when all exposed media belongs to its selected message.
@@ -519,7 +519,7 @@ def _quoted_message(event: QQMessageEvent) -> _Quoted:
         attachments=attachments,
         author_name=(getattr(author, "username", "") or "").strip(),
         author_id=author_id,
-        document_urls=document_urls,
+        selected_urls=selected_urls,
     )
 
 
@@ -666,7 +666,7 @@ class QQOfficialAttachmentResolver:
                 continue
             seen.add(url)
             kind, name = _classify_attachment(att, url)
-            if view.is_group and quoted and kind == "file" and url not in self._quoted.document_urls:
+            if view.is_group and quoted and kind == "file" and url not in self._quoted.selected_urls:
                 continue
             saved_path, error = await _download_and_save_file(url, name, bot=None)
             if error:
@@ -674,7 +674,8 @@ class QQOfficialAttachmentResolver:
                     f"[qq_official] attachment download failed "
                     f"({'quoted ' if quoted else ''}{kind} {name!r}): {error}")
             out.append(Attachment(kind=kind, path=saved_path or "",
-                                  name=name, error=error or "", quoted=quoted))
+                                  name=name, error=error or "", quoted=quoted,
+                                  explicit_quote=quoted and url in self._quoted.selected_urls))
         return out
 
 

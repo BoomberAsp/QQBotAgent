@@ -9,13 +9,19 @@ from urllib.parse import quote, urlsplit
 
 import aiohttp
 
+from lib import pixiv_browser
 from lib.media_download import _configured_proxy, validate_url
 
-_ORIGIN = "https://www.pixiv.net"
+_ORIGIN = pixiv_browser.ORIGIN
 RESTRICTED_EMPTY = "Pixiv 本轮未返回受限作品。请确认账号已通过年龄要求并允许显示所选分级。"
 _BROWSER_CHALLENGE_NOTICE = "Pixiv 对当前登录请求要求浏览器验证，暂时无法确认账号的分级查看权限"
+_BROWSER_NOTICES = {
+    "browser_challenge": _BROWSER_CHALLENGE_NOTICE,
+    "browser_unavailable": "Pixiv 要求浏览器验证，但当前浏览器回退不可用",
+    "browser_network": "Pixiv 要求浏览器验证，但当前浏览器未能连接到 Pixiv",
+    "browser_timeout": "Pixiv 浏览器验证超时，暂时无法确认账号的分级查看权限",
+}
 _TOKYO = timezone(timedelta(hours=9))
-_MAX_BYTES = 2 * 1024 * 1024
 _MAX_PAGES = 3
 _MAX_DETAILS = 12
 _SLOTS = asyncio.Semaphore(3)
@@ -171,8 +177,12 @@ async def _get(session, path, params, proxy):
             data = bytearray()
             async for chunk in response.content.iter_chunked(64 * 1024):
                 data.extend(chunk)
-                if len(data) > _MAX_BYTES:
+                if len(data) > pixiv_browser.MAX_BYTES:
                     raise Unavailable("response_too_large")
+    return _parse_body(data)
+
+
+def _parse_body(data):
     try:
         result = json.loads(data)
         if result["error"] is not False or not isinstance(result["body"], dict):
@@ -262,16 +272,31 @@ async def search(keyword, filters, limit):
     items, seen, scanned, missing = [], set(), 0, 0
     path = "/ajax/search/artworks/" + quote(keyword, safe="")
     proxy = _configured_proxy()
+    browser = pixiv_browser.Session(cookie if "Cookie" in headers else "", proxy)
+    browser_enabled = pixiv_browser.enabled()
     request_errors = (Unavailable, aiohttp.ClientError, OSError, TimeoutError)
+
+    async def get(path, params):
+        if not browser.active:
+            try:
+                return await _get(session, path, params, proxy)
+            except Unavailable as error:
+                if not browser_enabled or str(error) != "browser_challenge":
+                    raise
+        try:
+            return _parse_body(await browser.get(path, params))
+        except pixiv_browser.BrowserError as error:
+            raise Unavailable(str(error)) from error
+
     async with asyncio.timeout(35):
         async with aiohttp.ClientSession(headers=headers, trust_env=False, cookie_jar=aiohttp.DummyCookieJar(),
-                                         timeout=aiohttp.ClientTimeout(total=8)) as session:
+                                         timeout=aiohttp.ClientTimeout(total=8)) as session, browser:
             for page in range(1, _MAX_PAGES + 1):
                 try:
-                    body = await _get(session, path, params | {"p": page}, proxy)
+                    body = await get(path, params | {"p": page})
                 except Unavailable as error:
-                    if filters.rating != "all-ages" and str(error) == "browser_challenge":
-                        raise RestrictedSearch(_BROWSER_CHALLENGE_NOTICE) from error
+                    if filters.rating != "all-ages" and str(error) in _BROWSER_NOTICES:
+                        raise RestrictedSearch(_BROWSER_NOTICES[str(error)]) from error
                     if filters.rating != "all-ages" and str(error) in {"http_401", "http_403", "api_rejected", "login_required"}:
                         raise RestrictedSearch("Pixiv 未授予本轮分级搜索权限，请检查登录和年龄显示设置") from error
                     raise
@@ -296,17 +321,20 @@ async def search(keyword, filters, limit):
                     break
             ranked = []
             denied = 0
-            challenged = False
+            browser_error = ""
             for offset in range(0, min(len(items), _MAX_DETAILS), 3):
                 batch = items[offset:offset + 3]
-                details = await asyncio.gather(*(_get(session, "/ajax/illust/" + item["id"], {"full": 1}, proxy)
-                                                   for item in batch), return_exceptions=True)
+                details = await asyncio.gather(
+                    *(get("/ajax/illust/" + item["id"], {"full": 1}) for item in batch),
+                    return_exceptions=True,
+                )
                 for item, detail in zip(batch, details):
                     if isinstance(detail, request_errors):
                         missing += 1
                         if isinstance(detail, Unavailable):
-                            denied += str(detail) in {"http_401", "http_403", "login_required"}
-                            challenged |= str(detail) == "browser_challenge"
+                            denied += str(detail) in {"http_401", "http_403", "login_required", "api_rejected"}
+                            if str(detail) in _BROWSER_NOTICES:
+                                browser_error = str(detail)
                         continue
                     if isinstance(detail, BaseException):
                         raise detail
@@ -328,8 +356,8 @@ async def search(keyword, filters, limit):
                 if not local_sort and len(ranked) >= limit:
                     break
     if not ranked and filters.rating != "all-ages":
-        if challenged:
-            raise RestrictedSearch(_BROWSER_CHALLENGE_NOTICE)
+        if browser_error:
+            raise RestrictedSearch(_BROWSER_NOTICES[browser_error])
         if denied:
             raise RestrictedSearch("Pixiv 未返回当前账号可查看的作品详情，请检查登录和年龄显示设置")
     if local_sort:

@@ -117,10 +117,11 @@ def test_extra_quota_refunded_once_on_failure_and_disabled_group_cannot_purchase
     with store.db() as db:
         growth.observe_member(db, scope, actor, view.sender_name)
         growth._wallet(db, scope, actor, "test-funding", "test", 40, WHEN)
-        db.execute("INSERT INTO growth_media_offers VALUES (?,?,?,?,?,?,?)",
+        db.execute("INSERT INTO growth_media_offers (id,scope,actor,item,slot,prompt,expires) VALUES (?,?,?,?,?,?,?)",
                    ("offer", scope, actor, "art", 0, "雨夜", 4102444800))
-    assert growth_media._charge(store, scope, actor, "purchase") == 1
-    assert growth_media._charge(store, scope, actor, "purchase") == 1
+    token, _, _ = growth_media._quota_offer(store, scope, actor)
+    assert growth_media._charge(store, scope, actor, token) == 1
+    assert growth_media._charge(store, scope, actor, token) == 1
     assert growth.profile(store, scope, actor)["balance"] == 5
     offer = growth_media._offer_for(store, scope, actor, "offer")
     job, fresh = growth_media._reserve(store, scope, actor, offer, actor)
@@ -162,10 +163,11 @@ async def test_img2img_success_is_recoverable_and_saves_achievement(group, monke
     with store.db() as db:
         growth.observe_member(db, scope, actor, view.sender_name)
         growth._wallet(db, scope, actor, "fund", "test", 40, WHEN)
-        db.execute("INSERT INTO growth_media_offers VALUES (?,?,?,?,?,?,?)",
+        db.execute("INSERT INTO growth_media_offers (id,scope,actor,item,slot,prompt,expires) VALUES (?,?,?,?,?,?,?)",
                    ("portrait", scope, actor, collection.item_key(card), 0, "雨夜街头", 4102444800))
     growth.draw(store, scope, actor, "pull", snapshot, 1)
-    growth_media._charge(store, scope, actor, "buy")
+    token, _, _ = growth_media._quota_offer(store, scope, actor)
+    growth_media._charge(store, scope, actor, token)
     offer = growth_media._offer_for(store, scope, actor, "portrait")
     job, fresh = growth_media._reserve(store, scope, actor, offer, actor)
     assert fresh
@@ -627,8 +629,11 @@ async def test_publish_receipt_and_quota_purchase_record_unknown_and_confirmed_d
 
     sender.send_group_text.return_value = "sent"
     purchase = replace(view, message_id="buy")
-    await growth_media.dispatch(purchase, sender, store, "/兑换生图", "确认")
-    await growth_media.dispatch(purchase, sender, store, "/兑换生图", "确认")
+    await growth_media.dispatch(purchase, sender, store, "/兑换生图", "")
+    with store.db() as db:
+        quote = db.execute("SELECT id FROM growth_quota_offers").fetchone()[0]
+    await growth_media.dispatch(purchase, sender, store, "/兑换生图", "确认 " + quote)
+    await growth_media.dispatch(purchase, sender, store, "/兑换生图", "确认 " + quote)
     row = growth_receipts.query(store, scope, actor, "兑换配额")[0]
     assert row["业务状态"] == "已完成"
     assert row["业务摘要"] == {"已扣群币": 35, "追加生图配额": 1}
@@ -648,7 +653,7 @@ async def test_image_receipt_reports_final_phase_independent_of_late_queue_notic
     monkeypatch.setattr(growth_media.media_gen, "is_image_available", lambda: True)
     with store.db() as db:
         growth_media._add_quota(db, scope, actor)
-        db.execute("INSERT INTO growth_media_offers VALUES (?,?,?,?,?,?,?)",
+        db.execute("INSERT INTO growth_media_offers (id,scope,actor,item,slot,prompt,expires) VALUES (?,?,?,?,?,?,?)",
                    ("secret-confirmation-token", scope, actor, "", 0, "private prompt", 4102444800))
     offer = growth_media._offer_for(store, scope, actor, "secret-confirmation-token")
     job, _ = growth_media._reserve(store, scope, actor, offer, actor)
@@ -690,4 +695,161 @@ async def test_rejected_receipt_keeps_raw_confirmation_out_of_summary(group):
     result = growth_receipts.query(store, scope, actor, "抽卡")[0]
     assert result["业务状态"] == "未执行"
     assert text not in json.dumps(result, ensure_ascii=False)
+
+
+
+def test_growth_policy_schedules_rewards_and_requotes_dynamic_prices(group, monkeypatch):
+    from datetime import timedelta
+
+    from agent import growth_policy
+
+    store, scope, view, actor = group
+    monkeypatch.setattr(growth_media.media_gen, "is_image_available", lambda: True)
+    defaults = growth_policy.defaults()
+    old_quote, old_price, _ = growth_media._quota_offer(store, scope, actor)
+    card = dict(id="demo", name="示例", kind="character", rarity=5, art="a" * 64)
+    banner = growth_gacha.Snapshot("常规招募", "", "fixture", 1.0, (card,), (1.0,))
+    old_draw, cost, _ = growth.offer(store, scope, actor, banner, 1)
+    prices = {"image": old_price + 5, "draw": {**defaults["prices"]["draw"], "常规招募": 4}}
+    rewards = {"checkin": 15, "first": 6, "milestones": [[2, 4]]}
+    version = store.group(scope)["config_revision"]
+    effective = growth_policy.set_group(store, scope, {"rewards": rewards, "prices": prices}, version, when=WHEN)
+    assert effective["daily_reward_max"] == 33
+    assert effective["scheduled"] == {"day": str(growth_policy.day_at(WHEN) + timedelta(days=1)), "rewards": rewards}
+    assert effective["prices"] == prices
+    assert growth.reward(store, view, "checkin", when=WHEN)["coins"] == 10
+    with store.db() as db:
+        growth._wallet(db, scope, actor, "test-funding", "test", 100, WHEN)
+    with pytest.raises(growth_media.QuotaPriceChanged):
+        growth_media._charge(store, scope, actor, old_quote)
+    with pytest.raises(growth.DrawQuoteRequired):
+        growth.draw(store, scope, actor, "old", banner, 1, expected=growth.confirm_offer(store, scope, actor, old_draw))
+    assert growth.profile(store, scope, actor)["balance"] == 110
+    assert cost == 1
+
+    fresh_quote, price, _ = growth_media._quota_offer(store, scope, actor)
+    assert growth_media._charge(store, scope, actor, fresh_quote) == 1
+    assert growth_media._charge(store, scope, actor, fresh_quote) == 1
+    fresh_draw, draw_price, _ = growth.offer(store, scope, actor, banner, 1)
+    assert growth.draw(store, scope, actor, "fresh", banner, 1,
+                       expected=growth.confirm_offer(store, scope, actor, fresh_draw))["cost"] == draw_price == 4
+    assert growth.profile(store, scope, actor)["balance"] == 110 - price - 4
+
+    tomorrow = WHEN + 86400
+    assert growth.reward(store, replace(view, message_id="next-checkin"), "checkin", when=tomorrow)["coins"] == 15
+    for i, expected in enumerate((6, 4, 0)):
+        assert growth.reward(store, replace(view, message_id=f"interaction-{i}"), "interaction", when=tomorrow)["coins"] == expected
+    current = growth_policy.group_snapshot(store, scope, when=tomorrow)
+    assert current["daily_reward_max"] == 25 and current["scheduled"] is None
+
+
+def test_growth_capacity_respects_group_and_updated_member_limits(group, monkeypatch):
+    from agent import growth_policy
+    from agent.group_state import Conflict
+
+    store, scope, view, actor = group
+    other = identity_for(replace(view, user_id="another"))
+    monkeypatch.setattr(growth_media.media_gen, "is_image_available", lambda: True)
+    global_policy = growth_policy.set_global(store, {"account_daily": 3, "concurrency": 4}, 0)
+    assert global_policy["values"]["account_daily"] == 3
+    with pytest.raises(Conflict):
+        growth_policy.set_global(store, {"account_daily": 9, "concurrency": 4}, 0)
+    with store.db() as db:
+        growth_media._add_quota(db, scope, actor)
+        growth_media._add_quota(db, scope, actor)
+        growth_media._add_quota(db, scope, other)
+        for token, owner in (("first", actor), ("again", actor), ("second", other)):
+            db.execute("INSERT INTO growth_media_offers VALUES (?,?,?,?,?,?,?,?)",
+                       (token, scope, owner, "", 0, "示例", 4102444800, ""))
+    rev = store.group(scope)["config_revision"]
+    policy = growth_policy.set_group(store, scope, {"limits": {"member_daily": 2, "group_daily": 1}}, rev)
+    first = growth_media._offer_for(store, scope, actor, "first")
+    assert growth_media._reserve(store, scope, actor, first, actor)[1]
+    second = growth_media._offer_for(store, scope, other, "second")
+    with pytest.raises(ValueError, match="本群的生图上限"):
+        growth_media._reserve(store, scope, other, second, other)
+    growth_policy.set_group(store, scope, {"limits": {"member_daily": 1, "group_daily": 5}}, policy["revision"])
+    again = growth_media._offer_for(store, scope, actor, "again")
+    with pytest.raises(ValueError, match="本群成员的生图上限"):
+        growth_media._reserve(store, scope, actor, again, actor)
+    assert growth_media._capacity(store, scope, actor, actor) == (1, 0)
+    growth_media._finish(store, "first", False)
+    assert growth_media._capacity(store, scope, actor, actor) == (2, 1)
+    assert growth_media._reserve(store, scope, other, second, other)[1]
+
+
+@pytest.mark.asyncio
+async def test_custom_reference_is_scoped_recoverable_and_deleted_after_generation(group, monkeypatch):
+    import asyncio
+    from pathlib import Path
+
+    from agent import growth_reference, growth_receipts
+    from agent.context import _current_user_workspace
+    from agent.inbound import Attachment
+
+    store, scope, view, actor = group
+    monkeypatch.setattr(growth_media.media_gen, "is_image_available", lambda: True)
+    monkeypatch.setattr(growth_media, "_expand", AsyncMock(side_effect=lambda text, **_: text))
+    sender = SimpleNamespace(send_group_text=AsyncMock(return_value="sent"),
+                             send_group_reply_image=AsyncMock(return_value="sent"))
+    provider_called = asyncio.Event()
+
+    async def resolver(_):
+        directory = Path(_current_user_workspace.get()) / "uploads"
+        directory.mkdir()
+        source = directory / "reference.webp"
+        Image.new("RGB", (320, 480), "green").save(source)
+        return [Attachment("image", str(source), quoted=True, explicit_quote=True)]
+
+    async def provider(prompt, **kwargs):
+        reference = Path(kwargs["reference_image_path"])
+        with Image.open(reference) as opened:
+            assert opened.size == (320, 480)
+        assert kwargs["require_reference"] and "雨夜" in prompt
+        Image.new("RGB", (320, 480), "red").save(kwargs["out_path"])
+        provider_called.set()
+        return kwargs["out_path"]
+
+    monkeypatch.setattr(growth_media.media_gen, "generate_image", provider)
+    assert growth_reference.natural_request("帮我画一张雨夜的书店")
+    assert growth_reference.natural_request("把这张图改成雨夜")
+    assert not growth_reference.natural_request("帮我找一张书店图片")
+    assert not growth_reference.natural_request("如何使用生图")
+    with store.db() as db:
+        growth_media._add_quota(db, scope, actor)
+
+    request = replace(view, platform=view.platform, has_image_quote=True, attachment_kinds=("image",),
+                      resolver=SimpleNamespace(resolve=resolver))
+    await growth_media.dispatch(request, sender, store, "/生图", "把这张图改成雨夜")
+    card = sender.send_group_text.await_args.args[0]
+    assert "引用原图" in card and "已兑换 1 次" in card
+    with store.db() as db:
+        offer = dict(db.execute("SELECT * FROM growth_media_offers").fetchone())
+    reference = growth_reference.path_for(store, offer["reference"])
+    assert reference.exists() and not provider_called.is_set()
+    assert growth_media._capacity(store, scope, actor, store.resolve(actor)["canonical"])[0] == 1
+
+    with pytest.raises(ValueError, match="不属于"):
+        await growth_media.dispatch(replace(view, user_id="other"), sender, store, "/确认生图", offer["id"])
+    await growth_media.dispatch(view, sender, store, "/立绘改词", offer["id"] + " 雨夜，用暖色灯光")
+    with store.db() as db:
+        updated = dict(db.execute("SELECT * FROM growth_media_offers").fetchone())
+    assert updated["id"] != offer["id"] and updated["reference"] == offer["reference"]
+    await growth_media.dispatch(view, sender, store, "/确认生图", updated["id"])
+    await asyncio.gather(*list(growth_media._tasks))
+    assert provider_called.is_set()
+    assert not reference.exists()
+    assert growth_media._job_for(store, scope, actor, updated["id"])["state"] == "ready"
+    assert growth_receipts.query(store, scope, actor, "生图")[0]["业务状态"] == "已完成"
+
+    unrelated = replace(view, message_id="missing-image")
+    with pytest.raises(ValueError, match="参考图"):
+        await growth_media.dispatch(unrelated, sender, store, "/生图", "把这张图改成雨夜")
+    request = replace(request, message_id="cancelled", attachments=[], attachments_loaded=False)
+    await growth_media.dispatch(request, sender, store, "/生图", "把这张图改成雨夜")
+    with store.db() as db:
+        waiting = dict(db.execute("SELECT * FROM growth_media_offers WHERE id<>?", (updated["id"],)).fetchone())
+    await growth_media.dispatch(view, sender, store, "/取消生图", waiting["id"])
+    assert not growth_reference.path_for(store, waiting["reference"]).exists()
+    assert growth_receipts.query(store, scope, actor, "生图")[0]["业务状态"] == "已取消"
 

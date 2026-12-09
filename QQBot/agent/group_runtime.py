@@ -16,6 +16,7 @@ from lucima_bridge.client import GROUP_LOGIN_CONFIRM_HINT, is_bare_login_confirm
 
 from . import conversation_events, group_documents, image_context, shared_cards
 from .group_chatter import split_chatter
+from .group_reply import GroupReply
 from .sticker_help import GROUP_PROMPT, is_submission_question, submission_guide
 from .group_state import GroupStore, scope_for, identity_for, strip_media_receipts
 from .lucima_tools import (
@@ -594,6 +595,16 @@ async def run_group_turn(view, sender=None):
                 if not reply_reserved:
                     reply_reserved = store.reserve_auto(scope, store.group(scope)["config"])
                 return reply_reserved
+
+            if reason == "direct":
+                from . import growth_media, growth_reference, growth_receipts
+                brief = growth_reference.natural_request(question)
+                if brief:
+                    try:
+                        await growth_media.dispatch(view, sender, store, "/生图", brief)
+                    except ValueError as exc:
+                        await growth_receipts.reject(store, view, "image", GroupReply("操作未完成", [str(exc)]), sender, exc)
+                    return
 
             card_session = shared_cards.session_for(view, event_context, question)
             direct_card = reason == "direct" and (
