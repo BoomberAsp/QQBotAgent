@@ -1,6 +1,8 @@
 """Pixiv filtering, pagination and account visibility regressions."""
+import asyncio
 import json
 import os
+import sys
 import unittest
 from datetime import date
 from unittest.mock import AsyncMock, Mock, patch
@@ -194,3 +196,29 @@ class PixivBrowserTests(unittest.TestCase):
                 page.run_js.return_value["url"] = target
                 with self.assertRaisesRegex(pixiv_browser.BrowserError, reason):
                     pixiv_browser._request(page, request)
+
+@unittest.skipUnless(os.name == "posix", "RuyiPage workers run under xvfb-run on Linux")
+class PixivBrowserProcessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_worker_reads_results_from_a_pipe_separate_from_diagnostics(self):
+        start_process = asyncio.create_subprocess_exec
+
+        worker = """
+import json
+import os
+import sys
+
+json.loads(sys.stdin.readline())  # Session configuration
+json.loads(sys.stdin.readline())  # AJAX request
+print("browser diagnostic", flush=True)
+with os.fdopen(int(sys.argv[1]), "w", encoding="utf-8") as result:
+    print(json.dumps({"text": '{"error":false,"body":{}}'}), file=result, flush=True)
+"""
+
+        async def start_fixture(*args, **kwargs):
+            return await start_process(sys.executable, "-c", worker, args[-1], **kwargs)
+
+        with (patch.object(pixiv_browser.shutil, "which", return_value="/usr/bin/xvfb-run"),
+              patch.object(pixiv_browser.asyncio, "create_subprocess_exec", start_fixture)):
+            async with pixiv_browser.Session("", None) as browser:
+                text = await browser.get("/ajax/illust/42", {"full": 1})
+        self.assertEqual(json.loads(text), {"error": False, "body": {}})

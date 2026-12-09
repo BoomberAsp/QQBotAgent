@@ -47,6 +47,7 @@ class Session:
         self._lock = asyncio.Lock()
         self._resources = contextlib.AsyncExitStack()
         self._process = None
+        self._reader = asyncio.StreamReader(limit=_MAX_LINE)
         self._failure = ""
         self.active = False
 
@@ -66,11 +67,23 @@ class Session:
         profile = self._resources.enter_context(tempfile.TemporaryDirectory(prefix="pixiv_browser_"))
         env = os.environ.copy()
         env.pop("PIXIV_PHPSESSID", None)
-        self._process = await asyncio.create_subprocess_exec(
-            xvfb, "-a", resolve_python(), "-B", os.path.abspath(__file__),
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL, start_new_session=True, limit=_MAX_LINE, env=env,
-        )
+        # xvfb-run merges stderr into stdout. Give the worker a separate result pipe.
+        read_fd, write_fd = os.pipe()
+        read_pipe = self._resources.enter_context(os.fdopen(read_fd, "rb"))
+        try:
+            loop = asyncio.get_running_loop()
+            transport, _ = await loop.connect_read_pipe(
+                lambda: asyncio.StreamReaderProtocol(self._reader), read_pipe,
+            )
+            self._resources.callback(transport.close)
+            self._process = await asyncio.create_subprocess_exec(
+                xvfb, "-a", resolve_python(), "-B", os.path.abspath(__file__), str(write_fd),
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL, start_new_session=True,
+                pass_fds=(write_fd,), env=env,
+            )
+        finally:
+            os.close(write_fd)
         self._resources.push_async_callback(self._stop)
         await self._send(self._config | {"profile": profile})
 
@@ -78,11 +91,11 @@ class Session:
         process = self._process
         process.stdin.close()
         try:
-            await asyncio.wait_for(process.communicate(), 3)
+            await asyncio.wait_for(process.wait(), 3)
         except TimeoutError:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
-            await process.communicate()
+            await process.wait()
 
     async def _send(self, value):
         self._process.stdin.write(json.dumps(value).encode() + b"\n")
@@ -97,7 +110,7 @@ class Session:
                     if self._process is None:
                         await self._start()
                     await self._send({"path": path, "query": urlencode(params)})
-                    response = json.loads(await self._process.stdout.readline())
+                    response = json.loads(await self._reader.readline())
             except (ValueError, OSError, TimeoutError) as exc:
                 self._failure = "browser_timeout" if isinstance(exc, TimeoutError) else "browser_unavailable"
                 raise BrowserError(self._failure) from exc
@@ -197,7 +210,7 @@ def _serve(out):
 
 
 if __name__ == "__main__":
-    # Firefox and some ruyiPage loggers write directly to fd 1.
-    with os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8") as result:
-        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    result_fd = int(sys.argv[1])
+    os.set_inheritable(result_fd, False)
+    with os.fdopen(result_fd, "w", encoding="utf-8") as result:
         _serve(result)
