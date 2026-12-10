@@ -191,15 +191,17 @@ _SYNDICATION_URL = ("https://cdn.syndication.twimg.com/tweet-result"
                     "?id={id}&token={token}&lang=zh")
 
 
-async def fetch_tweet(tweet_id: str) -> dict | None:
+async def fetch_tweet(tweet_id: str, *, fetcher=None) -> dict | None:
     """Fetch one tweet's syndication JSON. None on any failure, never raises.
 
-    Goes through crc._fetch_url(use_proxy=True): curl_cffi chrome131 +
-    REDEEM_CODE_PROXY; skips (None) when no proxy is configured.
+    Defaults to the redeem-code proxy transport. Other callers may
+    supply an async text fetcher with their own redirect and timeout checks.
     """
-    crc = _crc()
     url = _SYNDICATION_URL.format(id=tweet_id, token=tweet_token(tweet_id))
-    text = await crc._fetch_url(url, use_proxy=True)
+    if fetcher is None:
+        text = await _crc()._fetch_url(url, use_proxy=True)
+    else:
+        text = await fetcher(url)
     if not text:
         return None
     try:

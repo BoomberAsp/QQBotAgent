@@ -2712,3 +2712,16 @@ v2.29 基础上增加:
 - **Lucima 手册**：`lucima_bridge/manual.py`（总览 + 8 章节）成为 QQ `/lucima 使用手册`、网页 `/manual`、智能体 `lucima_manual` 工具的单一来源；`scripts/export_lucima_manual.py` 导出 `public_site/lucima/` 静态版。
 - **展示站**：`public_site/index.html` 改版（案例区增「试聊」入口等），`deploy_public_site.sh` 同步清单增 `lucima/` `try/`。
 - **人格试聊**：`public_try.py` 独立 FastAPI 进程（127.0.0.1:8093），访客自带 DeepSeek/OpenAI 密钥，4 个内置人格纯文字试聊；探测复用并泛化 `webui/model_probe.py`（`client`/`chat_parameters`/`require_chat_response` 参数 + `chat_message()` 校验 + `invalid_response` 状态）；HMAC 票据 30 分钟、Origin 校验、96KB body、历史 ≤8 轮、回复截断 2400 字、密钥不落盘；nginx 限流 10r/m（`docs/bot-site-nginx.md`）。详见「公开使用站点与人格试聊」节。测试 `test_public_try.py`（5 用例）。
+
+
+### X 推文正文读取
+
+`web_fetch` 识别 X/Twitter 的单条 status 链接（含 photo/video 和 i/web/status 路径），
+复用 `redeem_x_source.fetch_tweet` 的 syndication token 和 JSON 解码，按请求帖子 ID 校验正文。
+通用网页继续使用静态 HTML 提取。X 请求使用同一逐跳公网 IP 校验，代理连接固定到校验后的地址，
+保留原域名 TLS 校验，限制返回大小和总耗时，失败时明确返回正文未取得。
+
+X 代理依次读取 `WEB_FETCH_X_PROXY`、`REDEEM_CODE_PROXY`、`FIND_SOURCE_X_POST_PROXY`、
+`FIND_SOURCE_X_PROFILE_PROXY`、`FIND_SOURCE_LENS_PROXY`。设为 `direct` 可显式直连。
+有代理时需要系统 curl。固定 syndication 域名经代理向 Google HTTPS DNS 查询，DNS 连接固定到 8.8.8.8 并校验证书，返回地址需全部为公网地址，以避免系统 DNS 异常。单条推文输出作者、发布时间、正文和公开图片链接。
+接口可能无法返回私密、已删除或受限推文，此时保留失败状态。

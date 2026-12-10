@@ -529,8 +529,19 @@ def _looks_blocked(status: int, text_sample: str) -> bool:
     return any(m in low for m in _BLOCK_MARKERS)
 
 
-async def _fetch_web_hop(target, address, timeout):
+async def _fetch_web_hop(target, address, timeout, *, proxy=None):
     """Request one URL over TLS, connecting only to the validated address."""
+    if proxy:
+        import httpx
+        from lib.reverse_search.profile_transport import fetch_pinned, ProfileProxyError
+
+        try:
+            response = await asyncio.wait_for(fetch_pinned(target, address, proxy, _MAX_FETCH_SIZE), timeout)
+        except ProfileProxyError as exc:
+            raise httpx.TransportError(f"代理请求失败（curl {exc.curl_code}）") from exc
+        headers = {key: value for key, value in response.headers.items()
+                   if key.lower() not in {"content-encoding", "content-length", "transfer-encoding"}}
+        return httpx.Response(response.status, headers=headers, content=response.body)
     headers = {
         "User-Agent": _FETCH_UA,
         "Accept": "text/html,text/plain,application/json,*/*",
@@ -561,15 +572,52 @@ async def _fetch_web_hop(target, address, timeout):
                                 follow_redirects=False, extensions={"sni_hostname": host})
 
 
-async def _fetch_raw(url: str):
+async def _resolve_x_api_target(url, proxy):
+    """Resolve the fixed syndication host through a pinned HTTPS DNS endpoint."""
+    import json
+    import httpx
+    from lib.reverse_search.profile_transport import fetch_pinned, ProfileProxyError
+
+    target = httpx.URL(url)
+    if (target.scheme != "https" or target.host != "cdn.syndication.twimg.com"
+            or target.userinfo or target.port not in (None, 443)):
+        raise ValueError("无效的 X 正文接口地址")
+    query = httpx.URL("https://dns.google/resolve?name=cdn.syndication.twimg.com&type=A")
+    try:
+        response = await fetch_pinned(query, "8.8.8.8", proxy, 64 * 1024)
+        if response.status != 200:
+            raise ValueError("X 正文接口 DNS 查询失败")
+        payload = json.loads(response.body)
+        answers = payload.get("Answer", []) if isinstance(payload, dict) else []
+        addresses = [ipaddress.ip_address(row["data"]) for row in answers
+                     if isinstance(row, dict) and row.get("type") == 1]
+        if (not addresses or any(not ip.is_global or ip.is_multicast or ip.is_reserved for ip in addresses)):
+            raise ValueError("X 正文接口未解析到公网地址")
+    except (ProfileProxyError, KeyError, TypeError) as exc:
+        raise ValueError("X 正文接口 DNS 查询失败") from exc
+    return target, str(addresses[0])
+
+
+async def _fetch_raw(url: str, *, proxy=None, timeout=None):
     """Follow a bounded chain of validated HTTPS redirects within one timeout."""
     import httpx
 
+    budget = _FETCH_TIMEOUT if timeout is None else timeout
+
     async def follow(current_url):
-        deadline = time.monotonic() + _FETCH_TIMEOUT
+        deadline = time.monotonic() + budget
         for hop in range(_MAX_FETCH_REDIRECTS + 1):
-            target, address = await asyncio.to_thread(_resolve_web_target, current_url)
-            resp = await _fetch_web_hop(target, address, deadline - time.monotonic())
+            if proxy and urlparse(current_url).hostname == "cdn.syndication.twimg.com":
+                target, address = await _resolve_x_api_target(current_url, proxy)
+            else:
+                target, address = await asyncio.to_thread(_resolve_web_target, current_url)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise asyncio.TimeoutError
+            if proxy:
+                resp = await _fetch_web_hop(target, address, remaining, proxy=proxy)
+            else:
+                resp = await _fetch_web_hop(target, address, remaining)
             location = resp.headers.get("location")
             if resp.status_code in {301, 302, 303, 307, 308} and location:
                 if hop == _MAX_FETCH_REDIRECTS:
@@ -581,11 +629,11 @@ async def _fetch_raw(url: str):
             return content[:_MAX_FETCH_SIZE], resp.status_code, ctype, str(target), len(content)
 
     try:
-        return await asyncio.wait_for(follow(url), timeout=_FETCH_TIMEOUT)
+        return await asyncio.wait_for(follow(url), timeout=budget)
     except ValueError as exc:
         return f"[SSRF] {exc}"
     except asyncio.TimeoutError:
-        return f"[WebFetch] 抓取超时 ({_FETCH_TIMEOUT}秒)。"
+        return f"[WebFetch] 抓取超时 ({budget}秒)。"
     except httpx.ConnectTimeout:
         return f"[WebFetch] 连接超时 ({_FETCH_TIMEOUT}秒): {url}"
     except httpx.ReadTimeout:
@@ -651,6 +699,71 @@ def _finalize_web_text(text: str, url: str) -> str:
     return result_text + _archive_tool_result("web_fetch", url, result_text)
 
 
+def _x_status_id(url: str) -> str:
+    try:
+        target = urlparse(url)
+        if (target.scheme != "https" or target.username or target.password or target.port not in (None, 443)
+                or target.hostname not in {"x.com", "www.x.com", "m.x.com",
+                                           "twitter.com", "www.twitter.com", "mobile.twitter.com", "m.twitter.com"}):
+            return ""
+    except ValueError:
+        return ""
+    match = re.fullmatch(r"/(?:[A-Za-z0-9_]{1,15}/status|i/(?:web/)?status)/([0-9]{1,22})"
+                         r"(?:/(?:photo|video)/[0-9]+)?/?", target.path)
+    return match[1] if match else ""
+
+
+async def _fetch_x_post(url: str, tweet_id: str) -> str:
+    from plugins.redeem_x_source import fetch_tweet
+    from lib.reverse_search.net import configured_proxy
+
+    proxy = configured_proxy("WEB_FETCH_X_PROXY", "REDEEM_CODE_PROXY",
+                             "FIND_SOURCE_X_POST_PROXY", "FIND_SOURCE_X_PROFILE_PROXY", "FIND_SOURCE_LENS_PROXY")
+
+    async def fetch_json(endpoint):
+        # Use the same checked per-hop transport as ordinary web_fetch.
+        response = await _fetch_raw(endpoint, proxy=proxy, timeout=10)
+        if isinstance(response, str):
+            return None
+        body, status, _, _, size = response
+        if status != 200 or size > _MAX_FETCH_SIZE:
+            return None
+        return body.decode("utf-8", errors="replace")
+
+    try:
+        data = await asyncio.wait_for(fetch_tweet(tweet_id, fetcher=fetch_json), 12)
+    except asyncio.TimeoutError:
+        return "[WebFetch] X 推文读取超时，请稍后重试。"
+    if (not isinstance(data, dict) or data.get("__typename") != "Tweet"
+            or str(data.get("id_str") or "") != tweet_id):
+        return "[WebFetch] 未取得该 X 推文的公开正文，可能暂不可访问。"
+    user = data.get("user")
+    user = user if isinstance(user, dict) else {}
+    handle = user.get("screen_name")
+    text = data.get("text")
+    lines = []
+    if isinstance(handle, str) and re.fullmatch(r"[A-Za-z0-9_]{1,15}", handle):
+        name = user.get("name") if isinstance(user.get("name"), str) else ""
+        lines.append(f"{name[:100]} (@{handle})" if name else f"@{handle}")
+    stamp = data.get("created_at")
+    if isinstance(stamp, str) and stamp:
+        lines.append(stamp[:60])
+    if isinstance(text, str) and text.strip():
+        lines.append(text.strip())
+    photos = data.get("photos")
+    has_body = isinstance(text, str) and bool(text.strip())
+    if isinstance(photos, list):
+        for photo in photos[:4]:
+            if isinstance(photo, dict):
+                address = photo.get("url", "")
+                if isinstance(address, str) and address.startswith("https://pbs.twimg.com/"):
+                    lines.append(address)
+                    has_body = True
+    if not has_body:
+        return "[WebFetch] 该 X 推文未返回可读取的正文。"
+    return _finalize_web_text("\n\n".join(lines), url)
+
+
 async def web_fetch(url: str) -> str:
     """Fetch content from a URL and return the extracted text.
 
@@ -680,6 +793,10 @@ async def web_fetch(url: str) -> str:
     for char in dangerous:
         if char in url:
             return f"[WebFetch] URL 包含非法字符: '{char}'"
+
+    tweet_id = _x_status_id(url)
+    if tweet_id:
+        return await _fetch_x_post(url, tweet_id)
 
     res = await _fetch_raw(url)
     if isinstance(res, str):
