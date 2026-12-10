@@ -23,11 +23,12 @@ _CHECK_OPTIONS = {"models": _CHECK_MODELS, "text_categories": ",".join(_PRIVATE_
 _GORE_THRESHOLD = 0.50
 _MAX_RESPONSE = 12 * 1024 * 1024
 _REQUEST_TIMEOUT = 60
-_SCORES = ("sexual_activity", "sexual_display", "erotica", "very_suggestive", "suggestive")
-_NUDITY_THRESHOLD = 0.25
-_CLEAN_THRESHOLD = 0.70
+_EXPLICIT_SCORES = ("sexual_activity", "sexual_display", "erotica")
+_EXPLICIT_THRESHOLD = 0.25
+_VERY_SUGGESTIVE_THRESHOLD = 0.70
 _MINOR_THRESHOLD = 0.20
 _MINOR_CONTEXT_THRESHOLD = 0.10
+_MINOR_NONE_THRESHOLD = 0.30
 _ILLUSTRATION_THRESHOLD = 0.95
 _slots = asyncio.Semaphore(3)
 
@@ -90,13 +91,18 @@ def _probability(value):
 def _review(response, *, original_sensitive=False, confirmed_illustration=False):
     try:
         nudity = response["nudity"]
-        score = max(_probability(nudity[key]) for key in _SCORES)
-        none_score = _probability(nudity["none"])
-        clean = score < _NUDITY_THRESHOLD and none_score >= _CLEAN_THRESHOLD
+        explicit_score = max(_probability(nudity[key]) for key in _EXPLICIT_SCORES)
+        very_suggestive = _probability(nudity["very_suggestive"])
         faces, artificial = response["faces"], response["artificial_faces"]
         if not isinstance(faces, list) or not isinstance(artificial, list):
             raise _ProviderError("invalid_faces")
         ages = [_probability(face["attributes"]["age"]["minor"]) for face in faces]
+        minor = any(age >= _MINOR_THRESHOLD for age in ages)
+        minor_sensitive = minor and (
+            original_sensitive
+            or max(explicit_score, very_suggestive, _probability(nudity["suggestive"])) >= _MINOR_CONTEXT_THRESHOLD
+            or _probability(nudity["none"]) < _MINOR_NONE_THRESHOLD
+        )
         gore = _probability(response["gore"]["prob"])
         private_categories = response["text"]["detected_categories"]
         if not isinstance(private_categories, list) or any(not isinstance(category, str) for category in private_categories):
@@ -107,16 +113,15 @@ def _review(response, *, original_sensitive=False, confirmed_illustration=False)
         return "blocked", "gore"
     if any(category in _PRIVATE_TEXT for category in private_categories):
         return "blocked", "private_information"
-    minor = any(age >= _MINOR_THRESHOLD for age in ages)
-    if minor and (original_sensitive or not clean or score >= _MINOR_CONTEXT_THRESHOLD):
+    if minor_sensitive:
         return "blocked", "possible_minor"
-    if clean:
+    if very_suggestive > _VERY_SUGGESTIVE_THRESHOLD:
+        return "blocked", "very_suggestive"
+    if explicit_score < _EXPLICIT_THRESHOLD:
         return "clean", "passed"
     # Confirmed illustrations use content review without estimating the age of drawn faces.
     if (not ages or artificial) and not (confirmed_illustration and not faces):
         return "blocked", "unverified_age"
-    if score < _NUDITY_THRESHOLD:
-        return "link_only", "inconclusive"
     return "redact", "adult_content"
 
 

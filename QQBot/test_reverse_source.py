@@ -611,6 +611,32 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AgentRefinementTests(unittest.IsolatedAsyncioTestCase):
+    def test_intent_binds_current_or_quoted_image_without_confirmation(self):
+        from agent.inbound import Attachment
+
+        with tempfile.TemporaryDirectory() as workspace, patch.dict("os.environ", {"FIND_SOURCE_ENABLED": "on"}):
+            current_image = Path(workspace, "current.png")
+            quoted_image = Path(workspace, "quoted.png")
+            current_image.write_bytes(photo())
+            quoted_image.write_bytes(photo())
+            view = InboundMessage(user_id="tester")
+            for phrase in ("查来源", "帮我查这张图的出处", "这张图谁画的", "我想知道这张图的出处", "这张图的作者是谁"):
+                turn = tool.prepare(view, workspace, [Attachment("image", str(current_image))], "", text=phrase)
+                self.assertTrue(turn.authorized)
+                self.assertFalse(turn.question)
+            quoted = Attachment("image", str(quoted_image), quoted=True)
+            turn = tool.prepare(view, workspace, [quoted], "", text="找作者")
+            self.assertTrue(turn.authorized)
+            turn = tool.prepare(view, workspace, [quoted, Attachment("image", str(current_image))], "", text="找图")
+            self.assertEqual(turn.path, str(current_image))
+            for phrase in ("", "可以", "同意", "它怎么趴键盘上了"):
+                self.assertFalse(tool.prepare(view, workspace, [quoted], "", text=phrase).authorized)
+            self.assertFalse(tool.prepare(view, workspace, [], str(quoted_image), text="可以").authorized)
+            multiple = tool.prepare(view, workspace, [Attachment("image", str(current_image)), quoted,
+                Attachment("image", str(quoted_image))], "", text="查来源")
+            self.assertFalse(multiple.authorized)
+            self.assertIn("哪一张", multiple.question)
+
     async def test_buffered_agent_response_and_history_keep_the_tool_evidence(self):
         from types import SimpleNamespace
         from agent.agent import Agent

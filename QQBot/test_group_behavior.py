@@ -151,7 +151,7 @@ class StoreTests(unittest.TestCase):
 
 
 class PrivateImageSourceTests(unittest.IsolatedAsyncioTestCase):
-    async def test_private_caption_merges_but_keeps_reverse_search_offer(self):
+    async def test_private_caption_merges_without_offering_reverse_search(self):
         from agent import image_context
         from agent.inbound import Attachment
         from tools.image_source_tools import prepare
@@ -172,10 +172,10 @@ class PrivateImageSourceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([att.path for att in attachments], [str(path)])
             with patch.dict("os.environ", {"FIND_SOURCE_ENABLED": "on"}):
                 offer = prepare(grouped, workspace, attachments, "", text=grouped.text)
-            self.assertIn("要帮你查", offer.question)
+            self.assertEqual(offer.question, "")
             self.assertFalse(offer.authorized)
 
-    async def test_private_photo_offer_and_natural_confirmation(self):
+    async def test_private_source_intent_needs_no_command_or_confirmation(self):
         from contextlib import ExitStack
         from agent import survey_flow
         from agent.cognitive_state import current_scope
@@ -242,7 +242,6 @@ class PrivateImageSourceTests(unittest.IsolatedAsyncioTestCase):
             stack.callback(image_source_followup._recent.clear)
             token = current_scope.set("private-test")
             stack.callback(current_scope.reset, token)
-            stack.callback(image_source_tools._pending.clear)
 
             async def send(text, message, image=False):
                 v = view(user="private-user", group="", message=message)
@@ -252,12 +251,12 @@ class PrivateImageSourceTests(unittest.IsolatedAsyncioTestCase):
                 await turn.handle_agent_turn(v)
 
             await send("", "first", image=True)
-            self.assertIn("第三方", turn._safe_send.await_args.args[0])
+            self.assertNotIn("要帮你查", turn._safe_send.await_args.args[0])
             await send("不用了", "no")
             await send("可以", "unrelated-yes")
             search.assert_not_awaited()
             await send("", "second", image=True)
-            await send("可以", "yes")
+            await send("查来源", "natural-intent")
             search.assert_awaited_once_with(data, image_path=str(path), user_id="private-user")
             self.assertIn("https://x.com/ChocoQAQ/status/123", turn._send_response.await_args.args[0])
             model_run.reset_mock()
@@ -1190,7 +1189,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls,[])
         self.assertEqual(self.store.history(scope_for(v)),[])
 
-    async def test_image_source_agent_uses_only_the_uploaders_confirmation(self):
+    async def test_image_source_agent_requires_intent_and_preserves_member_scope(self):
         from hashlib import sha256
         from agent.inbound import Attachment
         from lib.reverse_search import service, source_verification
@@ -1231,15 +1230,14 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(service, "run", search), patch.object(source_verification, "read_public_profile", read), \
              patch.dict("os.environ", {"FIND_SOURCE_ENABLED": "on"}):
             await runtime.run_group_turn(photo, self.sender)
-            self.assertIn("要帮你查这张图的来源吗", self.sender.send_group_text.await_args.args[0])
-            self.assertIn("第三方", self.sender.send_group_text.await_args.args[0])
+            self.assertNotIn("要帮你查", self.sender.send_group_text.await_args.args[0])
             for user, group, mid in (("b", "g", "other-member"), ("a", "other", "other-group")):
                 reply = view(user=user, group=group, message=mid)
                 reply.text = "<@bot> 可以"
                 await runtime.run_group_turn(reply, self.sender)
             search.assert_not_awaited()
             yes = view(message="confirm")
-            yes.text = "可以"
+            yes.text = "查来源"
             await runtime.run_group_turn(yes, self.sender)
             search.assert_awaited_once_with(data, image_path=str(path), user_id="a")
             self.assertIn("https://x.com/ChocoQAQ", self.sender.send_group_text.await_args.args[0])

@@ -337,7 +337,7 @@ def _build_tool_registry() -> ToolRegistry:
     )
     registry.register(
         image_source_tools.TOOL_NAME, image_source_tools.find_image_source,
-        "反查用户已同意查询的单张图片，返回结构化证据。"
+        "收到用户查找图片来源的意图后，直接反查当前上传或引用的单张图片，无须二次确认。"
         "先用 search（无需参数），再按返回的可用动作与 ID 有限复查。",
         {
             "type": "object", "additionalProperties": False,
@@ -2828,7 +2828,6 @@ async def handle_agent_turn(view: InboundMessage):
 
     from agent.cognitive_state import current_scope
     image_scope = current_scope.get()
-    image_offer = image_source_tools.take_offer(view, image_scope)
     if await _handle_memory_control(view):
         return
 
@@ -3066,6 +3065,7 @@ async def handle_agent_turn(view: InboundMessage):
     attachments = await view.load_attachments()
     image_key = (view.platform, view.self_id, user_id, image_scope)
     referring, ordinal = image_context.reference(text_content)
+    referring = referring or image_source_tools.wants_search(text_content)
     if not image_context.images_only(attachments) and (referring or view.reply_message_id):
         recalled = image_context.recall(image_key, view.reply_message_id)
         if image_context.local_images(recalled, _current_user_workspace.get()):
@@ -3095,7 +3095,7 @@ async def handle_agent_turn(view: InboundMessage):
             await _safe_send(await image_source_followup.run(followup, workspace))
             return
         image_search = image_source_tools.prepare(
-            view, workspace, attachments, image_offer, text=text_content)
+            view, workspace, attachments, "", text=text_content)
     for att in attachments:
         has_quoted_attachment = has_quoted_attachment or att.quoted
         if att.kind == "image":
@@ -3164,8 +3164,7 @@ async def handle_agent_turn(view: InboundMessage):
             ack = f"收到图片。{image_search.question}"
         if quota_warn:
             ack += f"\n\n{quota_warn}"
-        if await _safe_send(ack):
-            image_source_tools.remember_offer(view, image_scope, image_search)
+        await _safe_send(ack)
         return
 
     # ── Build augmented message ────────────────────────────────────
@@ -3212,7 +3211,7 @@ async def handle_agent_turn(view: InboundMessage):
             "暂时没有具体问题时可以只接话；无需逐项描述整张图。"
         )
     if image_search.question:
-        augmented_message += "\n[系统提示] 回复后会附上找图确认问题，请自然回应即可。"
+        augmented_message += "\n[系统提示] 回复后会附上目标图片选择问题。"
 
     # Guard: nothing to process
     if not augmented_message:
@@ -3667,9 +3666,6 @@ async def handle_agent_turn(view: InboundMessage):
         if not sent_via_stream:
             # Send response (split long messages)
             await _send_response(response)
-        if question and (not sent_via_stream or question in _remainder
-                         or question in streamer.answer_sent):
-            image_source_tools.remember_offer(view, image_scope, image_search)
 
         # ── Creation session auto-close (scene-session-archive-design.md §5.2/D6):
         # create_character 本轮成功 → 访谈会话无保留价值（设定已完整落入角色卡），

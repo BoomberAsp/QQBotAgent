@@ -634,7 +634,6 @@ async def run_group_turn(view, sender=None):
                     return view.user_id
                 return None
 
-            image_offer = image_source_tools.take_offer(view, image_scope)
             if is_submission_question(view.text):
                 if not reserve_reply():
                     return
@@ -795,6 +794,7 @@ async def run_group_turn(view, sender=None):
                 prompt = message
                 image_key = (scope, generation, identity_for(view))
                 referring, ordinal = image_context.reference(question)
+                referring = referring or image_source_tools.wants_search(question)
                 attachments = []
                 if summary or view.reply_message_id:
                     try:
@@ -864,13 +864,13 @@ async def run_group_turn(view, sender=None):
                 if image_source_tools.TOOL_NAME in allowed:
                     allowed.discard(image_source_tools.TOOL_NAME)
                     image_search = image_source_tools.prepare(
-                        view, str(group_workspace), attachments, image_offer, text=question)
+                        view, str(group_workspace), attachments, "", text=question)
                     if image_search.authorized:
                         allowed.clear()
                         allowed.add(image_source_tools.TOOL_NAME)
                         prompt += "\n" + image_source_tools.SEARCH_HINT
                     elif image_search.question:
-                        prompt += "\n回复后会附上找图确认问题，请自然回应即可。"
+                        prompt += "\n回复后会附上目标图片选择问题。"
                 if not (image_search and image_search.authorized):
                     allowed.update(lucima_tool_names())
                     document_hint = group_documents.bind(run, event_attachments, group_workspace,
@@ -1034,8 +1034,6 @@ async def run_group_turn(view, sender=None):
                     return
             elif not run.media:
                 return
-            if question:
-                image_source_tools.remember_offer(view, image_scope, image_search)
             delivered=[]
             from .outbound import OutImage
             for path,asset in run.media:

@@ -305,14 +305,16 @@ async def _prepare(job, candidate, index, media_scope, report):
     report_item("moderation", outcome=result.state, code=result.code)
     if result.state not in moderation.SENDABLE or result.data is None:
         if result.state == "blocked":
-            reason = {"gore": "检测到血腥画面", "private_information": "检测到疑似私人信息"}.get(
-                result.code, "内容审核未通过")
+            reason = {
+                "gore": "检测到血腥画面",
+                "private_information": "检测到疑似私人信息",
+                "very_suggestive": "检测到高度暗示内容",
+            }.get(result.code, "内容审核未通过")
             return item | {"state": "moderation_blocked", "title": "", "reason": reason}
         if result.state == "link_only":
             fallback_url = await _verified_source(source, url, final, site, policy)
             return item | {"state": "moderation_link_only", "fallback_url": fallback_url,
-                           "reason": ("内容审核判定不确定" if result.code == "inconclusive"
-                                      else "图片打码未通过复检")}
+                           "reason": "图片打码未通过复检"}
         reason = ("图片审核未配置" if result.code == "missing_credentials" else "图片审核暂不可用")
         return item | {"state": "moderation_unavailable", "reason": reason}
 

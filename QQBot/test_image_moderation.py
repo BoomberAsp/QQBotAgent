@@ -23,9 +23,14 @@ def png(color, *, cover=None, fill="black"):
     return output.getvalue()
 
 
-def scores(nudity=0.01, minor=0.01, *, artificial=False, gore=0.01, private=()):
+def scores(nudity=0.01, minor=0.01, *, artificial=False, gore=0.01, private=(), very_suggestive=0.01):
     return {
-        "nudity": {key: nudity for key in moderation._SCORES} | {"none": 1 - nudity},
+        "nudity": {
+            **dict.fromkeys(moderation._EXPLICIT_SCORES, nudity),
+            "very_suggestive": very_suggestive,
+            "suggestive": 0.01,
+            "none": 1 - nudity,
+        },
         "faces": [] if artificial else [{"attributes": {"age": {"minor": minor}}}],
         "artificial_faces": [{"x1": 0.1}] if artificial else [],
         "gore": {"prob": gore},
@@ -93,6 +98,23 @@ class ModerationTests(unittest.IsolatedAsyncioTestCase):
             ("/check.json", self.original), ("/transform.json", self.original), ("/check.json", self.masked),
         ])
 
+    async def test_highly_suggestive_threshold_is_strict_and_independent_of_none(self):
+        for score, expected in (
+                (0.001, moderation.Result("clean", "passed", self.original)),
+                (0.70, moderation.Result("clean", "passed", self.original)),
+                (0.701, moderation.Result("blocked", "very_suggestive"))):
+            response = scores(artificial=True, very_suggestive=score)
+            response["nudity"].update(none=0.001, mildly_suggestive=0.99)
+            with self.subTest(score=score), patch.object(moderation, "_request", AsyncMock(return_value=response)) as provider:
+                self.assertEqual(await moderation.moderate(self.original, pixiv=True), expected)
+                provider.assert_awaited_once()
+
+    def test_explicit_content_and_minor_safeguards_use_their_own_thresholds(self):
+        self.assertEqual(moderation._review(scores(0.25)), ("redact", "adult_content"))
+        response = scores(minor=0.75)
+        response["nudity"]["none"] = 0.29
+        self.assertEqual(moderation._review(response), ("blocked", "possible_minor"))
+
     async def test_complete_age_response_without_faces_can_clear_a_safe_image(self):
         response = scores() | {"faces": []}
         with patch.object(moderation, "_request", AsyncMock(return_value=response)):
@@ -136,6 +158,7 @@ class ModerationTests(unittest.IsolatedAsyncioTestCase):
         cases = (
             (scores(artificial=True), "redacted", "passed", self.masked),
             (scores(0.9, artificial=True), "link_only", "redaction_not_cleared", None),
+            (scores(artificial=True, very_suggestive=0.8), "blocked", "very_suggestive", None),
             (scores(minor=0.75), "blocked", "possible_minor", None),
         )
         for recheck, state, code, data in cases:
