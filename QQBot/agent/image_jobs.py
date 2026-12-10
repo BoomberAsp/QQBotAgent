@@ -299,7 +299,8 @@ async def _prepare(job, candidate, index, media_scope, report):
         failure = media.download_error(error)
         report_item("prepare_failed", error=type(error).__name__, error_code=failure["error_code"])
         return item | failure
-    result = await moderation.moderate(data)
+    pixiv = sources.is_source_page(source) and sources.host(final) == "i.pximg.net"
+    result = await moderation.moderate(data, pixiv=pixiv)
     item.update(moderation=result.state, moderation_code=result.code, moderation_policy=moderation.POLICY)
     report_item("moderation", outcome=result.state, code=result.code)
     if result.state not in moderation.SENDABLE or result.data is None:

@@ -131,6 +131,41 @@ class ModerationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(outcome.data)
                 provider.assert_awaited_once()
 
+    async def test_verified_pixiv_illustration_still_requires_redaction_and_review(self):
+        image_type = {"type": {"illustration": 0.99, "photo": 0.01}}
+        cases = (
+            (scores(artificial=True), "redacted", "passed", self.masked),
+            (scores(0.9, artificial=True), "link_only", "redaction_not_cleared", None),
+            (scores(minor=0.75), "blocked", "possible_minor", None),
+        )
+        for recheck, state, code, data in cases:
+            provider = AsyncMock(side_effect=[
+                scores(0.9, artificial=True), image_type, self.transform(self.transformed), recheck,
+            ])
+            with self.subTest(state=state), patch.object(moderation, "_request", provider):
+                result = await moderation.moderate(self.original, pixiv=True)
+                self.assertEqual(result, moderation.Result(state, code, data))
+            self.assertEqual([call.args[1] for call in provider.await_args_list],
+                             ["check.json", "check.json", "transform.json", "check.json"])
+            self.assertEqual(provider.await_args_list[1].kwargs, {"models": "type"})
+            self.assertEqual(provider.await_args_list[-1].args[2], self.masked)
+
+    async def test_pixiv_unknown_photo_or_human_face_keeps_the_age_gate(self):
+        original = scores(0.9, artificial=True)
+        cases = (
+            ([original, {"type": {"illustration": 0.91, "photo": 0.09}}], "unverified_age"),
+            ([original, {"type": {"illustration": 0.02, "photo": 0.98}}], "unverified_age"),
+            ([original, TimeoutError()], "unverified_age"),
+            ([scores(0.9, minor=0.75) | {"artificial_faces": original["artificial_faces"]}], "possible_minor"),
+            ([scores(0.9) | {"artificial_faces": original["artificial_faces"]}], "unverified_age"),
+        )
+        for replies, code in cases:
+            provider = AsyncMock(side_effect=replies)
+            with self.subTest(code=code), patch.object(moderation, "_request", provider):
+                result = await moderation.moderate(self.original, pixiv=True)
+                self.assertEqual(result, moderation.Result("blocked", code))
+            self.assertEqual(provider.await_count, len(replies))
+
     async def test_minor_signal_discovered_during_recheck_blocks_the_redacted_copy(self):
         provider = AsyncMock(side_effect=[scores(0.9), self.transform(self.transformed), scores(minor=0.6)])
         with patch.object(moderation, "_request", provider):

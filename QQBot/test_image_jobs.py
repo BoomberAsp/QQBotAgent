@@ -74,7 +74,7 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         self.stack.enter_context(patch.object(image_jobs, "download", side_effect=download))
         self.moderate = self.stack.enter_context(patch.object(
             image_moderation, "moderate",
-            AsyncMock(side_effect=lambda data: image_moderation.Result("clean", "passed", data))))
+            AsyncMock(side_effect=lambda data, **_: image_moderation.Result("clean", "passed", data))))
     async def send(self, text, event, user="alice", platform="qq_official"):
         await self.turn.run_agent_turn(InboundMessage(
             user_id=user, platform=platform, self_id="bot", message_id=event, text=text))
@@ -133,7 +133,7 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
     async def test_timeout_buttons_fresh_event_scope_and_no_retry_after_uncertain(self):
         finish = asyncio.Event()
 
-        async def wait_for_review(data):
+        async def wait_for_review(data, **_):
             await finish.wait()
             return image_moderation.Result("clean", "passed", data)
 
@@ -256,7 +256,7 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
             return json.dumps([{"candidate_id": media_ledger.candidate(scope, f"https://example.com/{i}.png"),
                                 "source_url": page} for i in (0, 2)])
 
-        def result(data):
+        def result(data, **_):
             with Image.open(io.BytesIO(data)) as candidate:
                 if candidate.getpixel((0, 0)) == (255, 0, 0):
                     return image_moderation.Result("link_only", "unchanged_redaction")
@@ -378,7 +378,7 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
             Image.new("RGB", (10, 10), ("red", "red", "green", "blue")[index]).save(raw, "PNG")
             return raw.getvalue(), "image/png", url
 
-        async def review(data):
+        async def review(data, **_):
             with Image.open(io.BytesIO(data)) as picture:
                 pixel = picture.getpixel((0, 0))
             if pixel == (255, 0, 0):
@@ -666,7 +666,7 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first.args[0], "向日葵")
         self.assertEqual(first.args[1].min_likes, 100)
         self.assertEqual(first.args[1].sort, "popular")
-        self.assertEqual(self.moderate.await_count, 2)
+        self.assertEqual([call.kwargs for call in self.moderate.await_args_list], [{"pixiv": True}] * 2)
         self.sender.send_media_confirmed.assert_awaited_once()
         sender.send_group_reply_image.assert_awaited_once()
         self.assertEqual({job["state"] for job in store.audit()}, {"sent"})

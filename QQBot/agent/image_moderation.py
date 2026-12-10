@@ -28,6 +28,7 @@ _NUDITY_THRESHOLD = 0.25
 _CLEAN_THRESHOLD = 0.70
 _MINOR_THRESHOLD = 0.20
 _MINOR_CONTEXT_THRESHOLD = 0.10
+_ILLUSTRATION_THRESHOLD = 0.95
 _slots = asyncio.Semaphore(3)
 
 
@@ -86,7 +87,7 @@ def _probability(value):
     return value
 
 
-def _review(response, *, original_sensitive=False):
+def _review(response, *, original_sensitive=False, confirmed_illustration=False):
     try:
         nudity = response["nudity"]
         score = max(_probability(nudity[key]) for key in _SCORES)
@@ -111,8 +112,8 @@ def _review(response, *, original_sensitive=False):
         return "blocked", "possible_minor"
     if clean:
         return "clean", "passed"
-    # The documented age score applies to detected human faces only.
-    if not ages or artificial:
+    # Confirmed illustrations use content review without estimating the age of drawn faces.
+    if (not ages or artificial) and not (confirmed_illustration and not faces):
         return "blocked", "unverified_age"
     if score < _NUDITY_THRESHOLD:
         return "link_only", "inconclusive"
@@ -161,7 +162,7 @@ def _error_code(error):
     return "invalid_response"
 
 
-async def moderate(data):
+async def moderate(data, *, pixiv=False):
     credentials = _credentials()
     if not all(credentials):
         return Result("unavailable", "missing_credentials")
@@ -175,6 +176,18 @@ async def moderate(data):
             state, code = _review(initial)
         except errors as error:
             return Result("unavailable", _error_code(error))
+        confirmed_illustration = False
+        if pixiv and code == "unverified_age" and not initial["faces"]:
+            try:
+                image_type = (await _request(client, "check.json", data, credentials, models="type"))["type"]
+                illustration_score = _probability(image_type["illustration"])
+                photo_score = _probability(image_type["photo"])
+                confirmed_illustration = illustration_score >= _ILLUSTRATION_THRESHOLD and photo_score <= 0.05
+            except errors:
+                # The optional classifier can leave the original block in effect.
+                pass
+            if confirmed_illustration:
+                state, code = _review(initial, confirmed_illustration=True)
         if state == "clean":
             return Result(state, code, data)
         if state != "redact":
@@ -184,7 +197,7 @@ async def moderate(data):
             result = await _request(client, "transform.json", data, credentials, concepts="nudity")
             redacted = await asyncio.to_thread(_normalize_redaction, data, result["transform"])
             response = await _request(client, "check.json", redacted, credentials, **_CHECK_OPTIONS)
-            state, code = _review(response, original_sensitive=True)
+            state, code = _review(response, original_sensitive=True, confirmed_illustration=confirmed_illustration)
         except errors as error:
             return Result("link_only", _error_code(error))
         if state == "clean":
