@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 from . import config,audit
 from agent.group_state import GroupStore,Conflict
 from agent.group_service import GroupService
-from agent import profile_editor
+from agent import growth_policy, profile_editor
 from agent.growth_profiles import LayoutConflict
 from lib.paths import user_data_root
 router=APIRouter(prefix='/api/groups')
@@ -102,6 +102,37 @@ async def profile_review_queue(gid: str = "", status: str = "pending"):
     if status not in ("pending", "all"):
         raise HTTPException(400, "未知审核状态筛选")
     return await call(_profile_review_queue, service().store, gid, status)
+
+
+@router.get("/growth-limits")
+async def growth_limits():
+    def read():
+        with service().store.db() as db:
+            return growth_policy.global_limits(db)
+    return await call(read)
+
+
+@router.put("/growth-limits")
+async def change_growth_limits(request: Request):
+    data, revision = await payload(request)
+    result = await call(growth_policy.set_global, service().store, data, revision)
+    note(request, "global-growth-image", data.keys())
+    return result
+
+
+@router.get("/{gid}/growth")
+async def growth_settings(gid: str):
+    s = service()
+    return await call(growth_policy.group_snapshot, s.store, await call(s.scope, gid))
+
+
+@router.put("/{gid}/growth")
+async def change_growth_settings(gid: str, request: Request):
+    data, revision = await payload(request)
+    s = service()
+    result = await call(growth_policy.set_group, s.store, await call(s.scope, gid), data, revision)
+    note(request, gid, ["growth." + key for key in data])
+    return result
 
 
 @router.get('/{gid}')

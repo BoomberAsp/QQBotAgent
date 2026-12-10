@@ -65,11 +65,16 @@ def remember(key, message_id, attachments, workspace):
         _recent.popitem(last=False)
 
 
-def recall(key, reply_id=""):
+def recall(key, reply_id="", *, uploads_only=False):
     now = time.monotonic()
     for expires, message_id, attachments in _recent.get(key, ()):
         if expires > now and (not reply_id or reply_id == message_id):
-            return [replace(attachment, quoted=True) for attachment in attachments]
+            images = [
+                replace(attachment, quoted=True) for attachment in attachments
+                if not uploads_only or not attachment.quoted
+            ]
+            if images:
+                return images
     return []
 
 
@@ -123,3 +128,18 @@ async def coalesce_private_images(view, scope):
         return view
     return replace(view, text=batch.caption, attachments=[], attachments_loaded=False,
                    resolver=batch, attachment_kinds=("image",), image_batch_started_bare=True)
+
+
+def vision_client(router, preferred=None):
+    if getattr(preferred, "supports_vision", False):
+        return preferred
+    # A configured multimodal section is itself a vision route even when
+    # the separate setting for user-uploaded images is unset.
+    multimodal = getattr(router, "_multimodal_client", None)
+    if multimodal is not None:
+        return multimodal
+    for name in ("multimodal_client", "flash_client", "reasoning_client"):
+        client = getattr(router, name, None)
+        if getattr(client, "supports_vision", False):
+            return client
+    return None

@@ -45,6 +45,7 @@ class Attachment:
     error: str = ""               # download failure reason ("" on success)
     quoted: bool = False          # came from the *quoted* message rather than
                                   # this turn's upload (official: msg_elements)
+    explicit_quote: bool = False      # attachment belongs to the exact referenced message
 
     def __post_init__(self) -> None:
         if not self.name and self.path:

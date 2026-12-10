@@ -11,7 +11,11 @@ from .group_reply import GroupReply
 POOLS = ('常规招募','几率up招募','神秘招募','银河招募')
 SPEED_FORMAT = '我方\n兔子 0 100 220\n敌方\n金人司阍 0 88'
 GAMES = {'/抽卡','/十连抽','/测速','/乱速'}
-_REFERENCE = re.compile(r"([^\s，,；;：:=]{1,24}?)\s*(?:速度|速|[=:：])\s*[=:：]?\s*(\d{1,5})")
+_REFERENCE = re.compile(
+    r"(?:我方\s*)?([^\d\s，,；;：:=%％][^\s，,；;：:=%％]{0,23}?)"
+    r"\s*(?:速度|速)?\s*[=:：]?\s*(\d{1,5})(?:\s*速)?"
+)
+_NATURAL_SPEED = re.compile(r"(?:帮我)?(?:(全量|轻量)(?:团战)?测速|(?:团战)?测速(全量|轻量))(?:一下|吧)?")
 
 
 def _speed_options(text):
@@ -61,6 +65,17 @@ async def dispatch_game(view,sender,store,command=None,argument=''):
     details = command in (None, '/测速') and text.rstrip("。？！?!") in {
         "详情", "测速详情", "查看测速详情",
     }
+    spoken_mode = None
+    if command is None and (view.mentioned or view.reply_to_bot):
+        compact = "".join(text.rstrip("。？！?!").split())
+        match = _NATURAL_SPEED.fullmatch(compact)
+        if match:
+            spoken_mode = match[1] or match[2]
+        elif dialog and dialog.game == '/测速' and compact in {"全量", "轻量"}:
+            spoken_mode = compact
+    if spoken_mode is not None:
+        command, text = '/测速', spoken_mode
+    repeat_mode = command == '/测速' and text.split()[:1] in (["全量"], ["轻量"])
     if dialog is None and command not in GAMES and not details:
         return False
     state=store.group(scope)
@@ -81,8 +96,13 @@ async def dispatch_game(view,sender,store,command=None,argument=''):
         _pending.pop(key,None)
         await GroupReply('游戏任务已取消').send(sender)
         return True
+    image = 'image' in view.attachment_kinds or any(a.kind == 'image' for a in view.attachments)
     if command in GAMES:
+        previous = dialog
         dialog=Dialog(command,state['generation'],now+300)
+        if repeat_mode and not image and previous and previous.game == '/测速':
+            dialog.images = list(previous.images)
+            dialog.reference_speeds = dict(previous.reference_speeds)
         _pending[key]=dialog
     elif command or not dialog or dialog.busy:
         return False
@@ -96,13 +116,13 @@ async def dispatch_game(view,sender,store,command=None,argument=''):
         from tools.speed_check import remember_battle
 
         dialog.speed_mode = mode
-        remember_battle(speed_key, {})
+        if not repeat_mode or image:
+            remember_battle(speed_key, {})
     parts=text.split()
     pair=re.fullmatch(r'(\d{1,5})[\s,，]+(\d{1,5})',text)
     pool=next((p for p in POOLS if parts and parts[0].lower() in (p,p.removesuffix('招募'))),None)
     if parts and parts[0].lower() in {'常规up', '常规up招募'}:
         pool = '几率up招募'
-    image='image' in view.attachment_kinds or any(a.kind=='image' for a in view.attachments)
     template=text.splitlines()[:1] in (['我方'],['我方成员'],['我方角色'])
     up_reply=dialog.pool and text.startswith('UP ') and bool(text[3:].strip())
     if not command and not ((game=='/乱速' and pair) or
@@ -155,12 +175,21 @@ async def dispatch_game(view,sender,store,command=None,argument=''):
         elif template:
             result=legacy_tools.calculate_speed(text)
             finished=not result.startswith('[Speed')
-        elif game == '/测速' and (image or references):
+        elif game == '/测速' and (image or references or repeat_mode):
             from tools.speed_check import estimate_battle, recent_battle, remember_battle
 
+            previous_battle = recent_battle(speed_key) if repeat_mode or not command else None
+            if previous_battle and not image:
+                dialog.reference_speeds = {
+                    **previous_battle.get("_reference_speeds", {}), **dialog.reference_speeds,
+                }
             dialog.reference_speeds.update(references)
-            parsed = recent_battle(speed_key) if not image and not command else None
-            if image:
+            parsed = previous_battle if not image else None
+            repeat_paths = ()
+            if repeat_mode and parsed and parsed.get("analysis_mode") != dialog.speed_mode:
+                repeat_paths = parsed.get("_source_paths", ())
+                parsed = None
+            if image or (repeat_mode and parsed is None):
                 from .context import _current_user_workspace
                 from tools.battle_parser import parse_battle_screenshots
 
@@ -168,20 +197,34 @@ async def dispatch_game(view,sender,store,command=None,argument=''):
                 workspace.mkdir(parents=True,exist_ok=True)
                 token=_current_user_workspace.set(str(workspace))
                 try:
-                    paths=[a.path for a in await view.load_attachments() if a.kind=='image' and not a.quoted and a.path
-                           and Path(a.path).is_file() and Path(a.path).resolve().is_relative_to(workspace.resolve())]
+                    from . import image_context
+
+                    if image:
+                        attachments = [a for a in await view.load_attachments() if not a.quoted]
+                        paths = [a.path for a in image_context.local_images(attachments, workspace)]
+                    else:
+                        candidates = repeat_paths
+                        if not candidates and not dialog.images:
+                            owned = image_context.recall((scope, generation, key[1]), uploads_only=True)
+                            candidates = [a.path for a in owned]
+                        paths = [path for path in candidates if Path(path).is_file()
+                                 and Path(path).resolve().is_relative_to(workspace.resolve())]
                     for path in paths:
                         if path not in dialog.images and len(dialog.images) < 2:
                             dialog.images.append(path)
                     if len(dialog.images)==2:
-                        parsed=json.loads(await parse_battle_screenshots(dialog.images, mode=dialog.speed_mode))
+                        source_paths = dialog.images[:]
+                        parsed = json.loads(await parse_battle_screenshots(
+                            source_paths, mode=dialog.speed_mode, repair_paths=False,
+                        ))
                         dialog.images.clear()
                         if _pending.get(key) is dialog and generation == store.group(scope)['generation']:
-                            remember_battle(speed_key, parsed)
+                            remember_battle(speed_key, parsed, paths=source_paths)
                 finally:
                     _current_user_workspace.reset(token)
 
             if parsed and not parsed.get("error"):
+                parsed["_reference_speeds"] = dict(dialog.reference_speeds)
                 summary, clarification = estimate_battle(parsed, dialog.reference_speeds)
                 result = summary or clarification
                 finished = bool(summary)

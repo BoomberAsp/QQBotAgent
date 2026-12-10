@@ -47,6 +47,10 @@ USER_DATA_ROOT = Path(bot_env("USER_DATA_ROOT", str(ROOT / "data" / "users")))
 # Story readers use os.environ, while this panel only reads dotenv_values.
 # Match the bot's load_dotenv(override=False) precedence, including custom
 # registries and Ark sources. Do not inject the panel's development fallback.
+for _growth_key in ("GROWTH_IMAGE_PRICE", "GROWTH_IMAGE_DAILY_LIMIT", "GROWTH_IMAGE_CONCURRENCY"):
+    if _BOT_ENV.get(_growth_key):
+        os.environ.setdefault(_growth_key, str(_BOT_ENV[_growth_key]))
+
 for _story_key in ("USER_DATA_ROOT", "STORY_KB_DATA_ROOT", "STORY_KB_REGISTRY",
                    "STORY_KB_DIR", "STORY_GDATA_DB"):
     if _BOT_ENV.get(_story_key):

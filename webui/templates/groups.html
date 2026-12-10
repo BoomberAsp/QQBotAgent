@@ -26,6 +26,29 @@
 <label>每个窗口最多跟随次数<input type="number" id="follow_limit" min="0" max="1000" required></label></fieldset>
 <button class="btn btn-primary" type="submit">保存配置</button>
 </form>
+<form id="growth-form" hidden>
+<h3>群币与生图</h3>
+<p id="growth-effective" class="muted"></p>
+<fieldset><legend>群币获得</legend>
+<label>签到奖励<input id="growth-checkin" type="number" min="0" max="100000" required></label>
+<label>首次有效互动奖励<input id="growth-first" type="number" min="0" max="100000" required></label>
+<div id="growth-milestones"></div>
+<button type="button" class="btn" id="growth-add-milestone">添加互动里程碑</button>
+<p id="growth-income" class="muted"></p>
+<p class="muted">奖励修改于次日北京时间 00:00 生效。</p></fieldset>
+<fieldset><legend>群币定价</legend>
+<label>兑换一次生图配额<input id="growth-image-price" type="number" min="1" max="100000" required></label>
+<div id="growth-draw-prices"></div>
+<p class="muted">价格保存后立即使用。价格变化时须确认新报价。</p></fieldset>
+<fieldset><legend>本群生图每日限额</legend>
+<label>每名成员<input id="growth-member-limit" type="number" min="0" max="100000" placeholder="继承账号总上限"></label>
+<label>全群合计<input id="growth-group-limit" type="number" min="0" max="100000" placeholder="无额外全群上限"></label>
+<p id="growth-usage" class="muted"></p>
+<p class="muted">限额以北京时间自然日计。0 表示暂停本群相应额度。改变限额会保留当天使用次数。</p></fieldset>
+<button type="submit" class="btn btn-primary">保存群币与生图配置</button>
+<button type="button" id="growth-defaults" class="btn">填入默认值</button>
+<output id="growth-status" role="status"></output>
+</form>
 <div id="group-detail" hidden>
 <h3>群公共记忆</h3><ul id="memory-list"></ul><textarea id="new-memory" maxlength="500" placeholder="最多500字"></textarea><button id="add-memory" class="btn">追加</button><button id="clear-memory" class="btn btn-danger">清空公共记忆</button>
 <h3>本群来源事实</h3><p>仅显示来源元数据，不显示私人画像或对话正文。删除会撤销本群来源事实及旧后台写入。</p><div id="group-facts"></div>
@@ -36,5 +59,14 @@
 <div class="card"><h3>群命令说明</h3><pre id="command-help"></pre></div>
 <div class="card"><h3>全局发言与媒体配额</h3><p>对所有群生效。媒体限额也适用于使用同一媒体服务的私聊。次数上限设为0会禁止相应操作，去重条数和冷却设为0会关闭相应限制。保存不会重置已用额度。</p>
 <form id="quota-form"><div id="quota-fields"></div><button class="btn btn-primary">保存全局配额</button><button type="button" id="quota-refresh">刷新</button><output id="quota-status"></output></form></div>
+<div class="card"><h3>全局群聊生图限额</h3>
+<p class="muted">统计群聊生图作业。跨群账号按机器人已识别的绑定身份合计；0 表示暂停接单。</p>
+<form id="growth-global-form">
+<label>每账号跨群每日总上限<input id="growth-account-limit" type="number" min="0" max="100000" required></label>
+<label>全局并发作业上限<input id="growth-concurrency" type="number" min="0" max="100000" required></label>
+<button class="btn btn-primary">保存全局生图限额</button>
+<button type="button" id="growth-global-refresh" class="btn">刷新</button>
+<output id="growth-global-status" role="status"></output>
+</form></div>
 <script src="/static/groups.js"></script>
 {% endblock %}

@@ -915,6 +915,33 @@ sha256 乐观锁（并发改 → 409）、保存前静态体检（L1–L14：非
 - **工具**：`story_search`（public，但 schema 按人格裁剪），返回带出处的检索结果。
 - **测试**：`test_story_kb.py` 6 个类 / 37 个用例，离线合成语料建临时 SQLite。
 
+#### 星陨活动剧情检索
+
+解包时同时更新 `story/dialog_index.json` 和 `events/`。活动正文从篇章关卡的对白引用提取，`events/_revisions/` 保留有改动的旧正文。同步解包产物时需要带上整个 `events/`。
+
+用新的解包产物重建 SQLite，再把它发布到机器人实际读取的 `STORY_GDATA_DB` 路径。可以先输出到单独的文件验证。
+
+```bash
+python QQBot/scripts/build_story_kb.py --gamedata /path/to/gamedata --db /path/to/story_gd.db
+```
+
+**更新活动日程**
+
+日程文件为 `ARK_EVENT_SCHEDULE` 指定的 JSON，或 `$USER_DATA_ROOT/story/ark_event_schedule.json`。首次可复制 `QQBot/config/ark_event_schedule.json`，以后随有出处的活动公告更新。日程文件独立于 SQLite，替换后会在后续查询加载。
+
+- `events` 使用解包篇章 ID。别名用于点名和群聊引用匹配。只录入包含剧情的活动。每次首发或复刻各有一个 `runs` 条目，写明渠道、日期和公告来源。
+- `available_after` 是按公告可用于判断已开放的时间下界，必带时区。只有日期时可保守地从次日开始选择。只有维护窗口时用计划结束时间作下界，并标记精度。活动是否当前开放由公告的 `ends_at` 或已核验的 `open_verified_until` 决定，后者是证据有效边界。
+- `coverage` 按渠道记录已核对的时间段和复核时间。到期后，机器人仍可查点名的历史活动，但会说明无法确认当前活动。公告正文梗概可放在对应轮次的 `synopsis` 中。
+- 正文有多个版本时，可用 `text_revision` 绑定对应的归档哈希。仅在核验版本后加入 `wiki_pages`，其值为数据库里完整的 Wiki 页标题。首发和复刻可以各自指定来源和版本。
+
+回放群测时以提问时点判断日程。日志 `Ark event evidence` 会记录日程版本、活动 ID、正文覆盖和命中数。
+
+```bash
+cd QQBot
+python -m pytest test_ark_event_story.py
+```
+
+
 ### 2.16 `agent/delegation.py` + `agent/greeting.py` + `agent/mailbox.py` — 双平面与主动消息（角色信箱）
 
 - `delegation.py`：`SOCIAL_TOOLS` 白名单、`run_delegated_task`（中立 Roxy、`persist=False`、权限过滤、单层嵌套、默认 240s 超时）、`revoice_task_result`（角色开场白 + 正文透传，群聊用固定模板）、`repatch_last_assistant`（把持久化历史改写成角色口吻）。
@@ -927,7 +954,7 @@ sha256 乐观锁（并发改 → 409）、保存前静态体检（L1–L14：非
 
 ### 2.17 `lib/reverse_search/` — 找图反查（一期 HTTP 引擎 + 二期 Google Lens）
 
-`find_image_source` 是普通用户可用的智能体工具。首查无需参数，之后最多复查两次，可用本轮 ID 核验候选页。一次确认绑定一张图和一次查询配额。私聊裸图、群里直接发给机器人的裸图会附上确认问题；发图者在同一会话五分钟内的下一轮回复可确认，带图明确请求查来源也可授权。待查图片绑定到会话与发送者，群聊只读取本群工作区的附件。
+`find_image_source` 是普通用户可用的智能体工具。首查无需参数，之后最多复查两次，可用本轮 ID 核验候选页。一次反查请求绑定一张图和一次查询配额。用户用自然语言表达反查意图后直接查询，无须额外确认；单独发图按普通图片消息处理。待查图片绑定到会话与发送者，群聊只读取本群工作区的附件。
 
 首查结果在内存保留五分钟，绑定发送者、会话和群配置代次。私聊或已参与的群聊里，可追问「帮我查那个账号」或「继续查原帖」。`tools/image_source_followup.py` 直接复用结果，使用 20 秒总预算，最多读取两页。账号续查优先读取公开主页简介，发现多个账号时请用户指定。原帖续查优先对具体帖子的媒体做同图核验，使用会话工作区里内容哈希一致的附件。超时会返回已找到的链接和核验状态。
 

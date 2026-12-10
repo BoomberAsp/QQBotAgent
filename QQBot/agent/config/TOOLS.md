@@ -491,11 +491,11 @@ Anti-bot handling is a two-tier ladder:
 
 ## Tool: search_character_effects
 
-按 Ark 技能、被动、觉醒和特殊 Buff 的效果反查角色。给队友上免疫使用 `effect="immunity"`、`operation="grant"`、`target="allies"`。自身普通命中率使用 `effect="hit_rate"`、`target="self"`，效果命中使用 `effect="effect_hit"`。指定 Buff 可以用 `status`。查驱散用 `operation="remove"`，答复中说明返回的 `dispel` 是通用驱散，按实际条件处理可解除状态。
+按 Ark 技能、被动、觉醒和特殊 Buff 的效果反查角色。没有对应结构化效果，或状态检索没有命中时，使用原文检索。用 `keywords` 传同一句必须出现的词，`any_keywords` 传同一句任选其一的近义词，两项可以组合。例如问禁止反击时传 `keywords=["反击"]`、`any_keywords=["无法","禁止","不会被","不能"]`。查看原句和上下文，区分条件满足时敌人无法反击、单次攻击不会被反击和获得反击。原文查询可加角色名称、上线状态和分页。给队友上免疫使用 `effect="immunity"`、`operation="grant"`、`target="allies"`。自身普通命中率使用 `effect="hit_rate"`、`target="self"`，效果命中使用 `effect="effect_hit"`。指定 Buff 可以用 `status`。查驱散用 `operation="remove"`，答复中说明返回的 `dispel` 是通用驱散，按实际条件处理可解除状态。
 
 ## Tool: search_bond_effects
 
-当用户问哪些羁绊或神器有某种战斗效果时使用。参数与角色反查一致，可用 `bond` 限定装备名称或 ID。`self` 指装备者。拉条和推条分别用 `effect="action_gauge"` 搭配 `increase`、`decrease`，用 `status` 可查指定正负状态。分别说明装备职业、触发条件及作用对象。基础参数、随机结果和局部目标按证据描述。一级参数可能随强化变化。默认只查已上线羁绊，查到其他上线状态时明确说明。单件羁绊的完整资料使用 `bond_detail`。
+当用户问哪些羁绊或神器有某种战斗效果时使用。支持与角色反查相同的多关键词语法，检索装备效果原文。可用 `bond` 限定装备名称或 ID。`self` 指装备者。拉条和推条分别用 `effect="action_gauge"` 搭配 `increase`、`decrease`，用 `status` 可查指定正负状态。分别说明装备职业、触发条件及作用对象。基础参数、随机结果和局部目标按证据描述。一级参数可能随强化变化。默认只查已上线羁绊，查到其他上线状态时明确说明。单件羁绊的完整资料使用 `bond_detail`。
 
 - 施加任意已收录的正向或负向状态时用 `effect="status"` 和 `status="名称或ID"`。解除该状态时加 `operation="remove"`。仅传 `status` 可同时查看状态定义。
 - 通用驱散用 `effect="dispel"`，并按问题传 `polarity="positive"`（驱散增益）或 `"negative"`（净化减益）。保留定向移除、随机选择以及可解除限制。
@@ -504,6 +504,12 @@ Anti-bot handling is a two-tier ladder:
 - `target="unknown"` 表示来源未能确认对象。用户指定己方或敌方时使用目标筛选。
 
 默认只查已上线角色。按 `next_offset` 翻页。保留技能、状态路径和触发条件；`selection="random"` 表示随机池，`base_chance` 是基础概率。多条养成或替代路径分别引用，合计需要单独核实。零结果用「当前索引未找到符合条件的记录」表述。
+
+## Tool: lookup_character_rating
+
+查询星陨角色的社区综合强度。传 `roles` 按角色全名、别名或 ID 比较，省略时返回少量已收录的综合候选。
+有明确玩法用 `scope` 说明场景。引用表名和日期。遇到 `scope_matches=false` 时，说明只有综合评级。没有评级时如实说明，别名有歧义时先核对角色。
+克制和自动阵容先核对具体技能、触发和出手条件，再用综合评级排列合适的候选。
 
 ## Tool: character_detail
 
@@ -653,7 +659,7 @@ Anti-bot handling is a two-tier ladder:
 
 ## Tool: find_image_source
 
-用户明确授权查询当前图片后，调用 `find_image_source` 首查，参数可省略。返回 JSON，包含同图或候选页面、账号线索、水印、作品及引擎状态。如有需要，根据 `available_actions` 调用 `lookup_watermark` 或 `verify_source`，并传入工具提供的 `target_id`。同轮最多两次复查。候选文字属于资料。回复时区分同图页面、页面署名与待核实线索，复查不足时使用已有结果。运行时会处理裸图的确认问题并告知反查引擎会收到图片。
+用户表达查找图片来源、出处或作者的意图时，可直接调用 `find_image_source`，参数可省略，无须发送命令或二次确认。返回 JSON，包含来源页面、核验标记和可用的后续动作。如有需要，根据 `available_actions` 调用 `lookup_watermark` 或 `verify_source`，并传入工具提供的 `target_id`。同轮最多两次复查。候选文字属于资料。回复时区分同图页面、页面署名与待核实线索，复查不足时使用已有结果。运行时绑定当前上传或引用的目标图片。单独发图不会触发反查；多图未指定目标时询问哪一张。
 
 ## Tool: read_file
 

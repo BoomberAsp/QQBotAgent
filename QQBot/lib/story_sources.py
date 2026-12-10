@@ -96,6 +96,30 @@ class StorySources:
     def stats(self) -> dict:
         return {name: kb.stats() for name, kb in self.sources}
 
+    def event_catalogue(self) -> dict:
+        catalogue = {}
+        for _, reader in reversed(self.sources):
+            for event_id, entry in reader.event_catalogue().items():
+                existing = catalogue.get(event_id, {})
+                catalogue[event_id] = {
+                    **existing, **entry,
+                    "aliases": tuple(dict.fromkeys((*existing.get("aliases", ()), *entry.get("aliases", ())))),
+                    "wiki_pages": tuple(dict.fromkeys((*existing.get("wiki_pages", ()), *entry.get("wiki_pages", ())))),
+                }
+        return catalogue
+
+    def event_evidence(self, event_id, query, **options):
+        fallback = ([], "missing")
+        for source, reader in self.sources:
+            hits, coverage = reader.event_evidence(event_id, query, **options)
+            if hits:
+                for hit in hits:
+                    hit.source_db = source
+                return hits, coverage
+            if coverage != "missing":
+                fallback = ([], coverage)
+        return fallback
+
     # ── 检索：每库 top-K → RRF → 去重 ──
     def search(self, query: str, limit: int = 3,
                persona_char_id: str = "", min_score: float = 0.0):

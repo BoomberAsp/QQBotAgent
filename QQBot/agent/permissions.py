@@ -66,6 +66,7 @@ _PUBLIC_TOOLS: Set[str] = {
     "translate_text",
     "character_detail",
     "list_characters",
+    "lookup_character_rating",
     "search_character_effects",
     "search_bond_effects",
     "bond_detail",

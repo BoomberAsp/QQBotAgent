@@ -257,3 +257,14 @@ class SpeedFollowupTest(IsolatedAsyncioTestCase):
                 current_generation.set(generation)
                 self.assertIn("error", json.loads(await speed_check.battle_screenshot_tool(detail=True)))
             ocr.assert_awaited_once()
+
+
+class BoundBattlePathTest(IsolatedAsyncioTestCase):
+    async def test_missing_bound_path_never_enters_fuzzy_lookup(self):
+        with (
+            patch.object(battle_parser, "_resolve_screenshot_path") as repair,
+            patch.object(battle_parser.os.path, "isfile", return_value=False),
+        ):
+            result = await battle_parser.parse_battle_screenshots(["gone.png"], repair_paths=False)
+        self.assertIn("图片已失效", result)
+        repair.assert_not_called()

@@ -5,10 +5,14 @@ import secrets
 import sqlite3
 import time
 
+from . import image_moderation as moderation
 from . import media_ledger as ledger
 
 RETENTION = 24 * 3600
-STALE_AFTER = 180
+# Six candidates can run in two waves of three, with up to three 60-second
+# requests each. Leave time for search, download, redaction and final selection.
+PROCESSING_TIMEOUT = 8 * 60
+_SEND_STALE_AFTER = 180
 MAX_IMAGE_BYTES = 512 * 1024 * 1024
 ID = re.compile(r"[a-f0-9]{16}")
 
@@ -33,6 +37,8 @@ def init(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS image_jobs_scope ON image_jobs(scope, created)")
     conn.execute("""CREATE TABLE IF NOT EXISTS image_job_send_events (
         job TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY (job, event))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS image_job_link_receipts (
+        job TEXT PRIMARY KEY, event TEXT NOT NULL, status TEXT NOT NULL)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS image_job_files (
         job TEXT NOT NULL, idx INTEGER NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (job, idx))""")
 
@@ -43,11 +49,10 @@ def _decode(row, now):
     job = dict(zip(("id", "scope", "origin", "query", "wanted", "state",
                     "items", "created", "updated", "site"), row))
     job["items"] = json.loads(job["items"])
-    if now - job["updated"] > STALE_AFTER:
-        if job["state"] == "working":
-            job["state"] = "interrupted"
-        elif job["state"] == "sending":
-            job["state"] = "uncertain"
+    if job["state"] == "working" and now - job["created"] > PROCESSING_TIMEOUT:
+        job["state"] = "interrupted"
+    elif job["state"] == "sending" and now - job["updated"] > _SEND_STALE_AFTER:
+        job["state"] = "uncertain"
     return job
 
 
@@ -107,6 +112,23 @@ def claim_delivery(job, event):
         return bool(claimed)
 
 
+def claim_links(ident, event):
+    with db() as conn:
+        init(conn)
+        return bool(conn.execute("""
+            INSERT INTO image_job_link_receipts VALUES (?,?,'sending')
+            ON CONFLICT(job) DO UPDATE SET event=excluded.event, status='sending'
+            WHERE status='failed' AND event<>excluded.event
+        """, (ident, event)).rowcount)
+
+
+def finish_links(ident, event, status):
+    with db() as conn:
+        init(conn)
+        conn.execute("""UPDATE image_job_link_receipts SET status=?
+            WHERE job=? AND event=? AND status='sending'""", (status, ident, event))
+
+
 def record_file(ident, index, data):
     path = image_path(ident, index)
     with db() as conn:
@@ -154,6 +176,8 @@ def cleanup():
             directory.rmdir()
         conn.execute("DELETE FROM image_job_send_events WHERE job IN (SELECT id FROM image_jobs WHERE created<=?)",
                      (expiry,))
+        conn.execute("DELETE FROM image_job_link_receipts WHERE job IN (SELECT id FROM image_jobs WHERE created<=?)",
+                     (expiry,))
         conn.execute("DELETE FROM image_job_files WHERE job IN (SELECT id FROM image_jobs WHERE created<=?)",
                      (expiry,))
         conn.execute("DELETE FROM image_jobs WHERE created<=?", (expiry,))
@@ -188,7 +212,12 @@ def audit():
                 "route": item.get("route", ""),
                 "error_code": item.get("error_code", ""),
                 "http_status": item.get("http_status"),
-                "preview": bool(item.get("sha256")) and image_path(job["id"], index).is_file(),
+                "moderation": item.get("moderation", ""),
+                "moderation_code": item.get("moderation_code", ""),
+                **({"pixiv": item["pixiv"]} if "pixiv" in item else {}),
+                "preview": (item.get("moderation_policy") == moderation.POLICY
+                            and item.get("moderation") in moderation.SENDABLE
+                            and image_path(job["id"], index).is_file()),
             })
         media_scope = json.loads(json.loads(job["scope"])[0])
         jobs.append({key: job[key] for key in ("id", "query", "wanted", "state", "updated", "site")}
@@ -204,7 +233,7 @@ def preview(ident, index):
         row = conn.execute("SELECT items FROM image_jobs WHERE id=? AND created>?",
                            (ident, now - RETENTION)).fetchone()
     items = json.loads(row[0]) if row else []
-    if index >= len(items) or not items[index].get("sha256") or not path.is_file():
+    if index >= len(items) or not moderation.verify_file(path, items[index]):
         raise ValueError("没有可预览的图片")
     return path
 

@@ -252,8 +252,10 @@ def remember_search(archive_id, tool, query, content, raw):
 
 
 def remember_image_search(query, candidates):
-    sources = [{key: clean(item.get(key, ""), 400 if key == "source_url" else 65)
-                for key in ("title", "source_url")}
+    from .image_sources import host, public_title
+
+    sources = [{"title": clean(public_title(item.get("title")), 65),
+                "source_host": host(item.get("source_url") or item.get("image_url"))}
                for item in candidates[:6]]
     titles = "、".join(item["title"] for item in sources[:3] if item["title"])
     record("image_search", f"图片搜索得到 {len(candidates)} 个结果。主题 {clean(query, 75)}。{titles}",
@@ -318,6 +320,12 @@ def recall_event(ref: str, image_number: int = 0) -> str:
         from .search_archive import get_default_archive
         archive = get_default_archive().recall(context.archive_owner, detail["archive_id"])
         detail = archive.get("content", "")[:7000] if archive else "搜索存档已过期。"
+    if kind in ("image", "image_search"):
+        for item in detail.get("candidates", []):
+            item.pop("source_url", None)
+        for item in detail.get("images", []):
+            if item.get("moderation") != "clean":
+                item.pop("source_url", None)
     if kind == "image" and image_number:
         entry = next((item for item in detail.get("images", []) if item["number"] == image_number), None)
         if entry is not None:
@@ -345,19 +353,23 @@ def record_manual_image_selection(conn, job, items):
 
 def record_image(job, state, items, *, conn=None, context=None):
     sent = [dict(number=item["display_order"], index=index, description=item.get("description", ""),
-                 source=item.get("source_host", ""), source_url=item.get("source_url", ""))
+                 source=item.get("source_host", ""), moderation=item.get("moderation", ""),
+                 **({"source_url": item.get("source_url", "")} if item.get("moderation") == "clean" else {}))
             for index, item in enumerate(items)
             if item.get("delivery") == "sent" and item.get("display_order")]
     sent.sort(key=lambda item: item["number"])
     if state == "sent":
         summary = f"搜图已由 QQ 确认发送 {len(sent)} 张。主题 {clean(job['query'], 60)}。"
         for entry in sent:
-            description = clean(entry["description"], 56) or "画面描述暂缺"
+            description = clean(entry["description"], 56) or "作品标题暂缺"
             summary += f"第{entry['number']}张：{description}。"
     else:
-        label = {"working": "搜图处理中", "ready": "已选图，等待发送",
-                 "no_images": "本次没有选定可发送的图片", "interrupted": "搜图已中断",
+        label = {"working": "搜图处理中", "ready": "图片已审核，等待发送",
+                 "no_images": "本次没有可发送的图片", "interrupted": "搜图已中断",
                  "search_unavailable": "图片搜索服务异常，暂未取得可用候选",
+                 "search_filtered": "本轮 Pixiv 搜索未找到符合条件的作品",
+                 "search_invalid": "图片搜索筛选参数有误",
+                 "search_restricted": "Pixiv 受限分级暂不可用",
                  "send_failed": "发送失败", "uncertain": "QQ 尚未确认是否送达"}[state]
         summary = f"{label}。主题 {clean(job['query'], 90)}。"
         if items:
@@ -365,6 +377,6 @@ def record_image(job, state, items, *, conn=None, context=None):
             summary += f"已下载 {downloaded} 张，取图失败 {sum(item['state']=='download_failed' for item in items)} 张。"
     detail = {"job_id": job["id"], "query": job["query"], "state": state, "images": sent}
     if state != "sent":
-        detail["candidates"] = [{key: item.get(key, "") for key in ("title", "source_host", "source_url", "download_host", "state", "error_code", "reason")}
+        detail["candidates"] = [{key: item.get(key, "") for key in ("source_host", "download_host", "state", "moderation", "moderation_code", "error_code", "reason")}
                                 for item in items]
     return record("image", summary, detail, event_key=job["id"], public=state == "sent", conn=conn, context=context)

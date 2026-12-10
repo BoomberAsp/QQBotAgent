@@ -151,7 +151,7 @@ class StoreTests(unittest.TestCase):
 
 
 class PrivateImageSourceTests(unittest.IsolatedAsyncioTestCase):
-    async def test_private_caption_merges_but_keeps_reverse_search_offer(self):
+    async def test_private_caption_merges_without_offering_reverse_search(self):
         from agent import image_context
         from agent.inbound import Attachment
         from tools.image_source_tools import prepare
@@ -172,10 +172,10 @@ class PrivateImageSourceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([att.path for att in attachments], [str(path)])
             with patch.dict("os.environ", {"FIND_SOURCE_ENABLED": "on"}):
                 offer = prepare(grouped, workspace, attachments, "", text=grouped.text)
-            self.assertIn("要帮你查", offer.question)
+            self.assertEqual(offer.question, "")
             self.assertFalse(offer.authorized)
 
-    async def test_private_photo_offer_and_natural_confirmation(self):
+    async def test_private_source_intent_needs_no_command_or_confirmation(self):
         from contextlib import ExitStack
         from agent import survey_flow
         from agent.cognitive_state import current_scope
@@ -242,7 +242,6 @@ class PrivateImageSourceTests(unittest.IsolatedAsyncioTestCase):
             stack.callback(image_source_followup._recent.clear)
             token = current_scope.set("private-test")
             stack.callback(current_scope.reset, token)
-            stack.callback(image_source_tools._pending.clear)
 
             async def send(text, message, image=False):
                 v = view(user="private-user", group="", message=message)
@@ -252,12 +251,12 @@ class PrivateImageSourceTests(unittest.IsolatedAsyncioTestCase):
                 await turn.handle_agent_turn(v)
 
             await send("", "first", image=True)
-            self.assertIn("第三方", turn._safe_send.await_args.args[0])
+            self.assertNotIn("要帮你查", turn._safe_send.await_args.args[0])
             await send("不用了", "no")
             await send("可以", "unrelated-yes")
             search.assert_not_awaited()
             await send("", "second", image=True)
-            await send("可以", "yes")
+            await send("查来源", "natural-intent")
             search.assert_awaited_once_with(data, image_path=str(path), user_id="private-user")
             self.assertIn("https://x.com/ChocoQAQ/status/123", turn._send_response.await_args.args[0])
             model_run.reset_mock()
@@ -725,6 +724,35 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         resolver.assert_awaited_once()
         self.assertEqual(self.store.history(scope_for(v))[-1]['content'],'绿色')
 
+    async def test_ark_event_plan_is_shared_by_group_prefetch_and_tool(self):
+        from agent.group_resources import story_search
+        from lib.story_router import current_story_scope
+        from test_ark_event_story import AT_TEST, QUERY, make_kb
+
+        kb = make_kb(self.store.root)
+        self.store.configure(scope_for(view()), persona="assistant")
+        self.fake._perm_manager.get_allowed_tools = lambda role: {"story_search"}
+        recorded = []
+
+        async def run(text, *args, **kwargs):
+            scope = current_story_scope.get()
+            current = runtime.current_group_run.get()
+            self.assertEqual(scope.ark_event_plan.event_id, "BranchH198")
+            self.assertIn("伪装正义的利刃", current.context)
+            self.assertIn("伪装正义的利刃", story_search("灰姑娘"))
+            self.assertNotIn("诺可琳", current.context)
+            recorded.append(scope.ark_event_plan.mode)
+            return "群聊测试答复"
+
+        self.fake.agent.run = run
+        with (patch("lib.story_kb.get_story_kb", return_value=kb),
+              patch("agent.group_runtime.time.time", return_value=AT_TEST.timestamp())):
+            for message, text in (("ark-event", QUERY), ("ark-followup", "后来呢？")):
+                question = view(message=message, received_at=AT_TEST.timestamp())
+                question.text = text
+                await runtime.run_group_turn(question, self.sender)
+        self.assertEqual(recorded, ["summary", "ending"])
+
     async def test_rubi_relationship_routes_to_ark_story_but_skills_stay_gameplay(self):
         from agent.group_resources import story_search
 
@@ -860,6 +888,151 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         await runtime.run_group_turn(ask, self.sender)
         self.assertNotIn('search_character_effects', self.calls[-1].tools)
         self.assertNotIn('search_bond_effects', self.calls[-1].tools)
+
+    async def test_ark_rating_is_scoped_and_short_followups_keep_the_speaker(self):
+        base = view()
+        self.store.configure(scope_for(base), persona="rubi")
+        self.fake._perm_manager.get_allowed_tools = lambda role: {
+            "lookup_character_rating", "character_detail", "search_character_effects",
+        }
+        for event, user, text in (
+            ("counter", "a", "克制水琴的角色"),
+            ("arena", "a", "竞技场"),
+            ("other-question", "b", "你认识莱拉吗？"),
+            ("offense", "a", "进攻"),
+        ):
+            ask = view(user=user, message=event)
+            ask.text = text
+            await runtime.run_group_turn(ask, self.sender)
+        runs = {run.event: run for run in self.calls}
+        self.assertIn("lookup_character_rating", runs["counter"].tools)
+        self.assertNotIn("lookup_character_rating", runs["other-question"].tools)
+        self.assertEqual(runs["offense"].game_intent, "gameplay")
+        self.assertIn("竞技场", runs["offense"].context.split("本轮关联的同群原话")[-1])
+        prompts = runs["offense"].messages(None, "进攻")
+        self.assertTrue(any("lookup_character_rating" in m["content"] for m in prompts if m["role"] == "system"))
+
+        self.store.configure(scope_for(base), persona="herta")
+        ask = view(message="outside-ark")
+        ask.text = "哪个角色强度更高？"
+        await runtime.run_group_turn(ask, self.sender)
+        self.assertNotIn("lookup_character_rating", self.calls[-1].tools)
+
+    async def test_group_natural_image_request_only_opens_preview_when_summoned(self):
+        from agent import growth_media
+
+        direct = view(message="generation-direct")
+        direct.text = "帮我画一张雨夜的书店"
+        scope = scope_for(direct)
+        self.store.configure(scope, receive_all=True, mode="natural")
+        quiet = view(message="generation-overheard")
+        quiet.text = direct.text
+        quiet.mentioned = False
+        help_request = view(message="generation-help")
+        help_request.text = "画图功能怎么用"
+        with patch.object(growth_media, "dispatch", new_callable=AsyncMock) as route:
+            await runtime.run_group_turn(quiet, self.sender)
+            await runtime.run_group_turn(help_request, self.sender)
+            text_request = view(message="generation-unrelated-text")
+            text_request.text = "帮我生成一份 Markdown 报告"
+            await runtime.run_group_turn(text_request, self.sender)
+            route.assert_not_awaited()
+            await runtime.run_group_turn(direct, self.sender)
+            route.assert_awaited_once_with(direct, self.sender, self.store, "/生图", direct.text)
+
+
+    async def test_group_document_tools_read_current_attachments_and_reject_other_paths(self):
+        from hashlib import sha256
+
+        from PyPDF2 import PdfWriter
+        from PyPDF2.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+        from agent import group_documents
+        from agent.inbound import Attachment
+
+        scope = scope_for(view())
+        uploads = self.store.root / "workspaces" / sha256(scope.encode()).hexdigest() / "uploads"
+        uploads.mkdir(parents=True)
+        text_path = uploads / "notes.md"
+        text_path.write_text("# group attachment contents", encoding="utf-8")
+        previous_path = uploads / "previous.md"
+        previous_path.write_text("previous upload", encoding="utf-8")
+        outside = self.store.root / "private.md"
+        outside.write_text("private contents", encoding="utf-8")
+        link = uploads / "escape.md"
+        link.symlink_to(outside)
+
+        pdf_path = uploads / "notes.pdf"
+        writer = PdfWriter()
+        writer.add_blank_page(200, 200)
+        page = writer.pages[0]
+        pdf_name = NameObject
+        page[pdf_name("/Resources")] = DictionaryObject({
+            pdf_name("/Font"): DictionaryObject({
+                pdf_name("/F1"): DictionaryObject({
+                    pdf_name("/Type"): pdf_name("/Font"),
+                    pdf_name("/Subtype"): pdf_name("/Type1"),
+                    pdf_name("/BaseFont"): pdf_name("/Helvetica"),
+                }),
+            }),
+        })
+        stream = DecodedStreamObject()
+        stream.set_data(b"BT /F1 12 Tf 10 30 Td (PDF on this turn) Tj ET")
+        page[pdf_name("/Contents")] = writer._add_object(stream)
+        with pdf_path.open("wb") as output:
+            writer.write(output)
+
+        self.fake._perm_manager.get_allowed_tools = lambda _: {"read_file", "summarize_pdf"}
+        previous_references = []
+
+        async def respond(prompt, user, **kwargs):
+            run = runtime.current_group_run.get()
+            if previous_references:
+                self.assertNotIn("read_file", kwargs["allowed_tools"])
+                self.assertNotIn("summarize_pdf", kwargs["allowed_tools"])
+                self.assertIn("无法读取", await group_documents.read_file(previous_references[0]))
+                return "请引用原文件"
+
+            self.assertTrue({"read_file", "summarize_pdf"} <= kwargs["allowed_tools"])
+            self.assertEqual(set(run.document_paths.values()), {text_path, pdf_path})
+            references = {path: ref for ref, path in run.document_paths.items()}
+            self.assertIn(references[text_path], prompt)
+            self.assertIn("notes.pdf", prompt)
+            self.assertNotIn(str(uploads), prompt)
+            self.assertIn("group attachment contents", await group_documents.read_file(references[text_path]))
+            self.assertIn("PDF on this turn", await group_documents.summarize_pdf(references[pdf_path]))
+            self.assertIn("PDF on this turn", await group_documents.read_file(references[pdf_path]))
+            self.assertIn("请选择", await group_documents.summarize_pdf(references[text_path]))
+            for candidate in (str(text_path), str(previous_path), str(outside), "notes.md", "../private.md"):
+                self.assertIn("无法读取", await group_documents.read_file(candidate))
+            previous_references.extend(run.document_paths)
+            return "已读取"
+
+        failure = None
+
+        async def capture(*args, **kwargs):
+            nonlocal failure
+            try:
+                return await respond(*args, **kwargs)
+            except Exception as exc:
+                failure = exc
+                raise
+
+        self.fake.agent.run = capture
+        request = view(message="group-with-documents")
+        request.text = "读取这份文件并总结 PDF"
+        request.attachment_kinds = ("file", "file")
+        request.attachments = [
+            Attachment("file", str(text_path), quoted=True),
+            Attachment("file", str(pdf_path)),
+            Attachment("file", str(link)),
+        ]
+        await runtime.run_group_turn(request, self.sender)
+        if failure is not None:
+            raise failure
+        self.assertEqual(len(previous_references), 2)
+        await runtime.run_group_turn(view(message="unrelated-next-message"), self.sender)
+        self.assertIn("请引用原文件", self.sender.send_group_text.await_args.args[0])
 
     async def test_group_image_references_preserve_speaker_and_explicit_quote(self):
         from hashlib import sha256
@@ -1048,7 +1221,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls,[])
         self.assertEqual(self.store.history(scope_for(v)),[])
 
-    async def test_image_source_agent_uses_only_the_uploaders_confirmation(self):
+    async def test_image_source_agent_requires_intent_and_preserves_member_scope(self):
         from hashlib import sha256
         from agent.inbound import Attachment
         from lib.reverse_search import service, source_verification
@@ -1089,15 +1262,14 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(service, "run", search), patch.object(source_verification, "read_public_profile", read), \
              patch.dict("os.environ", {"FIND_SOURCE_ENABLED": "on"}):
             await runtime.run_group_turn(photo, self.sender)
-            self.assertIn("要帮你查这张图的来源吗", self.sender.send_group_text.await_args.args[0])
-            self.assertIn("第三方", self.sender.send_group_text.await_args.args[0])
+            self.assertNotIn("要帮你查", self.sender.send_group_text.await_args.args[0])
             for user, group, mid in (("b", "g", "other-member"), ("a", "other", "other-group")):
                 reply = view(user=user, group=group, message=mid)
                 reply.text = "<@bot> 可以"
                 await runtime.run_group_turn(reply, self.sender)
             search.assert_not_awaited()
             yes = view(message="confirm")
-            yes.text = "可以"
+            yes.text = "查来源"
             await runtime.run_group_turn(yes, self.sender)
             search.assert_awaited_once_with(data, image_path=str(path), user_id="a")
             self.assertIn("https://x.com/ChocoQAQ", self.sender.send_group_text.await_args.args[0])
@@ -1193,6 +1365,141 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             await runtime.run_group_turn(details, self.sender)
             self.assertIn('猫祭 4% → 111%', self.sender.send_group_text.await_args.args[0])
             parse.assert_awaited_once()
+            self.assertFalse(self.calls)
+
+    async def test_group_natural_speed_uses_owned_uploads_and_scoped_details(self):
+        from agent.context import _current_user_workspace
+        from agent.inbound import Attachment
+        from test_battle_action_gauge import speed_report
+        from tools.speed_check import _recent, battle_screenshot_tool
+
+        self.addCleanup(_recent.clear)
+        self.fake._perm_manager.get_allowed_tools = lambda _: {
+            "calculate_speed", "parse_battle_screenshots",
+        }
+        request = view(message="natural-speed")
+        request.text = "帮我给这两张团战截图测速，米德速度228"
+        request.attachment_kinds = ("image",)
+        uploaded = []
+
+        async def attachments(_):
+            root = Path(_current_user_workspace.get())
+            for name in ("pre.png", "post.png"):
+                path = root / name
+                path.touch()
+                uploaded.append(str(path.resolve()))
+            return [Attachment("image", path) for path in uploaded]
+
+        request.resolver = NS(resolve=AsyncMock(side_effect=attachments))
+
+        async def run(text, *args, allowed_tools, images, **kwargs):
+            self.assertTrue({"calculate_speed", "parse_battle_screenshots"} <= allowed_tools)
+            self.assertIn("本轮已绑定 2 张本人图片", text)
+            self.assertIsNone(images)
+            reply = json.loads(await battle_screenshot_tool(reference_speeds={"米德": 228}))
+            self.assertTrue(reply["details_available"])
+            return reply["summary"]
+
+        self.fake.agent.run = run
+        with patch("tools.speed_check.parse_battle_screenshots", new_callable=AsyncMock,
+                   return_value=json.dumps(speed_report())) as parse:
+            await runtime.run_group_turn(request, self.sender)
+            self.assertTrue(any(
+                "257.16" in call.args[0] for call in self.sender.send_group_text.await_args_list
+            ))
+            parse.assert_awaited_once_with(uploaded, mode="full", repair_paths=False)
+
+            details = view(message="natural-speed-detail")
+            details.text = "/测速 详情"
+            await runtime.run_group_turn(details, self.sender)
+            self.assertIn("猫祭 4% → 111%", self.sender.send_group_text.await_args.args[0])
+            parse.assert_awaited_once()
+
+            async def other_run(*args, **kwargs):
+                denied = json.loads(await battle_screenshot_tool(paths=uploaded))
+                self.assertIn("本人截图", denied["error"])
+                cached = json.loads(await battle_screenshot_tool(detail=True))
+                self.assertIn("没有可回查", cached["error"])
+                return denied["error"]
+
+            self.fake.agent.run = other_run
+            other = view(user="b", message="quoted-speed")
+            other.text = "帮我测速"
+            other.reply_message_id = request.message_id
+            other.attachments = [Attachment("image", path, quoted=True) for path in uploaded]
+            await runtime.run_group_turn(other, self.sender)
+            self.assertIn("本人截图", self.sender.send_group_text.await_args.args[0])
+            parse.assert_awaited_once()
+
+            async def reuse(*args, **kwargs):
+                reply = json.loads(await battle_screenshot_tool(reference_speeds={"米德": 228}))
+                return reply["summary"]
+
+            self.fake.agent.run = reuse
+            followup = view(message="natural-speed-reference")
+            followup.text = "用刚才上传的截图再帮我测速"
+            followup.reply_message_id = request.message_id
+            self.sender.send_group_text.reset_mock()
+            await runtime.run_group_turn(followup, self.sender)
+            self.assertTrue(any(
+                "257.16" in call.args[0] for call in self.sender.send_group_text.await_args_list
+            ))
+            self.assertEqual(parse.await_count, 2)
+
+    async def test_spoken_full_uses_full_parser_and_preserves_reference(self):
+        from agent.context import _current_user_workspace
+        from agent.group_games import _pending
+        from agent.inbound import Attachment
+        from test_battle_action_gauge import speed_report
+        from tools.speed_check import _recent
+
+        self.addCleanup(_pending.clear)
+        self.addCleanup(_recent.clear)
+        request = view(message="speed-with-shorthand")
+        request.text = "/测速 轻量 我方贝儿118"
+        request.attachment_kinds = ("image",)
+
+        async def attachments(_):
+            workspace = Path(_current_user_workspace.get())
+            files = [workspace / "first.png", workspace / "second.png"]
+            for path in files:
+                path.touch()
+            return [Attachment("image", str(path)) for path in files]
+
+        request.resolver = NS(resolve=AsyncMock(side_effect=attachments))
+
+        async def parse_result(paths, mode, **kwargs):
+            report = speed_report()
+            report["analysis_mode"] = mode
+            report["characters"][0]["name"] = "贝儿"
+            return json.dumps(report)
+
+        with patch("tools.battle_parser.parse_battle_screenshots",
+                   new_callable=AsyncMock, side_effect=parse_result) as parse:
+            await runtime.run_group_turn(request, self.sender)
+            self.assertIn("贝儿 118 速", self.sender.send_group_text.await_args.args[0])
+            self.assertIn("轻量估算", self.sender.send_group_text.await_args.args[0])
+
+            full = view(message="spoken-full")
+            full.text = "全量测速"
+            await runtime.run_group_turn(full, self.sender)
+            full_reply = self.sender.send_group_text.await_args.args[0]
+            self.assertIn("贝儿 118 速", full_reply)
+            self.assertNotIn("轻量估算", full_reply)
+            self.assertEqual([c.kwargs["mode"] for c in parse.await_args_list], ["light", "full"])
+            self.assertEqual(parse.await_args_list[0].args, parse.await_args_list[1].args)
+
+            repeated = view(message="spoken-full-again")
+            repeated.text = "测速 全量"
+            await runtime.run_group_turn(repeated, self.sender)
+            self.assertEqual(self.sender.send_group_text.await_args.args[0], full_reply)
+            self.assertEqual(parse.await_count, 2)
+
+            other = view(user="b", message="other-spoken-full")
+            other.text = "全量测速"
+            await runtime.run_group_turn(other, self.sender)
+            self.assertIn("请发送跑条前和跑条后的截图", self.sender.send_group_text.await_args.args[0])
+            self.assertEqual(parse.await_count, 2)
             self.assertFalse(self.calls)
 
     async def test_unmentioned_default_no_agent(self):

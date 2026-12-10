@@ -272,6 +272,11 @@ class WikiCatalog:
                 rows[key]["search_terms"].extend([canonical, *aliases])
         return rows
 
+    def entries_with_aliases(self, kind="char", *, groups=None):
+        """Return catalogue rows with aliases for exact entity lookups."""
+        groups = self.alias_groups(kind) if groups is None else groups
+        return self._with_aliases(self._entries(kind), groups)
+
     def _join_bond_elements(self, bonds):
         roles = self._with_aliases(self._entries("char"), self.alias_groups("char"))
         role_names = _name_lookup(roles.values())
@@ -333,7 +338,7 @@ class WikiCatalog:
         elements = _filters(element, self.elements, "属性")
         jobs = _filters(job, self.jobs, "职业")
         groups = self.alias_groups(kind) if groups is None else groups
-        entries = self._with_aliases(self._entries(kind), groups)
+        entries = self.entries_with_aliases(kind, groups=groups)
         if kind == "bond":
             self._join_bond_elements(entries)
         if view == "aliases":

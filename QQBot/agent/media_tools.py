@@ -1,10 +1,10 @@
 """Scoped sticker selection, image discovery and reviewed image delivery."""
-import asyncio,hashlib,json,os,secrets,subprocess,sys,time
+import asyncio,hashlib,json,os,re,secrets,subprocess,sys,time
 from collections import Counter
 
 from loguru import logger
 from pathlib import Path
-from . import image_sources as sources, media_ledger as ledger
+from . import image_moderation, image_sources as sources, media_ledger as ledger, pixiv_search
 from .group_resources import registry,local_file
 from .group_runtime import current_group_run
 
@@ -18,11 +18,18 @@ with Image.open(io.BytesIO(raw)) as im:
  if len(sys.argv)>1 and sys.argv[1] and {'PNG':'image/png','JPEG':'image/jpeg','WEBP':'image/webp','GIF':'image/gif'}.get(im.format)!=sys.argv[1]:raise ValueError()
  if im.format not in ('PNG','JPEG','WEBP','GIF') or im.width*im.height>20000000 or getattr(im,'n_frames',1)>100:raise ValueError()
  if im.width*im.height*getattr(im,'n_frames',1)>100000000:raise ValueError()
- im.seek(0);im.load();im=ImageOps.exif_transpose(im);im.thumbnail((1536,1536));im.convert('RGBA').save(sys.stdout.buffer,format='PNG')
+ im.seek(0);im.load();im=ImageOps.exif_transpose(im);im.thumbnail((1536,1536))
+ im=im.convert('RGBA')
+ if sys.argv[2]=='opaque':
+  background=Image.new('RGB',im.size,'white')
+  background.paste(im,mask=im.getchannel('A'))
+  im=background
+ im.save(sys.stdout.buffer,format='PNG')
 '''
 
-def normalize(raw,mime=""):
- p=subprocess.run([sys.executable,'-c',NORMALIZER,mime],input=raw,capture_output=True,timeout=10)
+def normalize(raw,mime="",*,opaque=False):
+ mode='opaque' if opaque else 'alpha'
+ p=subprocess.run([sys.executable,'-c',NORMALIZER,mime,mode],input=raw,capture_output=True,timeout=10)
  if p.returncode or len(p.stdout)>8*1024*1024:raise ValueError('图片解码失败或超限')
  return p.stdout
 
@@ -221,7 +228,7 @@ def _image_search_results(query, *, report=None):
 
     endpoint = os.environ.get("SEARXNG_ENDPOINT", "http://localhost:8082").rstrip("/")
     params = urlencode({"q": query, "format": "json", "categories": "images",
-                        "language": "zh-CN", "safesearch": "2"})
+                        "language": "zh-CN", "safesearch": "0" if image_moderation.test_mode() else "2"})
     request = Request(f"{endpoint}/search?{params}", headers={"Accept": "application/json"})
     with urlopen(request, timeout=12) as response:
         raw = response.read(2 * 1024 * 1024 + 1)
@@ -236,7 +243,7 @@ def _image_search_results(query, *, report=None):
     return results, unresponsive
 
 
-async def search_images(query="", limit=4, site=""):
+async def search_images(query="", limit=4, site="", filters=None):
     """Find direct image candidates and source pages, optionally for one site."""
     from .image_jobs import current_selection
 
@@ -252,26 +259,56 @@ async def search_images(query="", limit=4, site=""):
             return f"[Error] 本轮查找范围为 {selection.site}，请保留该来源。"
         selection.site = selection.site or site
         site = selection.site
-    result = await _search_images(query, limit, site=site)
+    options = {"filters": filters} if filters is not None else {}
+    result = await _search_images(query, limit, site=site, **options)
     if result.startswith("[") and selection is not None:
         selection.search_query = sources.search_terms(query, site)
         selection.remember_candidates(result)
-    return result
+    return _tool_candidates(result)
+
+
+def _tool_candidates(result):
+    try:
+        entries = json.loads(result)
+    except (TypeError, ValueError):
+        return result
+    if not isinstance(entries, list):
+        return result
+    return json.dumps([
+        {"candidate_id": entry.get("candidate_id") or entry["source_ref"],
+         "kind": entry.get("kind", "image"),
+         "title": sources.public_title(entry.get("title", "")),
+         "source_host": sources.host(entry.get("source_url") or entry.get("image_url") or entry.get("url")),
+         **({"pixiv": entry["pixiv"]} if "pixiv" in entry else {})}
+        for entry in entries
+        if isinstance(entry, dict) and (entry.get("candidate_id") or entry.get("source_ref"))
+    ], ensure_ascii=False)
 
 
 def image_search_unavailable(site):
-    text = "图片搜索服务暂时异常，这次没拿到可用结果。"
+    text = ("Pixiv 站内图片搜索服务暂时异常，这次没拿到可核验的结果。"
+            if site == "pixiv.net" else "图片搜索服务暂时异常，这次没拿到可用结果。")
     if site:
         text += f"目前还无法确认 {site} 上有没有相关图片。"
     return text + "可以稍后再试。"
 
 
-async def _search_images(query, limit, *, delivery_scope=None, site="", report=None):
+async def _search_images(query, limit, *, delivery_scope=None, site="", report=None, filters=None):
     report = report or _diagnostic("search_images")
-    query = query.strip()[:300]
+    query = query.strip()
     if not query:
         return _finish(report, "missing_query", "请提供图片搜索关键词。")
     site = site or sources.requested_site(query)
+    if site == "pixiv.net" and len(query) > 300:
+        return _finish(report, "invalid_filters", "Pixiv 搜图关键词和筛选条件合计请控制在 300 字内。", site=site)
+    pixiv_filters = None
+    if site == "pixiv.net":
+        try:
+            keyword, pixiv_filters = pixiv_search.parse(sources.site_keywords(query, site), filters)
+        except ValueError as error:
+            return _finish(report, "invalid_filters", f"Pixiv 搜图参数有误。{error}。", site=site)
+    elif filters is not None or re.search(r"(?:^|\s)--(?:days|from|to|sort|min-likes|min-bookmarks|rating)(?=\s|=|$)", query):
+        return _finish(report, "invalid_filters", "这些筛选条件需要指定 Pixiv。", site=site)
     query = sources.search_terms(query, site)
     async with _download_slots:
         try:
@@ -281,7 +318,20 @@ async def _search_images(query, limit, *, delivery_scope=None, site="", report=N
             images = set(data.get("blocked_image_hosts", []))
             if not valid() or not ledger.attempt(scope):
                 return _finish(report, "quota_or_scope", "图片搜索暂不可用，或已达到本会话的图片处理额度。")
-            results, unresponsive = await asyncio.to_thread(_image_search_results, query, report=report)
+            limit = max(1, min(int(limit), 6))
+            pixiv_stats = {}
+            if pixiv_filters is None:
+                results, unresponsive = await asyncio.to_thread(_image_search_results, query, report=report)
+            else:
+                from lib.media_download import validate_url
+
+                validate_url("https://www.pixiv.net/", pages)
+                found = await pixiv_search.search(keyword, pixiv_filters, limit)
+                results, unresponsive = found.entries, 0
+                pixiv_stats = {"provider": "pixiv", "scanned": found.scanned,
+                               "metadata_unavailable": found.metadata_unavailable,
+                               "rank_scope": found.rank_scope, "filters": pixiv_filters.summary()}
+                report("search_response", results=len(results), **pixiv_stats)
             if not valid():
                 return _finish(report, "invalid_scope", "图片搜索会话已失效。")
 
@@ -289,7 +339,6 @@ async def _search_images(query, limit, *, delivery_scope=None, site="", report=N
             seen_images, seen_sources, direct_sources = set(), set(), set()
             rejected_images, rejected_sources = Counter(), Counter()
             off_site = 0
-            limit = max(1, min(int(limit), 6))
             for item in results[:60]:
                 if not isinstance(item, dict):
                     continue
@@ -316,6 +365,8 @@ async def _search_images(query, limit, *, delivery_scope=None, site="", report=N
                     if source:
                         direct_sources.add(source)
                     entry = {"title": item_title, "image_url": image, "kind": "image"}
+                    if pixiv_filters is not None:
+                        entry["pixiv"] = item["pixiv"] | {"rank_scope": pixiv_stats["rank_scope"]}
                     if source:
                         entry["source_url"] = source
                     direct.append(entry)
@@ -329,8 +380,14 @@ async def _search_images(query, limit, *, delivery_scope=None, site="", report=N
             stats = dict(scanned=min(60, len(results)), direct=len(direct), source_only=len(source_pages),
                          site=site, off_site=off_site, unresponsive_engines=unresponsive,
                          image_rejections=dict(rejected_images),
-                         source_rejections=dict(rejected_sources))
+                         source_rejections=dict(rejected_sources)) | pixiv_stats
             if not candidates:
+                if pixiv_filters is not None and not results:
+                    if found.metadata_unavailable:
+                        return _finish(report, "upstream_unavailable", image_search_unavailable(site), **stats)
+                    if pixiv_filters.rating != "all-ages" and not found.scanned:
+                        return _finish(report, "pixiv_restricted", pixiv_search.RESTRICTED_EMPTY, **stats)
+                    return _finish(report, "filters_no_results", "本轮 Pixiv 搜索未找到符合条件的作品。", **stats)
                 if unresponsive:
                     return _finish(report, "upstream_unavailable", image_search_unavailable(site), **stats)
                 note = (f"这次限定 {site} 的搜索没有找到可用候选。如需扩大范围，请先询问用户。"
@@ -339,24 +396,35 @@ async def _search_images(query, limit, *, delivery_scope=None, site="", report=N
             for entry in candidates:
                 if "image_url" in entry:
                     entry["candidate_id"] = ledger.candidate(scope, entry["image_url"])
+                else:
+                    entry["source_ref"] = ledger.candidate(scope, entry["source_url"])
             from .conversation_events import remember_image_search
             remember_image_search(query, candidates)
             outcome = "direct_candidates" if direct else "source_only"
             return _finish(report, outcome, json.dumps(candidates, ensure_ascii=False),
                            returned=len(candidates), **stats)
-        except (OSError, ValueError, TypeError, AttributeError) as error:
+        except pixiv_search.RestrictedSearch as error:
+            return _finish(report, "pixiv_restricted", str(error) + "。", site=site)
+        except pixiv_search.Unavailable as error:
+            return _finish(report, "search_failed", image_search_unavailable(site), site=site, error_code=str(error))
+        except (OSError, ValueError, TypeError, AttributeError, TimeoutError) as error:
             return _finish(report, "search_failed", image_search_unavailable(site), site=site,
                            **_error_details(error))
 
 
-async def discover_images(url=""):
+async def discover_images(url="", candidate_id=""):
     from .image_jobs import current_selection
 
     selection = current_selection.get()
+    if candidate_id:
+        entry = selection.metadata.get(candidate_id, {}) if selection and isinstance(candidate_id, str) else {}
+        if entry.get("kind") != "source_page":
+            return "[Error] 请提供本轮搜索返回的来源页编号。"
+        url = entry["source_url"]
     result = await _discover_scoped_images(url, site=selection.site if selection else "")
     if selection is not None:
         selection.remember_candidates(result)
-    return result
+    return _tool_candidates(result)
 
 
 async def _discover_scoped_images(url, *, delivery_scope=None, site="", report=None):

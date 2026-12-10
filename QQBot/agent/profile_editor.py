@@ -171,16 +171,9 @@ def _upload_row(db, ident, scope, *, current=None):
     return row
 
 
-def upload_image(store, current, key, raw):
+def normalize_upload(raw):
     if len(raw) > UPLOAD_LIMIT:
         raise ValueError("单张图片不能超过 10 MB。")
-    if key == CUSTOM_TARGET:
-        key, name = "", "主页自定义立绘"
-    else:
-        card = _item(store, current, key)
-        if card["kind"] != "character":
-            raise ValueError("请选择已持有的角色，或上传为主页自定义立绘。")
-        name = card["name"]
     try:
         with Image.open(io.BytesIO(raw), formats=("PNG", "JPEG", "WEBP")) as source:
             if getattr(source, "is_animated", False) or source.width * source.height > 20_000_000:
@@ -193,6 +186,20 @@ def upload_image(store, current, key, raw):
                 normalized.paste(decoded)
     except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
         raise ValueError("请选择可读取的静态 PNG、JPEG 或 WebP 图片。") from exc
+    return normalized
+
+
+def upload_image(store, current, key, raw):
+    if len(raw) > UPLOAD_LIMIT:
+        raise ValueError("单张图片不能超过 10 MB。")
+    if key == CUSTOM_TARGET:
+        key, name = "", "主页自定义立绘"
+    else:
+        card = _item(store, current, key)
+        if card["kind"] != "character":
+            raise ValueError("请选择已持有的角色，或上传为主页自定义立绘。")
+        name = card["name"]
+    normalized = normalize_upload(raw)
     ident, digest, now = secrets.token_hex(16), hashlib.sha256(raw).hexdigest(), time.time()
     target = _upload_path(store, ident)
     try:

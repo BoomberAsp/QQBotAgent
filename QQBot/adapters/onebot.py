@@ -315,6 +315,15 @@ class OneBotAttachmentResolver:
         self._bot = bot
         self._event = event
 
+    async def _file(self, segment, *, quoted=False):
+        data = segment.data
+        name = (data.get("name") or data.get("filename") or data.get("file_name")
+                or data.get("title") or data.get("file") or "file")
+        path, error = await _download_and_save_file(data.get("url", ""), name,
+                                                    bot=self._bot, file_id=data.get("file_id", ""))
+        return Attachment(kind="file", path=path or "", name=name, error=error or "",
+                          quoted=quoted, explicit_quote=quoted)
+
     async def resolve(self, view: InboundMessage) -> list[Attachment]:
         out: list[Attachment] = []
         message_id = str(self._event.message_id)
@@ -328,15 +337,7 @@ class OneBotAttachmentResolver:
                 out.append(Attachment(kind="image", path=saved_path or "",
                                       name=name, error=error or ""))
             elif seg.type == "file":
-                url = seg.data.get("url", "")
-                name = (seg.data.get("name") or seg.data.get("filename")
-                        or seg.data.get("file_name") or seg.data.get("title")
-                        or seg.data.get("file") or "file")
-                file_id = seg.data.get("file_id", "")
-                saved_path, error = await _download_and_save_file(
-                    url, name, bot=self._bot, file_id=file_id)
-                out.append(Attachment(kind="file", path=saved_path or "",
-                                      name=name, error=error or ""))
+                out.append(await self._file(seg))
             elif seg.type == "record":
                 saved_path, error = await _download_voice(
                     self._bot, seg.data, message_id)
@@ -347,13 +348,16 @@ class OneBotAttachmentResolver:
         quoted_id = str(getattr(reply, "message_id", "") or getattr(reply, "id", "") or "")
         if quoted_id and quoted_id == view.reply_message_id:
             for seg in quoted_segments:
+                if view.is_group and getattr(seg, "type", None) == "file":
+                    out.append(await self._file(seg, quoted=True))
+                    continue
                 if getattr(seg, "type", None) not in {"image", "mface"}:
                     continue
                 file_id = seg.data.get("file", "")
                 saved_path, error = await _download_and_save_file(
                     seg.data.get("url", ""), f"image-{file_id}", bot=self._bot, file_id=file_id)
                 out.append(Attachment(kind="image", path=saved_path or "", name=f"image-{file_id}",
-                                      error=error or "", quoted=True))
+                                      error=error or "", quoted=True, explicit_quote=True))
         return out
 
 

@@ -109,11 +109,10 @@ from tools.builtin_tools import (
     web_fetch,
     download_repo,
     shell_exec,
-    summarize_pdf,
     delete_workspace_file,
     _ensure_workspace_dirs,
 )
-from tools.file_tools import read_file
+from .group_documents import read_file, summarize_pdf
 from tools import image_source_followup, image_source_tools
 from tools.map_tools import (
     geocode,
@@ -134,6 +133,7 @@ from tools.legacy_tools import (
 from tools.character_detail import character_detail, character_detail_with_card
 from tools.character_list import list_characters
 from tools.character_effects import search_bond_effects, search_character_effects
+from tools.character_rating import SCOPES as RATING_SCOPES, lookup_character_rating
 from tools.bond_detail import bond_detail, bond_detail_with_card
 from tools.speed_check import battle_screenshot_tool
 from tools.card_renderer import (
@@ -337,7 +337,7 @@ def _build_tool_registry() -> ToolRegistry:
     )
     registry.register(
         image_source_tools.TOOL_NAME, image_source_tools.find_image_source,
-        "反查用户已同意查询的单张图片，返回结构化证据。"
+        "收到用户查找图片来源的意图后，直接反查当前上传或引用的单张图片，无须二次确认。"
         "先用 search（无需参数），再按返回的可用动作与 ID 有限复查。",
         {
             "type": "object", "additionalProperties": False,
@@ -397,10 +397,11 @@ def _build_tool_registry() -> ToolRegistry:
     )
     registry.register(
         "summarize_pdf", summarize_pdf,
-        "提取并总结PDF文件内容",
+        "提取 PDF 的文本供总结。群聊只处理本轮列出的 PDF 附件。",
         {
             "type": "object",
-            "properties": {"file_path": {"type": "string", "description": "服务器上的PDF文件路径"}},
+            "properties": {"file_path": {"type": "string",
+                                         "description": "私聊传工作区 PDF 路径，群聊传本轮 PDF 附件标识。"}},
             "required": ["file_path"],
         },
     )
@@ -408,13 +409,14 @@ def _build_tool_registry() -> ToolRegistry:
         "read_file", read_file,
         "读取用户上传的文件内容。支持文本文件（代码、日志、配置等）、PDF文件、图片和语音/音频消息。"
         "文本和PDF返回文字内容，图片返回基础信息+AI分析，音频返回元数据+AI转录和情绪分析（需配置音频模型）。"
-        "大文本文件单次最多返回 50K 字符，截断时会提示下一段的 offset，可分段续读。",
+        "大文本文件单次最多返回 50K 字符，截断时会提示下一段的 offset，可分段续读。"
+        "群聊只处理本轮列出的文本或 PDF 附件。",
         {
             "type": "object",
             "properties": {
                 "file_path": {
                     "type": "string",
-                    "description": "文件路径。用户上传的文件会自动保存到 data/workspace/uploads/ 目录。",
+                    "description": "私聊传工作区文件路径，群聊传本轮附件标识。",
                 },
                 "offset": {
                     "type": "integer",
@@ -654,6 +656,10 @@ def _build_tool_registry() -> ToolRegistry:
         "target": {"type": "string", "enum": ["any", "self", "allies", "team", "enemy"], "description": "allies 包含能覆盖队友的单体或群体效果"},
         "activation": {"type": "string", "enum": ["any", "constant", "conditional"]},
         "status": {"type": "string", "description": "状态名称或内部 ID"},
+        "keywords": {"type": "array", "items": {"type": "string"},
+                     "description": "原文同一句都要包含的词或短语。可只传此项或与 any_keywords 组合。"},
+        "any_keywords": {"type": "array", "items": {"type": "string"},
+                         "description": "原文同一句至少包含其中一个词或短语，适合同义说法。"},
         "polarity": {"type": "string", "enum": ["any", "positive", "negative", "unclassified"], "default": "any"},
         "release_status": {"type": "string", "enum": ["released", "unreleased", "unknown", "all"], "default": "released"},
         "offset": {"type": "integer", "minimum": 0, "default": 0},
@@ -661,7 +667,13 @@ def _build_tool_registry() -> ToolRegistry:
     }
     registry.register(
         "search_character_effects", search_character_effects,
-        "按技能、被动、觉醒和特殊 Buff 反查 Ark Re:Code 角色。"
+        "按技能原文或结构化效果反查 Ark Re:Code 角色。未收录为独立效果的机制用原文关键词。"
+        "例如禁止反击用 keywords=[反击]、any_keywords=[无法,禁止,不会被,不能]。"
+        "原文模式可按角色和上线状态筛选，省略 effect/status 和其他结构化筛选。"
+        "用命中原句核对作用范围和条件，区分敌方无法反击与单次攻击不会被反击。"
+        "普通阵容建议只列已上线角色。查机制是否存在且已上线结果没有直接证据时，可用 release_status=all，注明上线状态。"
+        "状态索引没有结果时改查原文，避免将通用驱散当作专门限制。"
+        "已收录的技能、被动、觉醒和特殊 Buff 可用结构化参数。"
         "问哪些角色能给队友上免疫，使用 effect=immunity,operation=grant,target=allies；"
         "问自带命中率用 effect=hit_rate,target=self，效果命中用 effect=effect_hit。"
         "具体正负状态用 effect=status,status=状态名或ID；施加用 grant，解除用 remove。"
@@ -673,8 +685,27 @@ def _build_tool_registry() -> ToolRegistry:
          "role": {"type": "string", "description": "可选，核对单个角色的名称、别名或 ID"}}},
     )
     registry.register(
+        "lookup_character_rating", lookup_character_rating,
+        "查询星陨角色的社区综合强度，用于比较、抽取养成和给已核对机制的配队或反制候选排序。"
+        "传角色全名、别名或 ID，可同时查多位。省略角色只能得到综合候选。"
+        "标明返回的来源和日期。当前只有综合评级，不能把它当作某玩法评级、克制证据或自动战斗表现。"
+        "未收录不能推断为低强度，别名歧义时核对角色。只问技能或剧情时不用。",
+        {"type": "object", "additionalProperties": False, "properties": {
+            "roles": {"type": "array", "minItems": 1, "maxItems": 12,
+                      "items": {"type": "string", "minLength": 1, "maxLength": 64},
+                      "description": "角色名、别名或 ID。省略时列出少量综合候选。"},
+            "scope": {"type": "string", "enum": list(RATING_SCOPES), "default": "overall",
+                      "description": "问题的玩法场景，用于提示综合评级与场景评级的区别。"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 12, "default": 8,
+                      "description": "省略 roles 时最多返回多少候选。"},
+        }},
+    )
+    registry.register(
         "search_bond_effects", search_bond_effects,
-        "按装备效果和特殊状态反查 Ark Re:Code 的神器／羁绊。问哪些神器有某种效果时用此工具。"
+        "按装备效果原文或结构化效果反查 Ark Re:Code 的神器／羁绊。"
+        "用 keywords 传同一句必含词，any_keywords 传同一句择一的近义词。"
+        "原文模式可按装备名称和上线状态筛选，省略结构化效果参数。"
+        "用原文核对触发条件和对象，状态索引没有结果时也可查原文。"
         "免疫用 immunity；普通命中率用 hit_rate，效果命中用 effect_hit。"
         "指定正负状态用 effect=status 加状态名称或 ID；施加用 grant，解除用 remove。"
         "驱散敌方增益用 dispel,target=enemy,polarity=positive；净化我方减益用 dispel,polarity=negative。"
@@ -716,7 +747,7 @@ def _build_tool_registry() -> ToolRegistry:
     )
     registry.register(
         "parse_battle_screenshots", battle_screenshot_tool,
-        "Ark Re:Code 截图测速。使用用户上传或引用的原始文件路径，默认全量。"
+        "Ark Re:Code 截图测速。默认全量。私聊使用用户上传或引用的原始图片路径，群聊省略 paths，使用本轮绑定的本人截图。"
         "已知我方速度就一并传 reference_speeds，资料齐全时直接返回简报；"
         "clarification 表示需要核对的具体条件。只询问缺失或影响结果的信息。"
         "用户要求查看详情时传 detail=true；已有结果时省略 paths，回查当前会话。"
@@ -2052,6 +2083,7 @@ def _get_user_info() -> str:
     fun_tools = {"gacha_pull", "play_gacha_animation", "calculate_speed",
                  "compare_speed_probability", "explain_code", "translate_text",
                  "character_detail", "list_characters", "search_character_effects", "search_bond_effects",
+                 "lookup_character_rating",
                  "bond_detail", "parse_battle_screenshots"}
     misc = allowed - info_tools - dev_tools - fun_tools
 
@@ -2455,6 +2487,9 @@ def _build_story_context(persona_key: str, query: str, pm) -> tuple:
                 scope = make_scope(persona_key)
             if not active(scope) or scope.persona != persona_key:
                 return "", ""
+            if scope.ark_event_plan:
+                from lib.story_router import tool_search
+                return tool_search(scope.ark_event_plan.query, 6, scope)[:3200], ""
             if scope.game == "hsr":
                 q = _story_query_from(query)
                 return (hsr_injection(persona_key, q, scope, 3200) if q else ""), ""
@@ -2605,22 +2640,8 @@ def _stream_delivery(kind: str) -> None:
         pass
 
 
-async def _run_private_image_job(view, scope, sender, request, *, selection=None, preferred=None):
-    from . import conversation_events, image_jobs, image_selection
-
-    persona = json.loads(scope)[2]
-    persona_text = get_character_registry().load(persona) or ""
-    session = _special_sessions.get_active(view.user_id)
-    if session is None and hasattr(_session_manager, "get_or_create"):
-        session = _session_manager.get_or_create(view.user_id)
-    context = {"用户原话": conversation_events.clean(view.text, 1200),
-               "历史": image_selection.history_excerpt(getattr(session, "context", [])),
-               "近期事件": conversation_events.prompt(view.text)}
-
-    async def pick(job, candidates):
-        client = image_selection.vision_client(_model_router, preferred)
-        return await agent.select_web_images(client, persona_text, context, job["query"], job["wanted"],
-                                             candidates, timeout=image_jobs.REVIEW_TIMEOUT)
+async def _run_private_image_job(view, scope, sender, request, *, selection=None):
+    from . import conversation_events, image_jobs
 
     async def receipt(text, rows):
         await _send_receipt_kb(text, rows, sender=sender, label="image_job")
@@ -2631,7 +2652,7 @@ async def _run_private_image_job(view, scope, sender, request, *, selection=None
     def valid():
         return _view_scope(view) == scope and _private_event_generation(view, scope) == generation
 
-    await image_jobs.handle_private_turn(view, scope, sender, receipt, request, selection=selection, pick=pick,
+    await image_jobs.handle_private_turn(view, scope, sender, receipt, request, selection=selection,
                                          generation=generation, still_current=valid)
 
 
@@ -2807,7 +2828,6 @@ async def handle_agent_turn(view: InboundMessage):
 
     from agent.cognitive_state import current_scope
     image_scope = current_scope.get()
-    image_offer = image_source_tools.take_offer(view, image_scope)
     if await _handle_memory_control(view):
         return
 
@@ -3045,6 +3065,7 @@ async def handle_agent_turn(view: InboundMessage):
     attachments = await view.load_attachments()
     image_key = (view.platform, view.self_id, user_id, image_scope)
     referring, ordinal = image_context.reference(text_content)
+    referring = referring or image_source_tools.wants_search(text_content)
     if not image_context.images_only(attachments) and (referring or view.reply_message_id):
         recalled = image_context.recall(image_key, view.reply_message_id)
         if image_context.local_images(recalled, _current_user_workspace.get()):
@@ -3074,7 +3095,7 @@ async def handle_agent_turn(view: InboundMessage):
             await _safe_send(await image_source_followup.run(followup, workspace))
             return
         image_search = image_source_tools.prepare(
-            view, workspace, attachments, image_offer, text=text_content)
+            view, workspace, attachments, "", text=text_content)
     for att in attachments:
         has_quoted_attachment = has_quoted_attachment or att.quoted
         if att.kind == "image":
@@ -3143,8 +3164,7 @@ async def handle_agent_turn(view: InboundMessage):
             ack = f"收到图片。{image_search.question}"
         if quota_warn:
             ack += f"\n\n{quota_warn}"
-        if await _safe_send(ack):
-            image_source_tools.remember_offer(view, image_scope, image_search)
+        await _safe_send(ack)
         return
 
     # ── Build augmented message ────────────────────────────────────
@@ -3191,7 +3211,7 @@ async def handle_agent_turn(view: InboundMessage):
             "暂时没有具体问题时可以只接话；无需逐项描述整张图。"
         )
     if image_search.question:
-        augmented_message += "\n[系统提示] 回复后会附上找图确认问题，请自然回应即可。"
+        augmented_message += "\n[系统提示] 回复后会附上目标图片选择问题。"
 
     # Guard: nothing to process
     if not augmented_message:
@@ -3323,7 +3343,7 @@ async def handle_agent_turn(view: InboundMessage):
         selection = current_selection.get()
 
         async def _progress(msg: str):
-            if selection and selection.candidates:
+            if selection and selection.has_work:
                 return
             if streamer is not None and not streamer.broken:
                 if streamer.answer_opened:
@@ -3344,7 +3364,7 @@ async def handle_agent_turn(view: InboundMessage):
         # buffered md+kb path. open_answer failure sets streamer.broken,
         # which silences every later delta (answer ships buffered).
         async def _content_delta(delta: str):
-            if (selection and selection.candidates) or streamer is None or streamer.broken:
+            if (selection and selection.has_work) or streamer is None or streamer.broken:
                 return
             if not streamer.answer_opened:
                 if _turn_keyboard.get():
@@ -3417,7 +3437,11 @@ async def handle_agent_turn(view: InboundMessage):
         # Personas not on the list get neither the L4 injection nor the
         # story_search tool, so UGC characters never recite the game's canon.
         _story_persona_ok = _story_persona_allowed(persona_key)
-        from lib.story_router import current_story_scope
+        from lib.story_router import current_story_scope, plan_ark_scope
+        if game_question in {"story", "mixed"}:
+            story_scope = await asyncio.to_thread(
+                plan_ark_scope, story_scope, _story_query_from(text_content or augmented_message)
+            )
         current_story_scope.set(story_scope)
         if is_creation:
             # UGC creation interview: neutral assistant persona (globally-shared
@@ -3451,6 +3475,8 @@ async def handle_agent_turn(view: InboundMessage):
         if native_story or game_question == "mixed":
             _current_personality.set(persona_key)
             allowed_tools = set(allowed_tools) | {"story_search"}
+        if not story_scope or story_scope.game != "ark_re":
+            allowed_tools.discard("lookup_character_rating")
         if game_question == "story":
             allowed_tools.difference_update(GAMEPLAY_TOOLS | {"delegate_task"})
         elif game_question == "gameplay":
@@ -3481,7 +3507,8 @@ async def handle_agent_turn(view: InboundMessage):
             if character_plane or persona_mode != "split" or native_story or game_question == "mixed":
                 _story_block, _story_char = await asyncio.to_thread(
                     _build_story_context, persona_key, text_content or augmented_message, pm)
-        _current_story_context.set("\n\n".join(filter(None, (game_reply_rule(game_question), _story_block))))
+        reply_rule = game_reply_rule(game_question, rating_available="lookup_character_rating" in allowed_tools)
+        _current_story_context.set("\n\n".join(filter(None, (reply_rule, _story_block))))
         _current_story_char_id.set(_story_char)
 
         # Idea 3 — suggest upgrading a long temporary session to a special session.
@@ -3536,11 +3563,11 @@ async def handle_agent_turn(view: InboundMessage):
             image_source_tools.current.reset(image_search_token)
             _current_sender.reset(token)
 
-        if selection and selection.candidates and _sdr is not None:
+        if selection and selection.has_work and _sdr is not None:
             if streamer is not None:
                 await streamer.close()
             await _run_private_image_job(view, current_scope.get(), _sdr, selection.request(view.text),
-                                         selection=selection, preferred=client)
+                                         selection=selection)
             return
 
         # ── Revoicing layer (Bond-System-Design.md §3.3) ──
@@ -3639,9 +3666,6 @@ async def handle_agent_turn(view: InboundMessage):
         if not sent_via_stream:
             # Send response (split long messages)
             await _send_response(response)
-        if question and (not sent_via_stream or question in _remainder
-                         or question in streamer.answer_sent):
-            image_source_tools.remember_offer(view, image_scope, image_search)
 
         # ── Creation session auto-close (scene-session-archive-design.md §5.2/D6):
         # create_character 本轮成功 → 访谈会话无保留价值（设定已完整落入角色卡），
@@ -3956,8 +3980,18 @@ async def handle_continuous_turn(view: InboundMessage):
             # ── Plane context ──
             character_plane = (persona_mode == "split" and plane == "social")
             _story_persona_ok = _story_persona_allowed(persona_key)
-            from lib.story_router import current_story_scope, make_scope
-            current_story_scope.set(make_scope(persona_key, "private:" + _current_platform.get() + ":" + str(user_id)))
+            from lib.game_intent import game_intent, game_reply_rule
+            from lib.story_router import current_story_scope, make_scope, plan_ark_scope
+            story_scope = make_scope(persona_key, "private:" + _current_platform.get() + ":" + str(user_id))
+            story_scope = await asyncio.to_thread(
+                plan_ark_scope, story_scope, _story_query_from(text_content or augmented_message)
+            )
+            current_story_scope.set(story_scope)
+            rating_intent = ""
+            if story_scope and story_scope.game == "ark_re":
+                rating_intent = game_intent(text_content or augmented_message, game="ark_re") or "undecided"
+            if rating_intent in {"", "story"}:
+                allowed_tools.discard("lookup_character_rating")
             if character_plane:
                 client = _model_router.flash_client
                 # Social plane keeps only delegate_task (+ window control).
@@ -3986,7 +4020,9 @@ async def handle_continuous_turn(view: InboundMessage):
             if _story_persona_ok and (character_plane or persona_mode != "split" or _hsr_native):
                 _story_block, _story_char = await asyncio.to_thread(
                     _build_story_context, persona_key, text_content or augmented_message, pm)
-            _current_story_context.set(_story_block)
+            rating_rule = (game_reply_rule(rating_intent, rating_available=True)
+                           if "lookup_character_rating" in allowed_tools else "")
+            _current_story_context.set("\n\n".join(filter(None, (rating_rule, _story_block))))
             _current_story_char_id.set(_story_char)
 
             _survey_token = _current_survey_context.set(
@@ -7572,13 +7608,24 @@ from .media_tools import discover_images, search_images, send_sticker
 _tool_registry.register(
     "search_images", search_images,
     "用 query 提供主题。用户明确指定来源网站时，独立传 site 域名，例如 pixiv.net，并沿用该来源。"
-    "返回图片候选和来源页。用户要求发图时把候选编号交给 fetch_image。"
-    "来源页可交给 discover_images，或作为 source_page URL 交给 fetch_image。"
+    "返回图片及来源页的候选编号。用户要求发图时把编号交给 fetch_image。"
+    "也可以用来源页编号调用 discover_images。候选通过内容审核后按搜索顺序投递。"
     "搜索服务异常时说明本轮暂未查到，指定网站的收录情况仍未确认。"
-    "指定网站正常搜索但没有可用候选时，说明本轮结果，再询问用户是否扩大范围。",
-    {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"},
-                                     "site": {"type": "string", "description": "用户指定的来源域名，例如 pixiv.net"}},
-     "required": ["query"]},
+    "Pixiv 支持 filters。最近天数与起止日期二选一，点赞和收藏是独立门槛。"
+    "用户指定筛选条件时应保留，筛选无结果或分级不可用时如实说明。",
+    {"type": "object", "properties": {
+        "query": {"type": "string"}, "limit": {"type": "integer"},
+        "site": {"type": "string", "description": "用户指定的来源域名，例如 pixiv.net"},
+        "filters": {"type": "object", "additionalProperties": False, "properties": {
+            "days": {"type": "integer", "minimum": 1, "maximum": 3650},
+            "start_date": {"type": "string", "description": "YYYY-MM-DD，含当天"},
+            "end_date": {"type": "string", "description": "YYYY-MM-DD，含当天"},
+            "sort": {"type": "string", "enum": ["latest", "oldest", "popular", "likes", "bookmarks"]},
+            "min_likes": {"type": "integer", "minimum": 0},
+            "min_bookmarks": {"type": "integer", "minimum": 0},
+            "rating": {"type": "string", "enum": ["all-ages", "r18", "r18g"]},
+        }},
+    }, "required": ["query"]},
 )
 _tool_registry.register("send_sticker", send_sticker,
     "发送当前人格已批准表情包。use可指定安慰、庆祝、吐槽运气、问候、感谢、惊讶、无语、认输或接梗。"
@@ -7587,9 +7634,9 @@ _tool_registry.register("send_sticker", send_sticker,
                                    "use":{"type":"string"},"repeat":{"type":"boolean"}}})
 _tool_registry.register(
     "fetch_image", fetch_image,
-    "用户明确要求发送网络图片时使用。传入当前会话的 candidate_id、按优先顺序排列的 candidate_ids，"
-    "或公网 HTTPS 图片直链、搜索返回的来源页 url。count 指定要发几张，用户没指定时填 1。"
-    "工具收集候选，主代理会结合画面选图。投递、进度及失败以系统回执为准。",
+    "用户明确要求发送网络图片时使用。传入当前会话的 candidate_id 或 candidate_ids，"
+    "或用户给出的公网 HTTPS 图片直链。count 指定要发几张，用户没指定时填 1。"
+    "服务按搜索顺序发送符合条件并通过审核的图片。投递、进度及失败以系统回执为准。",
     {"type": "object", "properties": {
         "url": {"type": "string"},
         "candidate_id": {"type": "string"},
@@ -7597,4 +7644,9 @@ _tool_registry.register(
         "count": {"type": "integer", "minimum": 1, "maximum": 4},
     }},
 )
-_tool_registry.register("discover_images",discover_images,"从来源页提取至多 6 个图片候选。当前指定了来源网站时，沿用该来源查找。网页没有图片时返回具体原因。",{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]})
+_tool_registry.register(
+    "discover_images", discover_images,
+    "传本轮搜索给出的来源页 candidate_id 或用户提供的来源页 url，返回至多 6 个图片候选编号。"
+    "仍需交给 fetch_image 审核和选图，指定网站时沿用该来源。",
+    {"type": "object", "properties": {"url": {"type": "string"}, "candidate_id": {"type": "string"}}},
+)

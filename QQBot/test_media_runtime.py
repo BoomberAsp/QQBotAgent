@@ -99,43 +99,52 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
   self.assertEqual([x["title"] for x in out], ["合法图片", "只有页面"])
   self.assertIn("direct_candidates", str(log.info.call_args_list))
   self.assertNotIn("不应记录的私聊关键字", str(log.info.call_args_list))
-  self.assertEqual(out[0]['source_url'],'https://pages.example/post')
+  self.assertEqual(out[0]['source_host'],'pages.example')
+  self.assertNotIn('source_url',out[0]);self.assertNotIn('image_url',out[0])
   self.assertEqual(ledger.candidate_url('g',out[0]['candidate_id']),'https://images.example/art.png')
   self.assertEqual(ledger.candidate_url('other',out[0]['candidate_id']),'')
   self.assertNotIn('image_url',out[1]);deliver.assert_not_awaited()
 
- async def test_search_limits_results_to_requested_site_and_classifies_pixiv_pages(self):
+ async def test_search_uses_native_pixiv_and_only_exposes_scoped_candidate_refs(self):
   page = "https://www.pixiv.net/artworks/12345"
-  embed = "https://embed.pixiv.net/artwork.php?illust_id=12345"
-  direct = "https://i.pximg.net/img-original/another.png"
-  results = [
-   {"url": "https://pinterest.example/post", "img_src": "https://pinterest.example/result.png"},
-   {"url": "https://pixiv.net.example/artworks/12345", "img_src": direct},
-   {"url": page, "img_src": embed, "title": "作品页"},
-   {"url": "https://www.pixiv.net/en/artworks/54321", "img_src": direct, "title": "直链"},
-  ]
-  with patch.object(media, "_image_search_results", return_value=(results, 0)) as upstream:
-   out = json.loads(await media.search_images("向日葵 pixiv", site="pixiv.net"))
-   self.assertEqual(upstream.call_args.args, ("site:pixiv.net 向日葵",))
-   self.assertEqual([(entry["title"], entry["kind"]) for entry in out],
-                    [("直链", "image"), ("作品页", "source_page")])
-   self.assertEqual(out[1]["source_url"], page)
-   self.assertNotIn("candidate_id", out[1])
-   self.assertEqual(ledger.candidate_url(self.run.scope, out[0]["candidate_id"]), direct)
-   self.assertIn("来源必须是公网网站域名", await media.search_images("向日葵", site="https://pixiv.net"))
+  direct = "https://i.pximg.net/img-original/12345_p0.png"
+  stats = {"id": "12345", "rating": "all-ages", "likes": 120, "bookmarks": 66}
+  fixture = media.pixiv_search.Results([{"url": page, "img_src": direct, "title": "作品", "pixiv": stats}],
+                                       8, 0, "pixiv_order")
+  with (patch.object(media.pixiv_search, "search", AsyncMock(return_value=fixture)) as pixiv,
+        patch.object(media, "_image_search_results") as legacy):
+   out = json.loads(await media.search_images("向日葵 pixiv", site="pixiv.net", filters={"min_likes": 100}))
+  legacy.assert_not_called()
+  self.assertEqual(pixiv.await_args.args, ("向日葵", media.pixiv_search.Filters(min_likes=100), 4))
+  self.assertEqual(out[0]["pixiv"]["likes"], 120)
+  self.assertNotIn("image_url", out[0])
+  self.assertNotIn("source_url", out[0])
+  self.assertEqual(ledger.candidate_url(self.run.scope, out[0]["candidate_id"]), direct)
+  self.assertIn("来源必须是公网网站域名", await media.search_images("向日葵", site="https://pixiv.net"))
+
+ async def test_fetch_preserves_original_search_rank_when_the_model_passes_a_later_candidate(self):
+  from agent import image_jobs
+  urls = [f"https://cdn.example/{i}.png" for i in range(3)]
+  with image_jobs.collect_candidates() as selection:
+   with patch.object(media,"_image_search_results",return_value=([{"img_src":url} for url in urls],0)):
+    result = json.loads(await media.search_images("长城"))
+   self.assertIn("内容审核", await image_jobs.fetch_image(candidate_id=result[-1]["candidate_id"]))
+   ranked, fallback = selection.delivery_candidates()
+  self.assertFalse(fallback)
+  self.assertEqual([ledger.candidate_url(self.run.scope, item["candidate_id"]) for item in ranked], urls)
 
  async def test_search_distinguishes_upstream_errors_from_a_healthy_empty_result(self):
   with patch.object(media, "_image_search_results", return_value=([], 5)):
-   failed = await media.search_images("挽昼", site="pixiv.net")
+   failed = await media.search_images("挽昼", site="photos.example")
   with patch.object(media, "_image_search_results", return_value=([], 0)):
-   empty = await media.search_images("挽昼", site="pixiv.net")
+   empty = await media.search_images("挽昼", site="photos.example")
   self.assertIn("搜索服务暂时异常", failed)
-  self.assertIn("无法确认 pixiv.net", failed)
-  self.assertIn("这次限定 pixiv.net 的搜索没有找到可用候选", empty)
+  self.assertIn("无法确认 photos.example", failed)
+  self.assertIn("这次限定 photos.example 的搜索没有找到可用候选", empty)
   with patch.object(media, "_image_search_results", return_value=([
-      {"url": "https://www.pixiv.net/artworks/123", "img_src": "https://i.pximg.net/image.png"},
+      {"url": "https://photos.example/artworks/123", "img_src": "https://images.example/image.png"},
   ], 5)):
-   result = json.loads(await media.search_images("挽昼", site="pixiv.net"))
+   result = json.loads(await media.search_images("挽昼", site="photos.example"))
   self.assertEqual(len(result), 1)
 
  async def test_discovery_preserves_scope_on_source_page_redirect(self):
@@ -171,7 +180,8 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
   download=AsyncMock(side_effect=[MediaHTTPError(404),(page,'text/html','https://pages.example/post')])
   with patch('lib.media_download.download',download):
    out=json.loads(await media.discover_images('https://pages.example/post'))
-  self.assertEqual(out[0]['url'],'https://images.example/allowed.png')
+  self.assertNotIn('url',out[0])
+  self.assertEqual(ledger.candidate_url(self.run.scope,out[0]['candidate_id']),'https://images.example/allowed.png')
   self.assertEqual(download.await_args_list[0].args[1], {"images.example"})
 
  async def test_discover_logs_script_page_before_domain_filter_and_does_not_create_candidate(self):
@@ -199,7 +209,7 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
    self.assertIn("图片黑名单", await image_jobs.fetch_image("https://blocked.example/a"))
    self.assertIn("属于其他会话", await image_jobs.fetch_image(candidate_id=foreign))
    self.assertFalse(selection.candidates)
-   self.assertIn("看图选择", await image_jobs.fetch_image(candidate_id=owned))
+   self.assertIn("内容审核", await image_jobs.fetch_image(candidate_id=owned))
    self.assertEqual(list(selection.candidates), ["https://images.example/a"])
   self.assertIn("没有可发送图片的聊天回合", await image_jobs.fetch_image(candidate_id=owned))
 

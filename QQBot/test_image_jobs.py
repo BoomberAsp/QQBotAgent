@@ -4,6 +4,7 @@ import io
 import json
 import os
 import tempfile
+import time
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
@@ -12,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from PIL import Image
 
-from agent import group_runtime, image_job_store as store, image_jobs, media_ledger
+from agent import group_runtime, image_job_store as store, image_jobs, image_moderation, media_ledger
 from agent.context import _turn_sender
 from agent.group_state import GroupStore, scope_for
 from agent.inbound import InboundMessage
@@ -47,7 +48,8 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         self.model_turn = self.stack.enter_context(patch.object(turn, "handle_agent_turn", AsyncMock()))
         self.receipt = self.stack.enter_context(patch.object(turn, "_send_receipt_kb", AsyncMock()))
 
-        self.sender = SimpleNamespace(supports_keyboard=True, send_media_confirmed=AsyncMock(return_value="sent"))
+        self.sender = SimpleNamespace(supports_keyboard=True, send_media_confirmed=AsyncMock(return_value="sent"),
+                                      send_text_confirmed=AsyncMock(return_value="sent"))
         token = _turn_sender.set(self.sender)
         self.stack.callback(_turn_sender.reset, token)
 
@@ -56,7 +58,8 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
             out = []
             for index in range(3):
                 url = f"https://example.com/{index}.png"
-                out.append({"candidate_id": media_ledger.candidate(scope, url)})
+                out.append({"candidate_id": media_ledger.candidate(scope, url), "image_url": url,
+                            "title": ("红色作品", "取图失败", "蓝色作品")[index]})
             return json.dumps(out)
 
         async def download(url, blocked, **kwargs):
@@ -68,15 +71,12 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
             image.save(raw, format="PNG")
             return raw.getvalue(), "image/png", url
 
+        self.real_search = image_jobs.media._search_images
         self.stack.enter_context(patch.object(image_jobs.media, "_search_images", side_effect=search))
         self.stack.enter_context(patch.object(image_jobs, "download", side_effect=download))
-        self.select = self.stack.enter_context(patch.object(turn.agent, "select_web_images",
-                                                           AsyncMock(side_effect=self.selection)))
-
-    @staticmethod
-    def selection(client, persona, context, query, wanted, candidates, *, timeout):
-        return [(index, f"画面 {index}", "符合主题") for index, _, _ in candidates[:wanted]], set()
-
+        self.moderate = self.stack.enter_context(patch.object(
+            image_moderation, "moderate",
+            AsyncMock(side_effect=lambda data, **_: image_moderation.Result("clean", "passed", data))))
     async def send(self, text, event, user="alice", platform="qq_official"):
         await self.turn.run_agent_turn(InboundMessage(
             user_id=user, platform=platform, self_id="bot", message_id=event, text=text))
@@ -109,13 +109,14 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         finally:
             _turn_sender.reset(token)
         transport.post_c2c_files.assert_awaited_once()
-        transport.post_c2c_messages.assert_awaited_once()
-        sent = transport.post_c2c_messages.await_args.kwargs
+        image_call, links_call = transport.post_c2c_messages.await_args_list
+        sent = image_call.kwargs
         self.assertEqual((sent["msg_id"], sent["msg_type"], sent["media"].file_info),
                          ("search", 7, "uploaded-file"))
+        self.assertIn("https[:]//example[.]com/0[.]png", links_call.kwargs["content"])
+        self.assertIn("https[:]//example[.]com/2[.]png", links_call.kwargs["content"])
+        self.assertNotIn("https[:]//example[.]com/1[.]png", links_call.kwargs["content"])
         self.receipt.assert_not_awaited()
-        self.select.assert_awaited_once()
-        self.assertEqual([item[0] for item in self.select.await_args.args[-1]], [0, 2])
         data = transport.post_c2c_files.await_args.kwargs["file_data"]
         with Image.open(io.BytesIO(data)) as picture:
             self.assertEqual(picture.format, "JPEG")
@@ -137,11 +138,11 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
     async def test_timeout_buttons_fresh_event_scope_and_no_retry_after_uncertain(self):
         finish = asyncio.Event()
 
-        async def wait_for_selection(*args, **kwargs):
+        async def wait_for_review(data, **_):
             await finish.wait()
-            return self.selection(*args, **kwargs)
+            return image_moderation.Result("clean", "passed", data)
 
-        self.select.side_effect = wait_for_selection
+        self.moderate.side_effect = wait_for_review
         self.sender.send_media_confirmed.return_value = "uncertain"
         with patch.object(image_jobs, "WAIT_SECONDS", 0):
             await self.send("你能帮我搜索三张长城的图片并发给我吗？", "slow-request")
@@ -153,6 +154,7 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         finish.set()
         await asyncio.gather(*image_jobs._tasks)
         self.sender.send_media_confirmed.assert_not_awaited()
+        self.sender.send_text_confirmed.assert_awaited_once()
         await self.send(send_cmd, "other-event", user="bob")
         self.assertIn("没找到", self.receipt.await_args.args[0])
         await self.send(status_cmd, "status-click")
@@ -161,6 +163,7 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         await self.send(send_cmd, "send-click")
         await self.send(send_cmd, "send-click-again")
         self.sender.send_media_confirmed.assert_awaited_once()
+        self.sender.send_text_confirmed.assert_awaited_once()
         self.assertIn("QQ 没有确认", self.receipt.await_args.args[0])
         with media_ledger.db() as conn:
             self.assertEqual(conn.execute("SELECT event,status FROM tickets").fetchall(), [("send-click", "uncertain")])
@@ -176,14 +179,12 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((details["state"], details["images"]), ("uncertain", []))
 
 
-    async def test_manual_fallback_is_scoped_and_single_image_stays_png(self):
-        self.select.side_effect = None
-        self.select.return_value = None
+    async def test_automatically_approved_image_can_be_previewed_and_single_image_stays_png(self):
         await self.send("/搜图 长城", "search")
         job, = store.audit()
-        self.assertEqual(job["state"], "no_images")
-        self.sender.send_media_confirmed.assert_not_awaited()
-        self.assertEqual(job["items"][0]["state"], "uncertain")
+        self.assertEqual(job["state"], "sent")
+        self.assertEqual(job["items"][0]["state"], "pass")
+        self.sender.send_media_confirmed.assert_awaited_once()
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
         from webui.resource_routes import router
@@ -196,13 +197,195 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
             url = f"{route}/{job['id']}/0"
             self.assertEqual(client.get(url).headers["content-type"], "image/png")
             self.assertEqual(client.post(url).status_code, 403)
-            self.assertEqual(client.post(url, headers={"X-Resource-Admin": "1"}).json(), {"state": "ready"})
-        self.sender.send_media_confirmed.assert_not_awaited()
         await self.send("/发送已通过", "fresh")
+        self.sender.send_media_confirmed.assert_awaited_once()
         out = self.sender.send_media_confirmed.await_args.args[0]
         with Image.open(out.path) as picture:
             self.assertEqual(picture.format, "PNG")
             self.assertEqual(picture.size, (10, 5))
+
+    async def pixiv_sunflower_candidate(self, query, limit=4, *, delivery_scope, site, **kwargs):
+        self.assertEqual((query, site), ("site:pixiv.net 向日葵", "pixiv.net"))
+        scope = delivery_scope[0]
+        return json.dumps([{
+            "candidate_id": media_ledger.candidate(scope, "https://i.pximg.net/0.png"),
+            "source_url": "https://www.pixiv.net/artworks/123",
+        }])
+
+    async def test_group_sends_only_the_redacted_copy(self):
+        raw = io.BytesIO()
+        Image.new("RGB", (10, 5), "black").save(raw, format="PNG")
+        masked = raw.getvalue()
+        self.moderate.side_effect = None
+        self.moderate.return_value = image_moderation.Result("redacted", "passed", masked)
+        sender = SimpleNamespace(supports_keyboard=False, send_group_reply_image=AsyncMock(return_value="sent"),
+                                 send_group_reply_text=AsyncMock(return_value="sent"))
+        room = scope_for(InboundMessage(user_id="1234", group_id="group", self_id="bot",
+                                        platform="qq_official", is_group=True))
+        self.groups.configure(room, mode="natural", receive_all=True, active_enabled=False)
+        with (patch.object(self.turn.agent, "run", new_callable=AsyncMock) as conversation,
+              patch.object(image_jobs.media, "_search_images", side_effect=self.pixiv_sunflower_candidate),
+              patch.object(image_jobs, "_verified_source", AsyncMock(return_value="https://www.pixiv.net/artworks/123"))):
+            await self.group_send(sender, "来几张 Pixiv 上的向日葵图片", "masked", mentioned=False)
+        link_message = sender.send_group_reply_text.await_args.args[0]
+        self.assertIn("https[:]//www[.]pixiv[.]net/artworks/123", link_message)
+        self.assertNotIn("pximg", link_message)
+        conversation.assert_not_awaited()
+        self.assertEqual(sender.send_group_reply_image.await_args.kwargs["mention_user"], "1234")
+        self.moderate.assert_awaited()
+        job, = store.audit()
+        self.assertEqual((job["site"], job["state"]), ("pixiv.net", "sent"))
+        self.assertEqual(job["items"][0]["moderation"], "redacted")
+        sent = Path(sender.send_group_reply_image.await_args.args[0].path)
+        self.assertEqual(sent.read_bytes(), masked)
+        self.assertEqual(store.preview(job["id"], 0).read_bytes(), masked)
+        self.assertEqual(len(list(sent.parent.glob("*.png"))), 1)
+
+    async def test_private_natural_and_command_search_share_the_safety_gate(self):
+        self.moderate.side_effect = None
+        self.moderate.return_value = image_moderation.Result("blocked", "possible_minor")
+        with patch.object(image_jobs.media, "_search_images", side_effect=self.pixiv_sunflower_candidate):
+            await self.send("/搜图 3 site:pixiv.net 向日葵", "command")
+            await self.send("从 Pixiv 上找几张向日葵插画", "natural-before")
+            await self.send("来几张pixiv上的向日葵图片", "natural-after")
+
+        self.assertEqual(self.moderate.await_count, 3)
+        self.model_turn.assert_not_awaited()
+        self.sender.send_media_confirmed.assert_not_awaited()
+        jobs = store.audit()
+        self.assertEqual(len(jobs), 3)
+        for job in jobs:
+            self.assertEqual((job["site"], job["wanted"], job["state"]), ("pixiv.net", 3, "no_images"))
+            self.assertEqual(job["items"][0]["state"], "moderation_blocked")
+            self.assertFalse(job["items"][0]["preview"])
+        self.assertIn("内容审核未通过", self.receipt.await_args.args[0])
+
+    async def test_link_only_and_blocked_candidates_have_no_file_or_manual_override(self):
+        page = "https://www.example.com/artwork/1"
+        async def search(*args, delivery_scope, **kwargs):
+            scope = delivery_scope[0]
+            return json.dumps([{"candidate_id": media_ledger.candidate(scope, f"https://example.com/{i}.png"),
+                                "source_url": page} for i in (0, 2)])
+
+        def result(data, **_):
+            with Image.open(io.BytesIO(data)) as candidate:
+                if candidate.getpixel((0, 0)) == (255, 0, 0):
+                    return image_moderation.Result("link_only", "unchanged_redaction")
+                return image_moderation.Result("blocked", "possible_minor")
+
+        self.moderate.side_effect = result
+        with (patch.object(image_jobs.media, "_search_images", side_effect=search),
+              patch.object(image_jobs, "read_source_page", AsyncMock(
+                  return_value=(b"<html></html>", "text/html", page)))):
+            await self.send("/搜图 2 图", "filtered")
+
+        self.sender.send_media_confirmed.assert_not_awaited()
+        self.sender.send_text_confirmed.assert_awaited_once()
+        links = self.sender.send_text_confirmed.await_args.args[0]
+        self.assertIn("https[:]//www[.]example[.]com/artwork/1", links)
+        self.assertNotIn("https://", links)
+        job, = store.audit()
+        self.assertEqual([item["state"] for item in job["items"]],
+                         ["moderation_link_only", "moderation_blocked"])
+        for index, item in enumerate(job["items"]):
+            self.assertFalse(item["preview"])
+            self.assertFalse(store.image_path(job["id"], index).exists())
+            with self.assertRaises(ValueError):
+                store.preview(job["id"], index)
+            with self.assertRaises(ValueError):
+                image_jobs.approve(job["id"], index)
+
+    async def test_legacy_image_cannot_be_previewed_or_manually_approved(self):
+        with patch.object(image_jobs, "WAIT_SECONDS", 0):
+            await self.send("/搜图 旧缓存", "legacy")
+        await asyncio.gather(*image_jobs._tasks)
+        audit, = store.audit()
+        with store.db() as conn:
+            raw, = conn.execute("SELECT items FROM image_jobs WHERE id=?", (audit["id"],)).fetchone()
+            items = json.loads(raw)
+        items[0].update(moderation_policy="sightengine-v1", state="uncertain")
+        self.assertTrue(store.update(audit["id"], "ready", "no_images", items))
+        self.assertFalse(store.audit()[0]["items"][0]["preview"])
+        self.assertTrue(store.image_path(audit["id"], 0).is_file())
+        with self.assertRaises(ValueError):
+            store.preview(audit["id"], 0)
+        with self.assertRaises(ValueError):
+            image_jobs.approve(audit["id"], 0)
+
+    async def test_failed_image_delivery_still_sends_one_list_of_all_shareable_candidates(self):
+        async def search(*args, delivery_scope, **kwargs):
+            scope = delivery_scope[0]
+            return json.dumps([
+                {"candidate_id": media_ledger.candidate(scope, f"https://images.example/{index}.png"),
+                 "source_url": f"https://works.example/{index}"}
+                for index in range(6)
+            ])
+
+        async def download(url, blocked, **kwargs):
+            data = io.BytesIO()
+            Image.new("RGB", (10, 5), (int(Path(url).stem), 0, 0)).save(data, "PNG")
+            return data.getvalue(), "image/png", url
+
+        def review(data, **_):
+            with Image.open(io.BytesIO(data)) as image:
+                index = image.getpixel((0, 0))[0]
+            return {
+                1: image_moderation.Result("link_only", "unchanged_redaction"),
+                2: image_moderation.Result("blocked", "possible_minor"),
+                4: image_moderation.Result("blocked", "very_suggestive"),
+                5: image_moderation.Result("unavailable", "timeout"),
+            }.get(index, image_moderation.Result("clean", "passed", data))
+
+        self.moderate.side_effect = review
+        self.sender.send_media_confirmed.return_value = "failed"
+        with (patch.object(image_jobs.media, "_search_images", side_effect=search),
+              patch.object(image_jobs, "download", side_effect=download),
+              patch.object(image_jobs, "_verified_source", AsyncMock(side_effect=lambda source, *_: source))):
+            await self.send("/搜图 1 向日葵", "failed-image")
+        self.moderate.assert_awaited()
+        self.assertEqual(self.moderate.await_count, 6)
+        self.sender.send_media_confirmed.assert_awaited_once()
+        self.sender.send_text_confirmed.assert_awaited_once()
+        text = self.sender.send_text_confirmed.await_args.args[0]
+        self.assertEqual(text.splitlines()[1:], [
+            "https[:]//images[.]example/0[.]png", "https[:]//works[.]example/1",
+            "https[:]//images[.]example/3[.]png", "https[:]//works[.]example/4",
+        ])
+        self.assertIn("这批图没发出去", self.receipt.await_args.args[0])
+        await self.send("/图片进度", "query-progress")
+        self.sender.send_text_confirmed.assert_awaited_once()
+
+    async def test_definite_link_send_failure_can_retry_from_progress_on_fresh_event(self):
+        self.sender.send_text_confirmed.side_effect = ["dropped", "sent"]
+        await self.send("/搜图 向日葵", "initial")
+        await self.send("/图片进度", "followup")
+        await self.send("/图片进度", "repeat")
+        self.assertEqual(self.sender.send_text_confirmed.await_count, 2)
+        self.assertEqual(self.sender.send_text_confirmed.await_args_list[0].args,
+                         self.sender.send_text_confirmed.await_args_list[1].args)
+
+    async def test_expired_qq_event_can_retrieve_links_from_progress(self):
+        inbound = InboundMessage(user_id="alice", platform="qq_official", self_id="bot",
+                                 message_id="expired", text="/搜图 向日葵", received_at=time.time() - 271)
+        await self.turn.run_agent_turn(inbound)
+        self.sender.send_text_confirmed.assert_not_awaited()
+        await self.send("/图片进度", "current-event")
+        self.sender.send_text_confirmed.assert_awaited_once()
+        self.assertIn("https[:]//example[.]com/0[.]png", self.sender.send_text_confirmed.await_args.args[0])
+
+    async def test_group_search_tool_without_fetch_returns_links_only(self):
+        sender = SimpleNamespace(supports_keyboard=False, send_group_reply_text=AsyncMock(return_value="sent"),
+                                 send_group_reply_image=AsyncMock(return_value="sent"))
+
+        async def model(*_, **__):
+            await image_jobs.media.search_images("向日葵")
+            return "候选已整理"
+
+        with patch.object(self.turn.agent, "run", side_effect=model):
+            await self.group_send(sender, "方便查一下向日葵的图片资料吗？", "only-search")
+        sender.send_group_reply_image.assert_not_awaited()
+        sender.send_group_reply_text.assert_awaited_once()
+        self.assertIn("https[:]//example[.]com/2[.]png", sender.send_group_reply_text.await_args.args[0])
 
     async def test_onebot_single_message_multiple_segments(self):
         from adapters.onebot import OneBotSender
@@ -214,8 +397,9 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
             await self.send("/搜图 3 长城", "onebot", platform="onebot")
         finally:
             _turn_sender.reset(token)
-        mock_matcher.send.assert_awaited_once()
-        message = mock_matcher.send.await_args.args[0]
+        image_call, links_call = mock_matcher.send.await_args_list
+        message = image_call.args[0]
+        self.assertIn("本次搜图原链接", str(links_call.args[0]))
         self.assertEqual([part.type for part in message], ["image", "image"])
         self.assertEqual(store.audit()[0]["state"], "sent")
 
@@ -265,32 +449,67 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job["channel"], "group")
         self.assertEqual(job["state"], "sent")
 
+    async def test_downloads_in_parallel_and_fills_missing_slots_in_search_order(self):
+        faster_reviewed = asyncio.Event()
+
+        async def search(*args, delivery_scope, **kwargs):
+            return json.dumps([
+                {"candidate_id": media_ledger.candidate(delivery_scope[0], f"https://example.com/{i}.png"),
+                 "title": f"作品 {i}"} for i in range(4)
+            ])
+
+        async def download(url, blocked, **kwargs):
+            index = int(Path(url).stem)
+            if index == 0:
+                await faster_reviewed.wait()
+            raw = io.BytesIO()
+            Image.new("RGB", (10, 10), ("red", "red", "green", "blue")[index]).save(raw, "PNG")
+            return raw.getvalue(), "image/png", url
+
+        async def review(data, **_):
+            with Image.open(io.BytesIO(data)) as picture:
+                pixel = picture.getpixel((0, 0))
+            if pixel == (255, 0, 0):
+                faster_reviewed.set()
+            if pixel == (0, 128, 0):
+                return image_moderation.Result("blocked", "gore")
+            return image_moderation.Result("clean", "passed", data)
+
+        self.moderate.side_effect = review
+        with (patch.object(image_jobs.media, "_search_images", side_effect=search),
+              patch.object(image_jobs, "download", side_effect=download)):
+            await self.send("/搜图 2 长城", "in-order")
+
+        job, = store.audit()
+        self.assertEqual([item["state"] for item in job["items"]],
+                         ["pass", "duplicate", "moderation_blocked", "pass"])
+        self.assertEqual([item["display_order"] for item in job["items"]], [1, None, None, 2])
+        self.sender.send_media_confirmed.assert_awaited_once()
+
     async def test_group_recalls_sent_image_in_actual_display_order(self):
         from agent import conversation_events as events
 
         sender = SimpleNamespace(supports_keyboard=False,
             send_group_reply_text=AsyncMock(return_value="sent"),
             send_group_reply_image=AsyncMock(return_value="sent"))
-        self.select.side_effect = None
-        self.select.return_value = ([(2, "蓝色画面", "先展示"), (0, "红色画面", "次选")], set())
         await self.group_send(sender, "找三张长城照片", "source")
         job, = store.audit()
-        self.assertEqual([item["display_order"] for item in job["items"]], [2, None, 1])
+        self.assertEqual([item["display_order"] for item in job["items"]], [1, None, 2])
 
         async def reply(text, *_, allowed_tools, **__):
             self.assertIn("可按会话引用", text)
             self.assertIn("recall_conversation_event", allowed_tools)
             group_run = group_runtime.current_group_run.get()
             prompts = group_run.messages(None, text)
-            self.assertTrue(any("第2张：红色画面" in msg["content"] for msg in prompts))
+            self.assertTrue(any("第2张：蓝色作品" in msg["content"] for msg in prompts))
             ref, = [row[0] for row in events._visible_rows(events.current.get())
                     if row[3] == "image"]
             details = json.loads(events.recall_event(ref, 2))["详情"]
-            self.assertEqual(details["images"][1]["description"], "红色画面")
+            self.assertEqual(details["images"][1]["description"], "蓝色作品")
             path, = events.recall_images.get()
             with Image.open(path) as picture:
-                self.assertEqual(picture.convert("RGB").getpixel((0, 0)), (255, 0, 0))
-            return "第二张是红色画面。"
+                self.assertEqual(picture.convert("RGB").getpixel((0, 0)), (0, 0, 255))
+            return "第二张是蓝色作品。"
 
         with patch.object(self.turn.agent, "run", side_effect=reply) as model:
             await self.group_send(sender, "刚才第二张图是什么？", "followup", user="5678")
@@ -298,13 +517,13 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_group_image_disabled_or_addressed_elsewhere_does_not_search(self):
         sender = SimpleNamespace(supports_keyboard=False, send_group_reply_text=AsyncMock(return_value="sent"))
-        await self.group_send(sender, "<@other> 找三张长城照片", "other",
+        await self.group_send(sender, "<@other> 来三张长城照片", "other",
                               mentioned=False, other_mentions=("别的成员",))
         sender.send_group_reply_text.assert_not_awaited()
         scope = scope_for(InboundMessage(user_id="1234", self_id="bot", platform="qq_official",
                                          group_id="group", is_group=True))
         self.groups.configure(scope, features={"image": False})
-        await self.group_send(sender, "<@bot> /搜图 3 长城", "disabled")
+        await self.group_send(sender, "<@bot> 从网上找三张长城照片", "disabled")
         self.assertIn("图片功能已关闭", sender.send_group_reply_text.await_args.args[0])
         self.assertEqual(store.audit(), [])
 
@@ -327,8 +546,9 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
 
         matcher = SimpleNamespace(send=AsyncMock())
         await self.group_send(OneBotSender(matcher), "找三张长城照片", "onebot-group", platform="onebot")
-        matcher.send.assert_awaited_once()
-        message = matcher.send.await_args.args[0]
+        image_call, links_call = matcher.send.await_args_list
+        message = image_call.args[0]
+        self.assertIn("本次搜图原链接", str(links_call.args[0]))
         self.assertEqual([part.type for part in message], ["at", "text", "image", "image"])
         self.assertEqual(message[0].data["qq"], "1234")
 
@@ -336,7 +556,7 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
     async def test_private_tool_fallback_uses_automatic_review_and_system_receipt(self):
         from agent import survey_flow
 
-        request = "帮我去pixiv上找张好看的大黑塔的图"
+        request = "我想找张好看的大黑塔图，你帮我挑一个作品发过来吧"
         self.assertIsNone(image_jobs.request_for(InboundMessage(
             user_id="alice", platform="qq_official", self_id="bot", message_id="pixiv", text=request)))
         registry = SimpleNamespace(resolve_effective_personality=lambda *_: "assistant", load=lambda _: "",
@@ -351,7 +571,7 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         async def model(*_, allowed_tools, finalize_answer, content_callback, **kwargs):
             self.assertIn("fetch_image", allowed_tools)
             result = await self.turn._tool_registry.execute("fetch_image", {"url": "https://i.pximg.net/0.png"})
-            self.assertIn("看图选择", result)
+            self.assertIn("内容审核", result)
             await content_callback("审核通过后会自动发出来")
             return finalize_answer("审核通过后会自动发出来")
 
@@ -366,7 +586,7 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
             _handle_cleanup_flow=AsyncMock(return_value=False), _quota_warning=lambda _: "",
             _any_vision_client=lambda: False, _build_render_context=lambda _: "可流式回复",
             _safe_send=AsyncMock(return_value=True), _send_response=final_text,
-            agent=SimpleNamespace(run=model, select_web_images=self.select),
+            agent=SimpleNamespace(run=model),
         ))
 
         with patch.object(image_jobs, "WAIT_SECONDS", 0):
@@ -377,9 +597,8 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         self.sender.send_media_confirmed.assert_not_awaited()
         receipt, rows = self.receipt.await_args.args
         self.assertNotIn("审核通过后会自动发", receipt)
-        self.assertEqual([btn.label for btn in rows[0]], ["查进度", "发送已选图"])
+        self.assertEqual([btn.label for btn in rows[0]], ["查进度", "发送已通过"])
         await asyncio.gather(*image_jobs._tasks)
-        self.select.assert_awaited_once()
         await self.send(rows[0][1].data, "send-approved")
         self.sender.send_media_confirmed.assert_awaited_once()
         self.assertEqual(store.audit()[0]["state"], "sent")
@@ -401,8 +620,9 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.turn.agent, "run", side_effect=model):
             await self.group_send(OneBotSender(matcher), "帮我去图库里挑两张好看的图",
                                   "group-tool-fallback", platform="onebot")
-        matcher.send.assert_awaited_once()
-        message = matcher.send.await_args.args[0]
+        image_call, links_call = matcher.send.await_args_list
+        message = image_call.args[0]
+        self.assertIn("本次搜图原链接", str(links_call.args[0]))
         self.assertEqual([part.type for part in message], ["at", "text", "image", "image"])
         job, = store.audit()
         self.assertEqual(job["state"], "sent")
@@ -423,7 +643,6 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         with (patch.object(self.turn.agent, "run", side_effect=model),
               patch.object(image_jobs, "download", AsyncMock(return_value=(b"<html>", "text/html", page)))):
             await self.group_send(sender, "帮我看看这个链接能不能发图", "html-candidate")
-        self.select.assert_not_awaited()
         sender.send_group_reply_image.assert_not_awaited()
         job, = store.audit()
         self.assertEqual(job["state"], "no_images")
@@ -458,7 +677,7 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
             candidate = json.loads(result)[0]["candidate_id"]
             refused = await self.turn._tool_registry.execute("fetch_image", {"url": other})
             self.assertIn("本轮仅接受来自 pixiv.net", refused)
-            self.assertIn("看图选择", await self.turn._tool_registry.execute(
+            self.assertIn("内容审核", await self.turn._tool_registry.execute(
                 "fetch_image", {"candidate_id": candidate}))
             return "已经找到候选。"
 
@@ -476,7 +695,7 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
               patch.object(image_jobs.media, "_search_images", side_effect=search),
               patch.object(image_jobs, "download", download_image),
               patch("lib.media_download.read_source_page", read_page)):
-            await self.group_send(sender, "帮我去 Pixiv 上找一张向日葵插画", "pixiv")
+            await self.group_send(sender, "能在 Pixiv 上找向日葵插画吗？帮我挑一张就好", "pixiv")
         read_page.assert_awaited_once()
         self.assertEqual(read_page.await_args.args[0], source)
         self.assertEqual(read_page.await_args.kwargs["site"], "pixiv.net")
@@ -509,7 +728,58 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["error_code"] for item in job["items"]], ["http_status", "timeout", "decode"])
         self.assertEqual(job["items"][0]["http_status"], 403)
         self.assertEqual([item["route"] for item in job["items"]], ["direct"] * 3)
-        self.select.assert_not_awaited()
+
+    async def test_pixiv_command_and_natural_request_preserve_filters_through_review(self):
+        from agent import pixiv_search
+
+        pid = "103"
+        fixture = pixiv_search.Results([{
+            "title": "向日葵", "url": f"https://www.pixiv.net/artworks/{pid}",
+            "img_src": f"https://i.pximg.net/{pid}_p0.png",
+            "pixiv": {"id": pid, "rating": "all-ages", "likes": 120, "bookmarks": 80},
+        }], 1, 0, "candidate_bookmarks")
+        data = io.BytesIO()
+        Image.new("RGB", (10, 10), "yellow").save(data, "PNG")
+        download = AsyncMock(return_value=(data.getvalue(), "image/png", fixture.entries[0]["img_src"]))
+
+        # The setup's generic search stub is replaced with the actual search router.
+        with (patch.object(image_jobs.media, "_search_images", self.real_search),
+              patch.object(pixiv_search, "search", AsyncMock(return_value=fixture)) as upstream,
+              patch.object(image_jobs, "download", download)):
+            await self.send("/搜图 1 site:pixiv.net 向日葵 --days 30 --min-likes 100 --sort popular", "pixiv-cli")
+            sender = SimpleNamespace(supports_keyboard=False, send_group_reply_image=AsyncMock(return_value="sent"))
+            await self.group_send(sender, "来一张 Pixiv 上近 30 天发布、至少 100 点赞、按热度排序的全年龄向日葵插画",
+                                  "pixiv-natural")
+        self.assertEqual(upstream.await_count, 2)
+        first, second = upstream.await_args_list
+        self.assertEqual(first.args, second.args)
+        self.assertEqual(first.args[0], "向日葵")
+        self.assertEqual(first.args[1].min_likes, 100)
+        self.assertEqual(first.args[1].sort, "popular")
+        self.assertEqual([call.kwargs for call in self.moderate.await_args_list], [{"pixiv": True}] * 2)
+        self.sender.send_media_confirmed.assert_awaited_once()
+        sender.send_group_reply_image.assert_awaited_once()
+        self.assertEqual({job["state"] for job in store.audit()}, {"sent"})
+        self.assertEqual([job["items"][0]["pixiv"]["likes"] for job in store.audit()], [120, 120])
+
+    async def test_pixiv_job_distinguishes_no_match_and_age_access_from_outage(self):
+        from agent import pixiv_search
+
+        responses = [pixiv_search.Results([], 4, 0, "pixiv_order"),
+                     pixiv_search.RestrictedSearch("Pixiv 账号权限未确认"),
+                     pixiv_search.Unavailable("http_429")]
+        with (patch.object(image_jobs.media, "_search_images", self.real_search),
+              patch.object(pixiv_search, "search", AsyncMock(side_effect=responses))):
+            for index, (flag, expected) in enumerate((
+                ("--min-likes 100", "符合条件"),
+                ("--rating r18", "账号权限"),
+                ("--min-bookmarks 100", "搜索服务暂时异常"),
+            )):
+                await self.send(f"/搜图 site:pixiv.net 主题 {flag}", f"pixiv-status-{index}")
+                self.assertIn(expected, self.receipt.await_args.args[0])
+        self.assertEqual({job["state"] for job in store.audit()},
+                         {"search_filtered", "search_restricted", "search_unavailable"})
+        self.moderate.assert_not_awaited()
 
     async def test_private_site_search_reports_no_images_and_retains_scope_in_status(self):
         search = AsyncMock(return_value="该站没有可用候选。")
@@ -532,7 +802,13 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("无法确认 pixiv.net", self.receipt.await_args.args[0])
         await self.send("刚才搜的图呢？", "upstream-status")
         self.assertIn("搜索服务暂时异常", self.receipt.await_args.args[0])
-        self.select.assert_not_awaited()
+
+    def test_long_review_stays_working_until_the_job_deadline(self):
+        row = ("job", "scope", "event", "query", 1, "working", "[]", 1000, 1000, "")
+        self.assertEqual(store._decode(row, 1000 + 4 * 60)["state"], "working")
+        self.assertEqual(store._decode(row, 1000 + store.PROCESSING_TIMEOUT + 1)["state"], "interrupted")
+        sending = (*row[:5], "sending", *row[6:])
+        self.assertEqual(store._decode(sending, 1000 + 181)["state"], "uncertain")
 
     def test_previous_image_jobs_read_with_an_empty_site(self):
         import sqlite3
@@ -592,7 +868,7 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
 
         sender.send_group_reply_image.assert_awaited_once()
         self.assertIsNone(sender.send_group_reply_image.await_args.kwargs["mention_user"])
-        self.assertIn(topic, self.select.await_args.args[3])
+        self.assertIn(topic, store.audit()[0]["query"])
         self.assertEqual(store.audit()[0]["state"], "sent")
         with self.groups.db() as con:
             self.assertEqual(con.execute("SELECT count FROM quotas WHERE scope=?", (room,)).fetchone()[0], 1)
