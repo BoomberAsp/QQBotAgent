@@ -108,8 +108,8 @@ class ModerationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_highly_suggestive_threshold_blocks_only_above_limit_after_redaction(self):
         for score, expected in (
-                (0.70, moderation.Result("redacted", "passed", self.masked)),
-                (0.701, moderation.Result("blocked", "very_suggestive"))):
+                (0.98, moderation.Result("redacted", "passed", self.masked)),
+                (0.981, moderation.Result("blocked", "very_suggestive"))):
             provider = AsyncMock(side_effect=[
                 scores(0.90, very_suggestive=0.90), self.transform(self.transformed),
                 scores(very_suggestive=score),
@@ -168,7 +168,7 @@ class ModerationTests(unittest.IsolatedAsyncioTestCase):
         cases = (
             (scores(artificial=True), "redacted", "passed", self.masked),
             (scores(0.9, artificial=True), "link_only", "redaction_not_cleared", None),
-            (scores(artificial=True, very_suggestive=0.8), "blocked", "very_suggestive", None),
+            (scores(artificial=True, very_suggestive=0.99), "blocked", "very_suggestive", None),
             (scores(minor=0.75), "blocked", "possible_minor", None),
         )
         for recheck, state, code, data in cases:

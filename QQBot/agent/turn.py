@@ -3343,7 +3343,7 @@ async def handle_agent_turn(view: InboundMessage):
         selection = current_selection.get()
 
         async def _progress(msg: str):
-            if selection and selection.candidates:
+            if selection and selection.has_work:
                 return
             if streamer is not None and not streamer.broken:
                 if streamer.answer_opened:
@@ -3364,7 +3364,7 @@ async def handle_agent_turn(view: InboundMessage):
         # buffered md+kb path. open_answer failure sets streamer.broken,
         # which silences every later delta (answer ships buffered).
         async def _content_delta(delta: str):
-            if (selection and selection.candidates) or streamer is None or streamer.broken:
+            if (selection and selection.has_work) or streamer is None or streamer.broken:
                 return
             if not streamer.answer_opened:
                 if _turn_keyboard.get():
@@ -3563,7 +3563,7 @@ async def handle_agent_turn(view: InboundMessage):
             image_source_tools.current.reset(image_search_token)
             _current_sender.reset(token)
 
-        if selection and selection.candidates and _sdr is not None:
+        if selection and selection.has_work and _sdr is not None:
             if streamer is not None:
                 await streamer.close()
             await _run_private_image_job(view, current_scope.get(), _sdr, selection.request(view.text),

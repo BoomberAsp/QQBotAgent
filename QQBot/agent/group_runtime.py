@@ -470,12 +470,20 @@ async def handle_group_image_request(view, sender, store, scope, state, ident, p
             return await record_send(event, sender.send_group_reply_image, images[0], mention_user=mention_user)
         return await record_send(event, sender.send_images_confirmed, images, mention_user=mention_user)
 
+    async def send_links(text):
+        event = view.message_id + ":links"
+        send_reply = getattr(sender, "send_group_reply_text", None)
+        if send_reply is not None:
+            return await record_send(event, send_reply, text, mention_user=mention_user)
+        send_plain = getattr(sender, "send_group_text", None)
+        return await record_send(event, send_plain, text) if send_plain is not None else "dropped"
+
     if not config["features"].get("image", True):
         await receipt("本群图片功能已关闭。", [])
         return
     job_scope = group_image_job_scope(scope, state, persona, ident)
     delivery_scope = (scope, ident["canonical"], persona, view.message_id, valid)
-    await image_jobs.handle_turn(view, job_scope, delivery_scope, send_batch, receipt, request,
+    await image_jobs.handle_turn(view, job_scope, delivery_scope, send_batch, send_links, receipt, request,
                                  keyboard=keyboard, selection=selection)
 
 
@@ -951,7 +959,7 @@ async def run_group_turn(view, sender=None):
                     summary = "已发送璐茜玛待确认卡。" if card else lucima.reply
                     store.commit(scope, generation, view.message_id, member_tag(view), message, summary)
                 return
-            if selection.candidates:
+            if selection.has_work:
                 if reserve_reply():
                     await handle_group_image_request(view, sender, store, scope, state, ident, persona,
                                                      selection.request(question), selection=selection,

@@ -24,7 +24,7 @@ from . import image_sources as sources
 from . import media_ledger as ledger
 from . import media_tools as media
 from . import pixiv_search
-from .outbound import OutImage
+from .outbound import OutImage, SendFailed
 
 WAIT_SECONDS = 8
 MAX_CANDIDATES = 6
@@ -120,8 +120,13 @@ class FetchSelection:
                 if token:
                     self.metadata[token] = item
 
+    @property
+    def has_work(self):
+        return bool(self.candidates or (self.search_query and self.available))
+
     def delivery_candidates(self):
-        if self.search_query and self.candidates.keys() & self.available.keys():
+        if self.search_query and self.available and (
+                not self.candidates or self.candidates.keys() & self.available.keys()):
             ranked = tuple(self.candidates.get(url, item) for url, item in self.available.items()
                            if sources.permits(self.site, item.get("source_url") or "",
                                               url if item.get("candidate_id") else ""))
@@ -143,7 +148,7 @@ class FetchSelection:
         return "fetch", query, self.count or min(4, len(self.candidates))
 
     def finalize_answer(self, answer):
-        return "已收集候选图片，接下来按搜索顺序审核。" if self.candidates else answer
+        return "已收集候选图片，接下来按搜索顺序审核。" if self.has_work else answer
 
 
 current_selection: ContextVar[FetchSelection | None] = ContextVar("image_fetch_selection", default=None)
@@ -303,6 +308,8 @@ async def _prepare(job, candidate, index, media_scope, report):
     result = await moderation.moderate(data, pixiv=pixiv)
     item.update(moderation=result.state, moderation_code=result.code, moderation_policy=moderation.POLICY)
     report_item("moderation", outcome=result.state, code=result.code)
+    if result.state in ("redacted", "link_only") or (result.state == "blocked" and result.code == "very_suggestive"):
+        item["fallback_url"] = await _verified_source(source, url, final, site, policy)
     if result.state not in moderation.SENDABLE or result.data is None:
         if result.state == "blocked":
             reason = {
@@ -312,17 +319,15 @@ async def _prepare(job, candidate, index, media_scope, report):
             }.get(result.code, "内容审核未通过")
             return item | {"state": "moderation_blocked", "title": "", "reason": reason}
         if result.state == "link_only":
-            fallback_url = await _verified_source(source, url, final, site, policy)
-            return item | {"state": "moderation_link_only", "fallback_url": fallback_url,
-                           "reason": "图片打码未通过复检"}
+            return item | {"state": "moderation_link_only", "reason": "图片打码未通过复检"}
         reason = ("图片审核未配置" if result.code == "missing_credentials" else "图片审核暂不可用")
         return item | {"state": "moderation_unavailable", "reason": reason}
 
+    item.update(source_url=source, image_url=url, final_url=final)
     digest = hashlib.sha256(result.data).hexdigest()
     if not store.record_file(job["id"], index, result.data):
         return item | {"error_code": "storage_limit", "reason": "候选图片暂存已满"}
-    return item | {"state": "downloaded", "source_url": source, "image_url": url, "final_url": final,
-                   "sha256": digest, "policy": policy.get("review_policy", "v1")}
+    return item | {"state": "downloaded", "sha256": digest, "policy": policy.get("review_policy", "v1")}
 
 
 async def _verified_source(source, image, final_image, site, policy):
@@ -339,7 +344,7 @@ async def _verified_source(source, image, final_image, site, policy):
     if (mime not in ("text/html", "application/xhtml+xml") or sources.host(final) != sources.host(source)
             or not sources.permits(site, source=final)):
         return ""
-    return final
+    return source
 
 
 async def _process(job, delivery_scope, selected=(), fallback=()):
@@ -354,9 +359,6 @@ async def _process(job, delivery_scope, selected=(), fallback=()):
     seen_urls, seen_pages = set(), set()
     search_state = "no_images"
 
-    def enough_images():
-        return len({item["sha256"] for item in items if item["state"] == "downloaded"}) >= job["wanted"]
-
     def persist():
         store.update(ident, "working", "working", items)
 
@@ -365,7 +367,7 @@ async def _process(job, delivery_scope, selected=(), fallback=()):
         persist()
 
     async def prepare_images(entries):
-        if not entries or enough_images() or not valid() or len(items) >= MAX_CANDIDATES:
+        if not entries or not valid() or len(items) >= MAX_CANDIDATES:
             return
         pending = []
         for entry in entries:
@@ -385,7 +387,7 @@ async def _process(job, delivery_scope, selected=(), fallback=()):
             return
         persist()
         for offset in range(0, len(pending), 3):
-            if enough_images() or not valid():
+            if not valid():
                 break
             batch = pending[offset:offset + 3]
             first = start + offset
@@ -438,7 +440,7 @@ async def _process(job, delivery_scope, selected=(), fallback=()):
             for batch in batches:
                 direct = []
                 for entry in batch:
-                    if not valid() or enough_images() or len(items) >= MAX_CANDIDATES:
+                    if not valid() or len(items) >= MAX_CANDIDATES:
                         break
                     if entry.get("candidate_id"):
                         direct.append(entry)
@@ -448,7 +450,7 @@ async def _process(job, delivery_scope, selected=(), fallback=()):
                         continue
                     await prepare_images(direct)
                     direct.clear()
-                    if not valid() or enough_images() or len(items) >= MAX_CANDIDATES:
+                    if not valid() or len(items) >= MAX_CANDIDATES:
                         break
                     seen_pages.add(page)
                     await prepare_source(entry)
@@ -619,17 +621,16 @@ def _receipt(job, keyboard, step="", *, group=False):
     }[state]
     if state in ("search_invalid", "search_restricted") and job["items"]:
         text = job["items"][0].get("reason") or text
-    if state == "no_images" and job["site"]:
+    if state == "no_images" and job["wanted"] == 0:
+        text = "本次搜图已核对原链接。" if _source_links(job) else "这次没有找到可分享的图片来源。"
+    elif state == "no_images" and job["site"]:
         text = f"这次在 {job['site']} 没找到能发的图片。可以换关键词，或告诉我可以看看其他网站。"
     if notes:
         text += "\n" + "，".join(notes) + "。"
-    links = _source_links(job)
-    if links and state in ("no_images", "ready", "send_failed", "sent"):
-        text += "\n来源页（为避免自动预览，请将 [:] 和 [.] 恢复为冒号和点）\n" + "\n".join(links)
     rows = []
     if state in ("working", "sending") or step == "search":
         rows.append(Btn(label="查进度", data=f"/图片进度 {ident}", reply=group))
-    if state in ("ready", "send_failed", "working"):
+    if job["wanted"] and state in ("ready", "send_failed", "working"):
         rows.append(Btn(label="发送已通过", data=f"/发送已通过 {ident}", reply=group))
     if group and rows:
         prefix = "也可以回复这条消息并发送 " if keyboard else "请回复这条消息并发送 "
@@ -637,7 +638,8 @@ def _receipt(job, keyboard, step="", *, group=False):
     elif not keyboard and rows:
         text += "\n" + "\n".join(button.data for button in rows)
     elif state == "working":
-        text += "\n稍后也可以直接发「查进度」或「发送已通过」。"
+        hint = "「查进度」或「发送已通过」" if job["wanted"] else "「查进度」"
+        text += f"\n稍后也可以直接发{hint}。"
     elif state in ("ready", "send_failed"):
         text += "\n也可以直接发「发送已通过」。"
     return text, [rows] if rows else []
@@ -645,22 +647,69 @@ def _receipt(job, keyboard, step="", *, group=False):
 
 def _source_links(job):
     policy, _ = media.registry()
-    links = []
+    links = {}
     for item in job["items"]:
-        if item.get("moderation") != "link_only" or item.get("moderation_policy") != moderation.POLICY:
+        if item.get("moderation_policy") != moderation.POLICY:
             continue
-        url = item.get("fallback_url", "")
-        try:
-            validate_url(url, policy.get("blocked_page_hosts", []))
-        except ValueError:
-            continue
-        # Plain text with both scheme and host defanged for QQ clients that add link previews.
-        label = url.replace(":", "[:]").replace(".", "[.]")
-        if len(label) <= 350 and label not in links:
-            links.append(label)
-        if len(links) >= min(2, job["wanted"]):
-            break
-    return links
+        verdict = item.get("moderation")
+        candidates = ()
+        if verdict == "clean":
+            candidates = ((item.get("image_url", ""), True), (item.get("source_url", ""), False))
+        elif verdict in ("redacted", "link_only") or (
+                verdict == "blocked" and item.get("moderation_code") == "very_suggestive"):
+            candidates = ((item.get("fallback_url", ""), False),)
+        for url, image in candidates:
+            blocked = policy.get("blocked_image_hosts" if image else "blocked_page_hosts", [])
+            try:
+                validate_url(url, blocked)
+                if image:
+                    validate_url(item["final_url"], blocked)
+            except (KeyError, ValueError):
+                continue
+            scoped_url = {"image": url, "source": item.get("source_url", "")} if image else {"source": url}
+            if sources.permits(job["site"], **scoped_url):
+                links[url] = None
+                break
+    return list(links)
+
+
+async def _send_source_links(job, view, delivery_scope, send_links):
+    _, _, _, event, valid = delivery_scope
+    if not job or job["state"] in ("working", "interrupted") or not valid():
+        return
+    if view.platform == "qq_official" and time.time() - view.received_at > 270:
+        return
+    urls = _source_links(job)
+    if not urls or not store.claim_links(job["id"], event):
+        return
+    text = "本次搜图原链接（为避免自动预览，请将 [:] 和 [.] 恢复为冒号和点）\n"
+    text += "\n".join(url.replace(":", "[:]").replace(".", "[.]") for url in urls)
+    status = "uncertain"
+    try:
+        result = await asyncio.wait_for(send_links(text), 25)
+        status = {"sent": "sent", "failed": "failed", "dropped": "failed"}.get(result, "uncertain")
+    except SendFailed:
+        status = "failed"
+    except Exception as error:
+        logger.warning("[image_job] link receipt not confirmed job={} error={}", job["id"], type(error).__name__)
+    finally:
+        store.finish_links(job["id"], event, status)
+    return status == "sent"
+
+
+async def _links_after_processing(task, scoped, ident, view, delivery_scope, send_links):
+    try:
+        await task
+        await _send_source_links(store.get(scoped, ident), view, delivery_scope, send_links)
+    except Exception as error:
+        logger.warning("[image_job] final link receipt failed job={} error={}", ident, type(error).__name__)
+
+
+def _start_task(work):
+    task = asyncio.create_task(work)
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    return task
 
 
 def has_job(scope, ident):
@@ -683,21 +732,29 @@ async def handle_private_turn(view, scope, sender, receipt, request, *, selectio
             return await sender.send_media_confirmed(images[0])
         return await sender.send_images_confirmed(images)
 
+    async def send_links(text):
+        confirmed = getattr(sender, "send_text_confirmed", None)
+        if confirmed is not None:
+            return await confirmed(text)
+        await sender.send_text(text)
+        return "sent"
+
     scoped = json.dumps([media_scope, scope, generation] if generation else [media_scope, scope], ensure_ascii=False)
     await handle_turn(view, scoped, (media_scope, actor, json.loads(scope)[2], event, lambda: valid() and still_current()),
-                      send_batch, receipt, request, keyboard=sender.supports_keyboard, selection=selection)
+                      send_batch, send_links, receipt, request, keyboard=sender.supports_keyboard, selection=selection)
 
 
-async def handle_turn(view, scoped, delivery_scope, send_batch, receipt, request, *, keyboard, selection=None):
+async def handle_turn(view, scoped, delivery_scope, send_batch, send_links, receipt, request, *, keyboard, selection=None):
     from lib.token_ledger import set_usage_context
 
     action, arg, wanted = request
+    task = None
     media_scope, _, _, event, valid = delivery_scope
     if not valid():
         await receipt("当前会话已变更，请重新发一次。", [])
         return
     if action in ("search", "fetch"):
-        if action == "fetch" and not ledger.attempt(media_scope):
+        if action == "fetch" and wanted and not ledger.attempt(media_scope):
             await receipt("图片处理额度已用完，可以稍后再试。", [])
             return
         if action == "search" and not arg:
@@ -723,9 +780,7 @@ async def handle_turn(view, scoped, delivery_scope, send_batch, receipt, request
             set_usage_context(view.user_id, view.group_id, "group" if view.is_group else "private")
             events.record_image(job, "working", [])
             selected, fallback = selection.delivery_candidates() if selection else ((), ())
-            task = asyncio.create_task(_process(job, delivery_scope, selected, fallback))
-            _tasks.add(task)
-            task.add_done_callback(_tasks.discard)
+            task = _start_task(_process(job, delivery_scope, selected, fallback))
             await asyncio.wait({task}, timeout=WAIT_SECONDS)
         job = store.get(scoped, job["id"])
         attempt_send = created
@@ -742,9 +797,17 @@ async def handle_turn(view, scoped, delivery_scope, send_batch, receipt, request
         return
     if attempt_send and job["state"] in ("ready", "send_failed"):
         result = await _deliver(job, view, delivery_scope, send_batch)
-        if result == "sent":
-            return
         job = store.get(scoped, job["id"]) or job
+        if result == "sent":
+            await _send_source_links(job, view, delivery_scope, send_links)
+            return
     if valid():
+        links_sent = await _send_source_links(job, view, delivery_scope, send_links)
+        if links_sent and not job["wanted"]:
+            return
         text, rows = _receipt(job, keyboard, action, group=view.is_group)
-        await receipt(text, rows)
+        try:
+            await receipt(text, rows)
+        finally:
+            if task is not None and job["state"] == "working":
+                _start_task(_links_after_processing(task, scoped, job["id"], view, delivery_scope, send_links))

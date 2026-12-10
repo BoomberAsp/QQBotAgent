@@ -37,6 +37,8 @@ def init(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS image_jobs_scope ON image_jobs(scope, created)")
     conn.execute("""CREATE TABLE IF NOT EXISTS image_job_send_events (
         job TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY (job, event))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS image_job_link_receipts (
+        job TEXT PRIMARY KEY, event TEXT NOT NULL, status TEXT NOT NULL)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS image_job_files (
         job TEXT NOT NULL, idx INTEGER NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (job, idx))""")
 
@@ -110,6 +112,23 @@ def claim_delivery(job, event):
         return bool(claimed)
 
 
+def claim_links(ident, event):
+    with db() as conn:
+        init(conn)
+        return bool(conn.execute("""
+            INSERT INTO image_job_link_receipts VALUES (?,?,'sending')
+            ON CONFLICT(job) DO UPDATE SET event=excluded.event, status='sending'
+            WHERE status='failed' AND event<>excluded.event
+        """, (ident, event)).rowcount)
+
+
+def finish_links(ident, event, status):
+    with db() as conn:
+        init(conn)
+        conn.execute("""UPDATE image_job_link_receipts SET status=?
+            WHERE job=? AND event=? AND status='sending'""", (status, ident, event))
+
+
 def record_file(ident, index, data):
     path = image_path(ident, index)
     with db() as conn:
@@ -156,6 +175,8 @@ def cleanup():
             (directory / "batch.jpg").unlink(missing_ok=True)
             directory.rmdir()
         conn.execute("DELETE FROM image_job_send_events WHERE job IN (SELECT id FROM image_jobs WHERE created<=?)",
+                     (expiry,))
+        conn.execute("DELETE FROM image_job_link_receipts WHERE job IN (SELECT id FROM image_jobs WHERE created<=?)",
                      (expiry,))
         conn.execute("DELETE FROM image_job_files WHERE job IN (SELECT id FROM image_jobs WHERE created<=?)",
                      (expiry,))

@@ -842,6 +842,18 @@ class QQOfficialSender:
             return
         self._buffer.append(("kb", msg))
 
+    async def send_text_confirmed(self, text: str) -> str:
+        if self._sent >= self.max_messages_per_turn:
+            return "dropped"
+        try:
+            await self._bot.send(self._event, MessageSegment.text(text))
+            self._sent += 1
+            return "sent"
+        except ActionFailed:
+            return "failed"
+        except Exception:
+            return "uncertain"
+
     async def send_media_confirmed(self, img: OutImage) -> str:
         if self._sent >= self.max_messages_per_turn:
             return "dropped"
