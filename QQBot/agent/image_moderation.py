@@ -88,18 +88,18 @@ def _probability(value):
     return value
 
 
-def _review(response, *, original_sensitive=False, confirmed_illustration=False):
+def _review(response, *, after_redaction=False, confirmed_illustration=False):
     try:
         nudity = response["nudity"]
         explicit_score = max(_probability(nudity[key]) for key in _EXPLICIT_SCORES)
-        very_suggestive = _probability(nudity["very_suggestive"])
         faces, artificial = response["faces"], response["artificial_faces"]
         if not isinstance(faces, list) or not isinstance(artificial, list):
             raise _ProviderError("invalid_faces")
         ages = [_probability(face["attributes"]["age"]["minor"]) for face in faces]
         minor = any(age >= _MINOR_THRESHOLD for age in ages)
+        very_suggestive = _probability(nudity["very_suggestive"]) if after_redaction or minor else 0.0
         minor_sensitive = minor and (
-            original_sensitive
+            after_redaction
             or max(explicit_score, very_suggestive, _probability(nudity["suggestive"])) >= _MINOR_CONTEXT_THRESHOLD
             or _probability(nudity["none"]) < _MINOR_NONE_THRESHOLD
         )
@@ -115,7 +115,7 @@ def _review(response, *, original_sensitive=False, confirmed_illustration=False)
         return "blocked", "private_information"
     if minor_sensitive:
         return "blocked", "possible_minor"
-    if very_suggestive > _VERY_SUGGESTIVE_THRESHOLD:
+    if after_redaction and very_suggestive > _VERY_SUGGESTIVE_THRESHOLD:
         return "blocked", "very_suggestive"
     if explicit_score < _EXPLICIT_THRESHOLD:
         return "clean", "passed"
@@ -202,7 +202,7 @@ async def moderate(data, *, pixiv=False):
             result = await _request(client, "transform.json", data, credentials, concepts="nudity")
             redacted = await asyncio.to_thread(_normalize_redaction, data, result["transform"])
             response = await _request(client, "check.json", redacted, credentials, **_CHECK_OPTIONS)
-            state, code = _review(response, original_sensitive=True, confirmed_illustration=confirmed_illustration)
+            state, code = _review(response, after_redaction=True, confirmed_illustration=confirmed_illustration)
         except errors as error:
             return Result("link_only", _error_code(error))
         if state == "clean":

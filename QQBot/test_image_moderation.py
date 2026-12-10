@@ -98,16 +98,26 @@ class ModerationTests(unittest.IsolatedAsyncioTestCase):
             ("/check.json", self.original), ("/transform.json", self.original), ("/check.json", self.masked),
         ])
 
-    async def test_highly_suggestive_threshold_is_strict_and_independent_of_none(self):
+    async def test_original_does_not_use_the_highly_suggestive_recheck_threshold(self):
+        response = scores(artificial=True, very_suggestive=0.90)
+        response["nudity"].update(none=0.001, mildly_suggestive=0.99)
+        with patch.object(moderation, "_request", AsyncMock(return_value=response)) as provider:
+            result = await moderation.moderate(self.original, pixiv=True)
+        self.assertEqual(result, moderation.Result("clean", "passed", self.original))
+        provider.assert_awaited_once()
+
+    async def test_highly_suggestive_threshold_blocks_only_above_limit_after_redaction(self):
         for score, expected in (
-                (0.001, moderation.Result("clean", "passed", self.original)),
-                (0.70, moderation.Result("clean", "passed", self.original)),
+                (0.70, moderation.Result("redacted", "passed", self.masked)),
                 (0.701, moderation.Result("blocked", "very_suggestive"))):
-            response = scores(artificial=True, very_suggestive=score)
-            response["nudity"].update(none=0.001, mildly_suggestive=0.99)
-            with self.subTest(score=score), patch.object(moderation, "_request", AsyncMock(return_value=response)) as provider:
-                self.assertEqual(await moderation.moderate(self.original, pixiv=True), expected)
-                provider.assert_awaited_once()
+            provider = AsyncMock(side_effect=[
+                scores(0.90, very_suggestive=0.90), self.transform(self.transformed),
+                scores(very_suggestive=score),
+            ])
+            with self.subTest(score=score), patch.object(moderation, "_request", provider):
+                self.assertEqual(await moderation.moderate(self.original), expected)
+            self.assertEqual([call.args[1] for call in provider.await_args_list],
+                             ["check.json", "transform.json", "check.json"])
 
     def test_explicit_content_and_minor_safeguards_use_their_own_thresholds(self):
         self.assertEqual(moderation._review(scores(0.25)), ("redact", "adult_content"))
