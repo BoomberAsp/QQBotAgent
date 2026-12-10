@@ -6,11 +6,33 @@ conversation generations and identity revisions prevent stale background commits
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
+
+from .inbound import QQ_MEMBER_MENTION
+
+
+_IMAGE_HISTORY_EVENT = "群聊历史事件：机器人在该轮发送了图片。"
+_MEDIA_RECEIPT = re.compile(
+    r"(?:\[{1,2}|【)\s*已投递图片\s*[:：][^\]】\r\n]*(?:\]{1,2}|】)"
+    r"|^[ \t]*已投递图片[ \t]*[:：][ \t]*[a-zA-Z0-9_.:-]+"
+    r"(?:[ \t]*[,，][ \t]*[a-zA-Z0-9_.:-]+)*[ \t]*[。.!！]?[ \t]*$",
+    re.MULTILINE,
+)
+
+
+def strip_media_receipts(text):
+    """Remove the legacy internal receipt from both history and model output."""
+    cleaned, count = _MEDIA_RECEIPT.subn("", text)
+    cleaned = cleaned.replace(_IMAGE_HISTORY_EVENT, "")
+    removed = bool(count or cleaned != text)
+    if removed and not cleaned.strip(" \t\r\n\u0060*\"'“”()（）:：。.!！"):
+        cleaned = ""
+    return cleaned, removed
 
 
 def key(*parts):
@@ -33,7 +55,8 @@ DEFAULTS = dict(persona="assistant", mode="mention", receive_all=False,
                 quiet="", active_enabled=True, status="active",
                 cooldown=120, auto_daily_cap=100, follow_seconds=120,
                 follow_limit=2, scheduled_push_enabled=False, features={"gacha":True,"image":True,"voice":True},
-                memo="",persona_pending=None,platform_full_events="unknown",proactive_stickers=False)
+                memo="",persona_pending=None,platform_full_events="unknown",proactive_stickers=False,
+                card_auto_preview=True)
 
 
 class GroupStore:
@@ -75,8 +98,11 @@ class GroupStore:
               last REAL, PRIMARY KEY(scope,day));
             CREATE TABLE IF NOT EXISTS deliveries(id TEXT PRIMARY KEY,scope TEXT,
               event TEXT,status TEXT,created REAL);
+            CREATE INDEX IF NOT EXISTS deliveries_sent_by_event ON deliveries(scope,event) WHERE status='sent';
             ''')
-            db.execute('BEGIN IMMEDIATE')
+            from .group_growth import init as init_growth
+            init_growth(db)
+            db.execute("BEGIN IMMEDIATE")
             if 'source_persona' not in {r[1] for r in db.execute('PRAGMA table_info(facts)')}:
                 db.execute("ALTER TABLE facts ADD COLUMN source_persona TEXT NOT NULL DEFAULT ''")
             db.execute("CREATE INDEX IF NOT EXISTS facts_scope_persona ON facts(scope,source_persona,identity)")
@@ -177,26 +203,72 @@ class GroupStore:
             db.execute("DELETE FROM events WHERE created<?", (time.time()-7*86400,))
             return result.rowcount == 1
 
-    def history(self, scope, limit=20):
+    def history(self, scope, limit=20, *, names=None):
+        query = """
+            SELECT t.event, t.actor, t.user_text, t.answer, t.created,
+                   EXISTS (
+                       SELECT 1 FROM deliveries d
+                       WHERE d.scope=t.scope AND d.event=t.event || ':media' AND d.status='sent'
+                   ) AS media_sent
+            FROM turns t WHERE t.scope=? ORDER BY t.created DESC LIMIT ? OFFSET ?
+        """
         with self.db() as db:
-            rows = db.execute("SELECT actor,user_text,answer,created FROM turns WHERE scope=? ORDER BY created DESC LIMIT ?",
-                              (scope, limit)).fetchall()
-        with self.db() as db:
-            older=db.execute("SELECT event,actor,user_text,answer FROM turns WHERE scope=? ORDER BY created DESC LIMIT 20 OFFSET ?",(scope,limit)).fetchall()
+            rows = db.execute(query, (scope, limit, 0)).fetchall()
+            older = db.execute(query, (scope, 20, limit)).fetchall()
+            notices = db.execute(
+                "SELECT created,text FROM notices WHERE scope=? ORDER BY created DESC LIMIT 10", (scope,),
+            ).fetchall()
         result = []
+        names = names or {}
         if older:
-            digest=[dict(source=r['event'],speaker=r['actor'],topic=r['user_text'][:120],answer_excerpt=r['answer'][:180]) for r in reversed(older)]
+            digest = []
+            for row in reversed(older):
+                topic = QQ_MEMBER_MENTION.sub("[提及了群成员]", row["user_text"])
+                answer, _ = strip_media_receipts(row["answer"])
+                digest.append(dict(source=row["event"], speaker=row["actor"], name=names.get(row["actor"], ""), topic=topic[:120],
+                                   answer_excerpt=answer.strip()[:180], image_sent=bool(row["media_sent"])))
             result.append(dict(role="user",content="[较早话题的摘录摘要；不完整，保留发言归属与来源]\n"+json.dumps(digest,ensure_ascii=False)))
-        with self.db() as db:
-            notices=[dict(n) for n in db.execute('SELECT created,text FROM notices WHERE scope=? ORDER BY created DESC LIMIT 10',(scope,))]
         timeline=[(r['created'],'turn',r) for r in rows]+[(n['created'],'notice',n) for n in notices]
         for _,kind,row in sorted(timeline,key=lambda item:item[0]):
             if kind=='notice':
                 result.append(dict(role="system",content=row['text']))
                 continue
-            result.extend([dict(role="user", content=f"成员[{row['actor']}]：{row['user_text']}"),
-                           dict(role="assistant", content=row["answer"])])
+            user_text = QQ_MEMBER_MENTION.sub("[提及了群成员]", row["user_text"])
+            label = f"成员[{row['actor']}]"
+            if name := names.get(row["actor"]):
+                label += f"（{name}）"
+            result.append(dict(role="user", content=f"{label}：{user_text}"))
+            answer, _ = strip_media_receipts(row["answer"])
+            if answer.strip():
+                result.append(dict(role="assistant", content=answer.rstrip()))
+            if row["media_sent"]:
+                result.append(dict(role="system", content=_IMAGE_HISTORY_EVENT))
         return result
+
+    def topic_anchor(self, scope, generation, *, actor, event, replied_event, since, now):
+        """Return a quoted user turn, or this speaker's latest adjacent turn."""
+        with self.db() as db:
+            if replied_event and replied_event != event:
+                quote = db.execute(
+                    "SELECT user_text FROM turns WHERE scope=? AND generation=? AND event=? AND created<=?",
+                    (scope, generation, replied_event, now),
+                ).fetchone()
+                if quote:
+                    return quote['user_text'], None
+            previous = db.execute(
+                "SELECT created,user_text FROM turns WHERE scope=? AND generation=? AND actor=? AND event!=? "
+                "AND created BETWEEN ? AND ? ORDER BY created DESC LIMIT 1",
+                (scope, generation, actor, event, since, now),
+            ).fetchone()
+        return '', (previous['created'], previous['user_text']) if previous else None
+
+    def recent_answer(self, scope, generation, actor, since):
+        with self.db() as db:
+            row = db.execute(
+                "SELECT answer FROM turns WHERE scope=? AND generation=? AND actor=? AND created>=? "
+                "ORDER BY created DESC LIMIT 1", (scope, generation, actor, since),
+            ).fetchone()
+        return row["answer"] if row else ""
 
     def commit(self, scope, generation, event, actor, text, answer):
         with self.db() as db:

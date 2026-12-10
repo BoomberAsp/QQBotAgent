@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
+<p><a class="btn" id="profile-review-link" href="/profile-reviews">主页立绘审核</a></p>
 <div class="row" style="align-items:flex-start;gap:16px;flex-wrap:wrap">
 <div class="card" style="min-width:240px;flex:1"><h2>群列表</h2><input id="group-search" placeholder="备注、群号、openid"><button class="btn" id="reload-groups">刷新</button><div id="group-list"></div></div>
 <div class="card" style="flex:3;min-width:350px"><h2 id="group-title">选择一个群</h2><pre id="group-status" role="status"></pre>
@@ -14,6 +15,9 @@
 <label><input id="proactive_stickers" type="checkbox">群主动贴图</label>
 <p>功能策略（开启不代表尚未接入的工具已经可用）</p>
 <label><input id="image" type="checkbox">图片</label><label><input id="gacha" type="checkbox">抽卡</label><label><input id="voice" type="checkbox">语音</label>
+<label><input id="wallet" type="checkbox" aria-describedby="growth-feature-help">群币</label>
+<label><input id="bond" type="checkbox" aria-describedby="growth-feature-help">群好感</label>
+<p id="growth-feature-help" class="muted">群币和群好感独立设置。收藏抽卡需要同时开启「群币」和「抽卡」。关闭后仍保留余额和好感进度。</p>
 <label>剧情进度（JSON，库ID→章节整数）<textarea id="story_progress" rows="3"></textarea></label><p id="kb-list" class="muted"></p>
 <fieldset><legend>本群自动参与配额</legend>
 <label>每日自动发言上限<input type="number" id="auto_daily_cap" min="0" max="100000" required></label>
@@ -21,6 +25,29 @@
 <label>跟随窗口（秒）<input type="number" id="follow_seconds" min="0" max="86400" required></label>
 <label>每个窗口最多跟随次数<input type="number" id="follow_limit" min="0" max="1000" required></label></fieldset>
 <button class="btn btn-primary" type="submit">保存配置</button>
+</form>
+<form id="growth-form" hidden>
+<h3>群币与生图</h3>
+<p id="growth-effective" class="muted"></p>
+<fieldset><legend>群币获得</legend>
+<label>签到奖励<input id="growth-checkin" type="number" min="0" max="100000" required></label>
+<label>首次有效互动奖励<input id="growth-first" type="number" min="0" max="100000" required></label>
+<div id="growth-milestones"></div>
+<button type="button" class="btn" id="growth-add-milestone">添加互动里程碑</button>
+<p id="growth-income" class="muted"></p>
+<p class="muted">奖励修改于次日北京时间 00:00 生效。</p></fieldset>
+<fieldset><legend>群币定价</legend>
+<label>兑换一次生图配额<input id="growth-image-price" type="number" min="1" max="100000" required></label>
+<div id="growth-draw-prices"></div>
+<p class="muted">价格保存后立即使用。价格变化时须确认新报价。</p></fieldset>
+<fieldset><legend>本群生图每日限额</legend>
+<label>每名成员<input id="growth-member-limit" type="number" min="0" max="100000" placeholder="继承账号总上限"></label>
+<label>全群合计<input id="growth-group-limit" type="number" min="0" max="100000" placeholder="无额外全群上限"></label>
+<p id="growth-usage" class="muted"></p>
+<p class="muted">限额以北京时间自然日计。0 表示暂停本群相应额度。改变限额会保留当天使用次数。</p></fieldset>
+<button type="submit" class="btn btn-primary">保存群币与生图配置</button>
+<button type="button" id="growth-defaults" class="btn">填入默认值</button>
+<output id="growth-status" role="status"></output>
 </form>
 <div id="group-detail" hidden>
 <h3>群公共记忆</h3><ul id="memory-list"></ul><textarea id="new-memory" maxlength="500" placeholder="最多500字"></textarea><button id="add-memory" class="btn">追加</button><button id="clear-memory" class="btn btn-danger">清空公共记忆</button>
@@ -32,5 +59,14 @@
 <div class="card"><h3>群命令说明</h3><pre id="command-help"></pre></div>
 <div class="card"><h3>全局发言与媒体配额</h3><p>对所有群生效。媒体限额也适用于使用同一媒体服务的私聊。次数上限设为0会禁止相应操作，去重条数和冷却设为0会关闭相应限制。保存不会重置已用额度。</p>
 <form id="quota-form"><div id="quota-fields"></div><button class="btn btn-primary">保存全局配额</button><button type="button" id="quota-refresh">刷新</button><output id="quota-status"></output></form></div>
+<div class="card"><h3>全局群聊生图限额</h3>
+<p class="muted">统计群聊生图作业。跨群账号按机器人已识别的绑定身份合计；0 表示暂停接单。</p>
+<form id="growth-global-form">
+<label>每账号跨群每日总上限<input id="growth-account-limit" type="number" min="0" max="100000" required></label>
+<label>全局并发作业上限<input id="growth-concurrency" type="number" min="0" max="100000" required></label>
+<button class="btn btn-primary">保存全局生图限额</button>
+<button type="button" id="growth-global-refresh" class="btn">刷新</button>
+<output id="growth-global-status" role="status"></output>
+</form></div>
 <script src="/static/groups.js"></script>
 {% endblock %}

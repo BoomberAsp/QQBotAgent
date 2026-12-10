@@ -17,8 +17,10 @@
 - **特殊会话**: 每用户持久化会话（按角色：管理员 10 / 会员 3 / 普通 1），快照+增量存储，读时分层截断适配模型窗口，`/压缩会话` 可将早期历史浓缩为摘要（保留最近 10 条原文）；**人格绑定在会话上**（`metadata.persona_key`），切换会话自动切换人格（解析链：剧情钉住 > 会话绑定 > 个人设置 > 群默认 > 全局默认）
 - **用户工作区**: 每用户独立文件空间，配额管理（2GB/500MB/100MB），跨会话隔离，80% 预警 + 超限清理协议
 - **三层记忆引擎**: `TieredMemory`（SHORT/MEDIUM/LONG），LLM judge 归类 + 频次晋升/年龄降级状态机；LONG 支持索引注入与 `recall_memory` 召回
-- **Web 管理面板**: FastAPI 独立服务（`webui/`，102 个 API + 18 个页面），进程管理、配置热编辑、记忆/画像/别名管理、**角色管理**（用户自创角色卡的浏览/编辑/体检/版本回滚/立绘）、Token 看板、反馈处理、更新记录/公告编辑与双渠道群发、**邮件管理**（信箱只读 + 系统邮件/撤回队列）、Playground、官方路由状态卡
+- **Web 管理面板**: FastAPI 独立服务（`webui/`，102 个 API + 18 个页面），进程管理、配置热编辑、记忆/画像/别名管理、**角色管理**（用户自创角色卡的浏览/编辑/体检/版本回滚/立绘）、Token 看板、反馈处理、更新记录/公告编辑与双渠道群发、**邮件管理**（信箱只读 + 系统邮件/撤回队列）、Playground、**模型广场**（百炼全模型直连：对话 SSE/图像/视频/ASR/TTS + 临时 key 校验 + 可编辑模型目录）、官方路由状态卡
 - **更新记录与公告**: 结构化更新日志（版本/日期/分类变更条目）+ 自由公告（标题/正文/markdown），用户经 `/更新日志 [d]`、`/update record [d]` 或自然语言查询，管理员在面板编辑并**双渠道群发**（OneBot 群 + QQ 官方群，可按渠道勾选或全选）；QQ 端以图片卡片/markdown 呈现，并同步脱敏快照到公开站点 `bot.oneweblog.cn`
+- **璐茜玛（Lucima）星陨账号工具**: `/璐茜玛` 命令族（priority=0 插件拦截，零 token）+ 独立桥接进程（`lucima_bridge/`，127.0.0.1:8092）：扫码绑定（网页核对码 + Fernet 加密凭证）、九宫格大厅（5 账号槽）、日常/进阶任务、长任务（活动/深渊/批购/商店刷新/付体力扫荡）与每日托管、PNG 回执；自然语言经 5 个提案工具只准备确认卡、发起人原会话确认后才执行（见 §2.18 与根目录 `LUCIMA.md`）
+- **公开站人格试聊**: `bot.oneweblog.cn/try/` 访客自带 DeepSeek/OpenAI 密钥与 4 个内置人格纯文字试聊（`public_try.py` 独立进程，探测复用面板 `model_probe`，HMAC 票据 30 分钟；见「公开使用站点与人格试聊」节）
 - **部署方式**: Docker Compose（searxng + qqbot；vLLM 由 `vllm-start.sh` 可选单独拉起）或手动部署
 
 ---
@@ -29,13 +31,16 @@
 QQBotAgent/
 ├── setup.sh / start.sh / stop.sh / start_bot.sh   # 安装 / 启动 / 停止 / 仅启动 NoneBot
 ├── start_webui.sh              # Web 管理面板 启动|停止|重启|状态（127.0.0.1:8090）
-├── test.sh                     # 测试调度：3 个主测试 + 记忆 benchmark + 11 个离线脚本
+├── test.sh                     # 测试调度：12 个 unittest 模块 + 3 个主测试 + 记忆 benchmark + 21 个离线脚本
 ├── bot.py                      # NoneBot 备用入口（仅注册 OneBot 适配器；生产用 `cd QQBot && nb run`）
 ├── main.py                     # PyCharm 占位入口（非实际入口）
 ├── docker-compose.yml          # Docker 编排（searxng + qqbot 两服务）
 ├── Dockerfile / docker-entrypoint.sh / vllm-start.sh
 ├── napcat.sh                   # NapCat 安装脚本（Rootless / Docker）
-├── deploy_public_site.sh       # 公开站点发布脚本
+├── deploy_public_site.sh       # 公开站点发布脚本（含 lucima/ 手册与 try/ 试聊页）
+├── public_try.py               # ★ 公开站人格试聊 API（FastAPI 独立进程，127.0.0.1:8093）
+├── scripts/                    # 根级运维脚本（export_lucima_manual.py 手册导出 / build_sticker_pack.py 图包发布 / experience_admin.py 经验管理等）
+├── LUCIMA.md                   # Lucima 桥接部署与使用手册（命令/授权/长任务/托管）
 ├── searxng/settings.yml        # SearXNG 搜索引擎配置（国内可用引擎）
 │
 ├── webui/                      # ★ Web 管理面板（FastAPI 独立进程）
@@ -48,27 +53,34 @@ QQBotAgent/
 │   ├── model_probe.py          #   模型 API 可用性探测（最小真实调用 + 分级判定）
 │   ├── data_reader.py          #   记忆/画像/会话/Wiki 别名/兑换码/更新记录/公告群发/邮件管理 数据读写
 │   ├── log_viewer.py / audit.py / hardware_monitor.py / playground.py / napcat_login.py
+│   ├── model_plaza.py          #   模型广场（/api/plaza/*：目录 CRUD / 会话 key / 对话 SSE / 图像 / 视频 job / ASR / TTS）
 │   ├── official_status.py      #   QQ 官方路由状态（只读 official_status.json，mtime 判新鲜度）
 │   ├── config.py               #   面板配置（从 QQBot/.env 读 USER_DATA_ROOT 等）
 │   ├── templates/ static/      #   21 个页面模板与静态资源
 │   └── data/                   #   面板运行时数据（webui.pid / logs / watchdog_state.json / backups）
 │
-├── public_site/                # ★ 公开使用站点（bot.oneweblog.cn，纯静态只读）
+├── public_site/                # ★ 公开使用站点（bot.oneweblog.cn，静态页 + 独立试聊 API）
+│   ├── index.html / style.css / app.js  # 单页：介绍/使用说明/案例/命令/更新日志/反馈/招募
+│   ├── lucima/                 #   Lucima 使用手册静态导出（scripts/export_lucima_manual.py）
+│   ├── try/                    #   人格试聊页（调 public_try.py 的 /try/api/probe|chat）
+│   └── changelog.json          #   面板保存更新记录时自动导出的脱敏快照（勿手改）
 ├── docs/                       # 开发文档
 │   ├── qqbot-api-v2-full-docs.md          #   官方 API v2 离线全量文档（192 章）
 │   ├── qqbot-official-buttons-design.md   #   官方渠道按钮交互设计（功能盘点 + 接入方案）
 │   ├── 更新日志.md / aliyun_models_api.md / COMPARISON-QQBOTAGENT.md
 │   └── QQBOTAGENT-IMPROVEMENT-PLAN.md / openrubi_migration_plan.md / bot-site-nginx.md
-├── test/                       # 离线测试与实验脚本（gitignore，仅开发机；test.sh 调用其中 17 个）
+├── test/                       # 离线测试与实验脚本（gitignore，仅开发机；test.sh 调用其中 21 个）
 ├── evidence/                   # 验证证据 / 截图
 ├── *.md                        # 设计与计划文档（Bond / Story-KB / Voice / Cache-Hit-Rate / Memory 等）
 │
 └── QQBot/                      # NoneBot 机器人主体
     ├── .env / .env.example     # 环境配置（密钥）与逐行注释模板
     ├── requirements.txt / pyproject.toml / config.yml
-    ├── test_agent.py           # 主测试套件（53 个 Test 类 / 316 个用例）
+    ├── test_agent.py           # 主测试套件（60 个 Test 类 / 378 个用例）
     ├── test_workspace.py       # 工作区 / 会话文件测试（11 个类）
     ├── test_story_kb.py        # 剧情知识库检索测试（37 个用例，无网络）
+    ├── test_lucima_bridge.py / test_lucima_tools.py  # Lucima 桥接/提案工具离线测试（虚拟凭证+受控子进程，43 用例）
+    ├── test_public_try.py      # 公开试聊 API 离线测试（mock transport，5 用例；仓库根 PYTHONPATH=QQBot 运行）
     ├── DOCUMENTATION.md / PLAN.md / README.md
     │
     ├── agent/                  # 智能体核心
@@ -92,6 +104,7 @@ QQBotAgent/
     │   ├── portrait.py         #   参考立绘校验 / 规整 / 描述
     │   ├── hardware.py / workspace.py / workspace_snapshot.py / quota_cleanup.py
     │   ├── task_record.py / search_archive.py / group_features.py
+    │   ├── lucima_tools.py     #   Lucima 智能体工具：手册查阅 + 4 组操作提案（只准备确认卡，ProposalTurn contextvar 门控）
     │   └── config/             #   SOUL/IDENTITY/AGENTS/MEMORY（注入）+ TOOLS/BOOTSTRAP/SESSION（加载）
     │                           #   + HELP/FEATURES（命令时读取）+ personalities/ + portraits/
     │
@@ -101,10 +114,21 @@ QQBotAgent/
     │   ├── qq_official_buttons.py  # 官方键盘 wire 格式 + 回调编解码 + 交互回执发送器 + 点击遥测
     │   └── qq_official_stream.py   # 官方 c2c 流式消息：MessageStreamer 双流传输（replace 累计正文）+ 断流强制收尾 + 熔断器 + stream_snapshot
     │
+    ├── lucima_bridge/          # ★ Lucima 桥接服务（独立进程 `python -m lucima_bridge`，127.0.0.1:8092，§2.18）
+    │   ├── web.py              #   FastAPI：登录页/手册 + /api/claim|session|login + /internal/(group-)command|propose
+    │   ├── service.py          #   Bridge/Vault（Fernet 凭证+SQLite）/Worker（单执行槽+队列）/授权与任务状态机
+    │   ├── long_tasks.py       #   长任务（活动/深渊/批购/商店刷新/付体力扫荡）+ 每日托管计划 + 24h 回执
+    │   ├── menu.py / accounts_ui.py  # 九宫格大厅页面树 / 每会话 5 账号槽与主题偏好
+    │   ├── filters.py / receipt.py   # 装备方案（桌面格式）/ PNG 回执渲染（明暗主题）
+    │   ├── manual.py           #   公开使用手册（QQ 命令、网页 /manual、智能体 lucima_manual 共用）
+    │   ├── proposals.py / client.py  # 智能体可提案操作集 / bot 侧 HTTP 传输 + 确认卡
+    │   └── login.html / login.js / login.css / manual.css  # 网页登录与手册样式
+    │
     ├── plugins/                # NoneBot 插件
     │   ├── agent_router.py     #   OneBot 入口 + 配置看门狗 + 更新记录/公告双渠道群发 + 群列表导出（OneBot+官方）
     │   ├── qq_official.py      #   官方入口 + 每日主动循环（角色信箱信封 + 主动发媒体，双向互斥）+ 拒收/恢复事件 + 状态心跳 + 邮件管理队列 worker（面板删信/系统邮件，§16.2）
     │   ├── qq_official_buttons.py  # 官方 INTERACTION_CREATE 回调入口（幂等+限频+审计）
+    │   ├── lucima.py           #   /璐茜玛 命令族（priority=0 拦截，双渠道；二维码/回执 PNG/按钮菜单/登录与任务轮询）
     │   ├── pullingMonitor.py / check_redeem_code.py / ruyipage_fetch.py / offline_logger.py
     │   ├── redeem_x_source.py  #   兑换码 X 官方推文源（SearXNG 发现 + syndication 抓取，零 nonebot 依赖）
     │   ├── redeem_x_poll.py    #   X 源周期轮询（REDEEM_CODE_X=on 时每 2h，失败指数退避）
@@ -705,6 +729,8 @@ turn.py / 入口插件
 
 #### 直连命令一览（实现位于 `agent/turn.py`）
 
+> ⚠️ **priority=0 前置拦截**：`plugins/lucima.py` 的 `/璐茜玛`（`/璐西玛`/`/露西玛`/`/lucima`）命令族以 `on_message(priority=0, block=True)` 在**所有**入口插件之前拦截（双渠道，群聊需 @），零 token 直达桥接服务，不进智能体与记忆管线；`LUCIMA_INTERNAL_TOKEN` 未配置时规则不命中、整族静默关闭。详见 §2.18。
+
 | 类别 | 命令（含别名） |
 |---|---|
 | 会话 | `/新会话`、`/会话列表`（`/会话`）、`/切换会话`、`/重命名会话`、`/删除会话`（回复「确认删除 <名称>」）、`/压缩会话`（回复「确认压缩会话」；仅私聊，剧情/创作会话不支持）、`/结束会话`（`/临时会话`/`/退出会话`/`/退出特殊会话`）、`/保存为会话`、`/clear`（`清除上下文`/`新对话`）、`/帮助`（`/help`/`/命令`）、`/status` |
@@ -719,31 +745,35 @@ turn.py / 入口插件
 > 分发顺序（命中即 return）：反馈 → `/取消` → `/toggle` → `/兑换码` → `/角色详情` → `/羁绊详情` → `/邮件` → `/免责声明` → `/刷新角色数据` → `/功能` → `/更新日志` → `/人格切换` → `/好感度` → `/设好感` → `/剧情` → 会话族 → 形象族 → 找图族 → 元命令（`/clear`、`/status` 等）→ Agent。
 > 特例：`/帮助` 由会话族处理（渲染 HELP.md 卡片）；`/管理工作区` 与私聊 `/取消` 会落入 Agent。
 
-#### 已注册工具（40 个）
+#### 已注册工具（51 个）
 
-静态工具 32 个（注册于 `agent/turn.py::_build_tool_registry()`，权限集合在 `agent/permissions.py`）：
+静态工具 36 个 = 公共 31（`_PUBLIC_TOOLS`）+ 会员 4（`_VIP_TOOLS`）+ 管理员 1（`_ADMIN_TOOLS`），注册于 `agent/turn.py`，权限集合在 `agent/permissions.py`：
 
 | 分组 | 工具 |
 |---|---|
-| 信息与通用 | `search_web`、`get_time`、`read_file`、`summarize_pdf`、`delete_workspace_file`、`get_user_info`、`recall_search_result`、`get_changelog` |
+| 信息与通用 | `search_web`、`get_time`、`read_file`、`summarize_pdf`、`delete_workspace_file`、`get_user_info`、`recall_search_result`、`get_changelog`、`survey_status`（问卷任务只读快照） |
 | 地图天气 | `geocode`、`reverse_geocode`、`get_weather`、`search_poi`、`plan_route` |
 | 游戏 | `gacha_pull`、`play_gacha_animation`、`calculate_speed`、`compare_speed_probability`、`parse_battle_screenshots`、`character_detail`、`bond_detail`、`redeem_code` |
 | 文本 | `explain_code`、`translate_text` |
+| 图片获取 | `fetch_image`（用 HTTPS 图片直链或候选编号取图，自动审核并按批次投递）、`discover_images`（批准静态网页候选发现）、`find_image_source`（找图反查续查，默认从 allowed 中剔除、仅用户已同意反查的回合下发） |
 | 记忆编排 | `begin_task`、`finalize_subtask`、`recall_memory`、`story_search` |
 | 会员（vip） | `web_fetch`、`download_repo`、`get_system_load`、`execute_code` |
 | 管理员（admin） | `shell_exec` |
 
-动态工具 8 个（不在静态集合中，按场景经 `allowed_tools` 下发）：
+动态工具 15 个（不在静态集合中，按场景经 `allowed_tools` 下发）：
 
 | 工具 | 下发场景 |
 |---|---|
-| `delegate_task`、`give_gift`、`create_image`、`send_voice`、`recall_asset` | 角色面（`SOCIAL_TOOLS`） |
+| `delegate_task`、`give_gift`、`create_image`、`send_voice`、`recall_asset`、`send_sticker` | 角色面（`SOCIAL_TOOLS` 8 个，另含公共集合里的 `fetch_image`/`discover_images`） |
 | `create_character` | 仅在 `char_creation` 创作会话 |
 | `complete_scene` | 仅在 `bond_scene` 剧情会话 |
 | `end_continuous_mode` | 仅在连续对话窗口 |
+| `group_media` | 群聊（群已发布图片/表情包，受群图片开关与资源注册表约束） |
+| `lucima_manual`、`lucima_rewards`、`lucima_account`、`lucima_query`、`lucima_long` | Lucima 提案回合（`ProposalTurn` contextvar：私聊回合 / 群聊 direct 回合；委派任务面不下发；角色面仅 `lucima_manual`；`LUCIMA_INTERNAL_TOKEN` 未配置时全部不下发，§2.18） |
 
 > 📌 `story_search` 虽在 `_PUBLIC_TOOLS`，但 schema 会按人格白名单裁剪（非白名单人格看不到该工具）。
-> 注册位置：`_build_tool_registry()` 33 个 + 模块级 7 个（`get_user_info` / `end_continuous_mode` / `begin_task` / `finalize_subtask` / `recall_search_result` / `recall_memory` / `story_search`）。
+> 注册位置：`agent/turn.py` 46 个（`_build_tool_registry()` 内 34 个含 `find_image_source` + 模块级 12 个：`survey_status` / `get_user_info` / `end_continuous_mode` / `begin_task` / `finalize_subtask` / `recall_search_result` / `recall_memory` / `story_search` / `group_media` / `send_sticker` / `fetch_image` / `discover_images`）+ `agent/lucima_tools.py::register_lucima_tools()` 5 个（在 `_build_tool_registry()` 开头调用）。
+> 角色可用静态数：admin 36 / vip 35 / regular 31；动态工具另按场景叠加。
 
 #### 配置看门狗（热重载）
 
@@ -797,7 +827,7 @@ v2.31 起，原本集中在 `plugins/agent_router.py` 的回合逻辑被整体�
 
 | 职责 | 说明 |
 |---|---|
-| 回合编排 | `run_agent_turn(view)` / `run_continuous_turn(view)`：平台上下文、权限、工作区、群功能限制、双平面选面、Agent 调用、收尾结算 |
+| 回合编排 | `run_agent_turn(view)` / `run_continuous_turn(view)`：平台上下文、权限、工作区、群功能限制、双平面选面、Agent 调用、收尾结算；私聊回合经 `lucima_private_turn` 包裹下发 Lucima 提案工具（§2.18），`allowed_tools` 叠加 `lucima_tool_names()` |
 | 命令直连层 | 反馈 → `/取消` → `/toggle` → `/兑换码` → `/角色详情` → `/羁绊详情` → `/邮件` → `/免责声明` → `/刷新角色数据` → `/功能` → `/更新日志` → `/人格切换` → `/好感度` → `/设好感` → `/剧情` → 会话族 → 形象族；随后元命令 `/clear`、`/status` 等 |
 | 发送语义 | `_safe_send()` / `_send_response()` / `_send_text_chunks()`：文本、图片、语音、进度统一走 `Sender`；300 字符分块 + 1s 间隔 |
 | 上下文 | 用户/角色/工作区/平台/群/Sender/人格/羁绊/剧情/委派深度等 contextvars 在回合开始时统一设置 |
@@ -885,6 +915,33 @@ sha256 乐观锁（并发改 → 409）、保存前静态体检（L1–L14：非
 - **工具**：`story_search`（public，但 schema 按人格裁剪），返回带出处的检索结果。
 - **测试**：`test_story_kb.py` 6 个类 / 37 个用例，离线合成语料建临时 SQLite。
 
+#### 星陨活动剧情检索
+
+解包时同时更新 `story/dialog_index.json` 和 `events/`。活动正文从篇章关卡的对白引用提取，`events/_revisions/` 保留有改动的旧正文。同步解包产物时需要带上整个 `events/`。
+
+用新的解包产物重建 SQLite，再把它发布到机器人实际读取的 `STORY_GDATA_DB` 路径。可以先输出到单独的文件验证。
+
+```bash
+python QQBot/scripts/build_story_kb.py --gamedata /path/to/gamedata --db /path/to/story_gd.db
+```
+
+**更新活动日程**
+
+日程文件为 `ARK_EVENT_SCHEDULE` 指定的 JSON，或 `$USER_DATA_ROOT/story/ark_event_schedule.json`。首次可复制 `QQBot/config/ark_event_schedule.json`，以后随有出处的活动公告更新。日程文件独立于 SQLite，替换后会在后续查询加载。
+
+- `events` 使用解包篇章 ID。别名用于点名和群聊引用匹配。只录入包含剧情的活动。每次首发或复刻各有一个 `runs` 条目，写明渠道、日期和公告来源。
+- `available_after` 是按公告可用于判断已开放的时间下界，必带时区。只有日期时可保守地从次日开始选择。只有维护窗口时用计划结束时间作下界，并标记精度。活动是否当前开放由公告的 `ends_at` 或已核验的 `open_verified_until` 决定，后者是证据有效边界。
+- `coverage` 按渠道记录已核对的时间段和复核时间。到期后，机器人仍可查点名的历史活动，但会说明无法确认当前活动。公告正文梗概可放在对应轮次的 `synopsis` 中。
+- 正文有多个版本时，可用 `text_revision` 绑定对应的归档哈希。仅在核验版本后加入 `wiki_pages`，其值为数据库里完整的 Wiki 页标题。首发和复刻可以各自指定来源和版本。
+
+回放群测时以提问时点判断日程。日志 `Ark event evidence` 会记录日程版本、活动 ID、正文覆盖和命中数。
+
+```bash
+cd QQBot
+python -m pytest test_ark_event_story.py
+```
+
+
 ### 2.16 `agent/delegation.py` + `agent/greeting.py` + `agent/mailbox.py` — 双平面与主动消息（角色信箱）
 
 - `delegation.py`：`SOCIAL_TOOLS` 白名单、`run_delegated_task`（中立 Roxy、`persist=False`、权限过滤、单层嵌套、默认 240s 超时）、`revoice_task_result`（角色开场白 + 正文透传，群聊用固定模板）、`repatch_last_assistant`（把持久化历史改写成角色口吻）。
@@ -897,11 +954,11 @@ sha256 乐观锁（并发改 → 409）、保存前静态体检（L1–L14：非
 
 ### 2.17 `lib/reverse_search/` — 找图反查（一期 HTTP 引擎 + 二期 Google Lens）
 
-`find_image_source` 是普通用户可用的智能体工具。首查无需参数，之后最多复查两次，可用本轮 ID 查询水印或核验候选页。一次确认绑定一张图和一次查询配额。私聊裸图、群里直接发给机器人的裸图会附上确认问题；发图者在同一会话五分钟内的下一轮回复可确认，带图明确请求查来源也可授权。待查图片绑定到会话与发送者，群聊只读取本群工作区的附件。
+`find_image_source` 是普通用户可用的智能体工具。首查无需参数，之后最多复查两次，可用本轮 ID 核验候选页。一次反查请求绑定一张图和一次查询配额。用户用自然语言表达反查意图后直接查询，无须额外确认；单独发图按普通图片消息处理。待查图片绑定到会话与发送者，群聊只读取本群工作区的附件。
 
 首查结果在内存保留五分钟，绑定发送者、会话和群配置代次。私聊或已参与的群聊里，可追问「帮我查那个账号」或「继续查原帖」。`tools/image_source_followup.py` 直接复用结果，使用 20 秒总预算，最多读取两页。账号续查优先读取公开主页简介，发现多个账号时请用户指定。原帖续查优先对具体帖子的媒体做同图核验，使用会话工作区里内容哈希一致的附件。超时会返回已找到的链接和核验状态。
 
-设计见 `docs/找图反查-方案.md`。一期纯 HTTP 引擎 + VLM 识别 + 同名共识；二期接 Google Lens（无头 Chrome 裸 CDP，spike 3/3 零验证码；Yandex 留三期）。命令 `/找图`（`/找源`/`/找作者`/`/找图帮助`）在 `agent/turn.py::_handle_find_source_command` 直连拦截（零 token，双适配器经 `run_agent_turn`），取图复用 `view.load_attachments()` + OneBot `quoted_file_paths` 引用兜底 + `/找图 <URL>`（`net.safe_download`）；选图落 `[找图] 选图` 日志（source/quoted/文件名/bytes/sha256 前 12 位/msg_id）——2026-11-17 用户报「查的是上一张图」，取证为平台送达旧图（保存的附件本就是芙莉莲图）而非选图 bug，此日志供后续对质。群聊走独立分发：`/找图`（别名 `/找源`/`/找作者`）与 `/找图帮助` 注册在 `agent/public_commands.py::PUBLIC_COMMANDS`（`needs_view=True`，`dispatch_public` 透传 view 供取附件），由 `group_commands.dispatch` 在 @机器人/回复机器人时调用，自动进 `/群帮助` 列表；配额/冷却/缓存与私聊共用同一 `QuotaStore`。
+设计见 `docs/找图反查-方案.md`。一期纯 HTTP 引擎 + 来源证据聚合；二期接 Google Lens（无头 Chrome 裸 CDP，spike 3/3 零验证码；Yandex 留三期）。命令 `/找图`（`/找源`/`/找作者`/`/找图帮助`）在 `agent/turn.py::_handle_find_source_command` 直连拦截（零 token，双适配器经 `run_agent_turn`），取图复用 `view.load_attachments()` + OneBot `quoted_file_paths` 引用兜底 + `/找图 <URL>`（`net.safe_download`）；选图落 `[找图] 选图` 日志（source/quoted/文件名/bytes/sha256 前 12 位/msg_id）——2026-11-17 用户报「查的是上一张图」，取证为平台送达旧图（保存的附件本就是芙莉莲图）而非选图 bug，此日志供后续对质。群聊走独立分发：`/找图`（别名 `/找源`/`/找作者`）与 `/找图帮助` 注册在 `agent/public_commands.py::PUBLIC_COMMANDS`（`needs_view=True`，`dispatch_public` 透传 view 供取附件），由 `group_commands.dispatch` 在 @机器人/回复机器人时调用，自动进 `/群帮助` 列表；配额/冷却/缓存与私聊共用同一 `QuotaStore`。
 
 | 模块 | 职责 |
 |---|---|
@@ -910,9 +967,9 @@ sha256 乐观锁（并发改 → 409）、保存前静态体检（L1–L14：非
 | `accounts.py` | 规范化页面链接，按已知平台帖子 ID 去重，分别识别作者主页与帖子。 |
 | `consensus.py` | 按账号关联的独立来源页计算证据。弱相似画作留作线索，Lens 主页命中保留为待核验账号。 |
 | `quota.py` | 配额沿用 30 秒冷却、每人每天 20 次、全服每天 100 次。图片哈希加策略版本作为缓存键，完整结论缓存 30 天，弱证据或部分引擎失败缓存 1 小时。 |
-| `vlm.py` | 结构化提取作品、角色和图中水印。模型未返回有效 JSON 时保留文本识别，水印账号可供同轮复查。 |
-| `render.py` | 独立展示同图页面、页面署名、账号候选、待核实来源线索及作品识别。低置信账号在有视觉识别时也可见。 |
-| `service.py` | 并行首查、按证据聚合、写入版本化缓存。命令直接渲染首查，智能体可复查并使用同一证据版式回复。完全匹配的具体帖子优先展示，页面核验失败时保留候选链接。命中完全匹配帖子、已核验同图或引擎识别作品时，保留水印并省略视觉推测。 |
+| `vlm.py` | 保留历史数据结构兼容，找图首查已停用视觉模型。 |
+| `render.py` | 独立展示同图页面、页面署名、账号候选、待核实来源线索及作品识别。最多展示三个来源链接。 |
+| `service.py` | 并行首查、按证据聚合、写入版本化缓存。命令直接渲染首查，智能体可复查并使用同一证据版式回复。完全匹配的具体帖子优先展示，页面核验失败时保留候选链接。回复只含引擎来源链接及核验标记，视觉识别、Lens AI 概览、耗时和引擎错误均不展示。诊断信息记录在后台日志。 |
 | `source_evidence.py` | 来源页独立于账号结论，记录引擎、匹配模式及核验状态。 |
 | `source_verification.py` | SearXNG 精确水印查找，读已核对账号的公开主页简介，验证具体候选帖的媒体与署名。每次重定向检查公网目标，限制响应大小。X 主页代理用系统 curl 连接经校验的公网 IP，使用原域名验证 TLS 证书，别名重定向需保持同一账号，连接或 TLS 失败时最多重试一次。 |
 | `browser.py` | 二期：无头 Chrome 裸 CDP 驱动（asyncio subprocess + aiohttp WebSocket，无 playwright）。`find_chrome`（`CHROME_BIN` 热读覆盖）、`chrome_ua`（大版本对齐）、启动旗标组合回退 + 成功记忆、`resolve_redirect`（Fetch.requestPaused 拦截非 Google 请求 + 页面 URL 轮询 + HTML 捞地址，绝不拉目标页）、`sem()` 并发闸固定 1；`send()` 把 CDP 超时统一转 `BrowserError`（裸 `asyncio.TimeoutError` 会穿透 navigate/wait_for 轮询、被误标成「Lens 总超时」，一次慢探针即杀掉整次搜索——2026-11-17 真实运行 7.4s 假超时事故后加固）。与 `browser_fetch.py`（ruyiPage Firefox 指纹）互不复用 |
@@ -921,6 +978,76 @@ sha256 乐观锁（并发改 → 409）、保存前静态体检（L1–L14：非
 HTTP 引擎依次读取单引擎代理和全局 `FIND_SOURCE_PROXY`。单引擎变量为 `FIND_SOURCE_SAUCENAO_PROXY`、`FIND_SOURCE_IQDB_PROXY`、`FIND_SOURCE_ASCII2D_PROXY` 和 `FIND_SOURCE_TRACEMOE_PROXY`。前两级均未设置时，trace.moe 复用明确配置的 `FIND_SOURCE_LENS_PROXY`，其余引擎直连。X 主页优先读取 `FIND_SOURCE_X_PROFILE_PROXY`，其次复用明确配置的 Lens 代理。代理变量可设为 `direct` 强制直连。X 帖子核验可用 `FIND_SOURCE_X_POST_PROXY` 单独配置，未设置时沿用 X 主页的代理配置。只核验帖子媒体，头像和主页横幅不参与比对。启用 X 代理的部署机需要系统 `curl`。
 
 热读开关 `FIND_SOURCE_ENABLED`（默认 on，off 时命令静默落回 Agent）；`FIND_SOURCE_LENS`（默认 on）、`FIND_SOURCE_LENS_PROXY`（默认 `http://127.0.0.1:1081`，Lens 必须走代理）、`CHROME_BIN`、`FIND_SOURCE_LENS_COOKIE`（可选：Cookie-Editor 导出的真人谷歌 cookie JSON 文件路径，注入后覆盖 consent 打底值，对付谷歌对自动化会话的静默限制；缺失/损坏告警回退）。离线测试 `test/test_find_source.py`（DNS/httpx/PicImageSearch/VLM 全 stub）+ `test/test_lens.py`（CDP/httpx/Chrome 全 stub）。
+
+### 2.18 `lucima_bridge/` + `plugins/lucima.py` + `agent/lucima_tools.py` — 璐茜玛（Lucima）星陨账号工具
+
+把游戏「星陨轨迹」的第三方桌面工具 **LucimaTools**（独立仓库）桥接进 QQ：扫码授权后在 QQ 里查账号、领奖励、刷商店、跑长任务与每日托管，结果以文字 + PNG 回执送回原会话。部署与完整命令清单见仓库根 **`LUCIMA.md`**；本节讲架构与代码分工。
+
+```
+QQ 消息（双渠道）
+  ├── /璐茜玛 …命令 ──→ plugins/lucima.py（priority=0, block=True，零 token）
+  │                        │  call_service() 参数白名单校验
+  │                        ▼
+  │                  lucima_bridge/client.py::request_lucima()
+  │                        │  Bearer LUCIMA_INTERNAL_TOKEN（4s 超时；login_notice 25s）
+  │                        ▼
+  │                  桥接进程 python -m lucima_bridge（127.0.0.1:8092，FastAPI+uvicorn）
+  │                    web.py ─ /internal/(group-)command ─→ service.py::Bridge
+  │                             /internal/(group-)propose ─→ 只生成确认卡（不执行）
+  │                             /api/claim|session|login ─→ 网页扫码登录（__Host-lucima cookie）
+  │                             / 与 /manual ─→ 登录页 / 公开使用手册
+  │                        ▼
+  │                  Worker（全站单执行槽，队列 5，每身份 1 项待处理）
+  │                        │  LUCIMA_PYTHON 解释器 + LUCIMA_ROOT 仓库受控子进程
+  │                        ▼
+  │                  LucimaTools 执行端 ←→ 游戏上游
+  │
+  └── 自然语言 ──→ agent/turn.py / group_runtime.py
+                       │  ProposalTurn contextvar 门控下发 5 个工具
+                       ▼
+                 agent/lucima_tools.py（lucima_manual + 4 组提案工具）
+                       │  propose=True → /internal/(group-)propose
+                       ▼
+                 待确认卡（OutKeyboard：确认执行 / 取消，5 分钟有效）
+                       │  发起人点按钮或发 /璐茜玛 执行 <16位编号>
+                       ▼
+                 回到命令通道执行 → 原会话文字 + PNG 回执
+```
+
+#### 命令层（`plugins/lucima.py`）
+
+- `on_message(rule=is_command, priority=0, block=True)`：`enabled()`（= `LUCIMA_INTERNAL_TOKEN` 已设置）且前缀匹配 `/璐茜玛|/璐西玛|/露西玛|/lucima`（忽略大小写）才命中；**先于所有入口插件**，命令不进智能体、不落记忆管线。OneBot 私聊/群 @（`is_tome` 或 at 段），官方 C2C/群 @（`group_openid`）。
+- `COMMANDS` 约 60 个子命令映射 + 逐命令参数白名单（正则/长度/枚举，如 `确认` 必须 8 位数字、`执行/放弃/回执` 16 位 ID、`切换账号` 1–5）；非法参数回 HELP 菜单。`图鉴`/`长任务查询`/商店报价等只读项无需登录。
+- 出站：二维码 `qrcode[pil]` 现渲染；登录/任务结果经 `watch_login` / `watch_receipt` 后台轮询（短任务 3s 间隔、长任务 10s，登录 watcher 上限 256、任务 watcher 上限 12）；官方渠道走 `QQOfficialSender.send_keyboard`（按钮不可用降级文字命令清单），OneBot 恒文字。
+- 回执：`receipt.py` 渲染 PNG（登录/任务两种，明暗主题，`config/font/NotoSansSC-SemiBold.ttf`）；商店命中（`shop_hit`）回执附「买第 N 档 / 结束本轮」按钮（5 分钟内仅发起人）。
+
+#### 桥接服务（`lucima_bridge/`，独立进程）
+
+| 模块 | 职责 |
+|---|---|
+| `web.py` | FastAPI 应用。公开面只暴露登录页 `/`、手册 `/manual`（+css/js）与 `/api/claim`（领取登录票据）/`api/session`（轮询扫码状态）/`api/login`（网页提交账号密码 + 8 位核对码）；内部面 `/internal/command`、`/internal/propose`、`/internal/group-command`、`/internal/group-propose`（Bearer 共享密钥，nginx 不转发）。`fcntl` 锁保证同一数据目录单实例；QQ 官方消息 ID 放宽到 512 字符 |
+| `service.py` | `Bridge`（命令/提案状态机、确认票据 `Ticket` 5 分钟、登录通知 `LoginNotice`、任务 `Job`、托管 `Plan`、商店命中 `ShopHit`）；`Vault`（SQLite + Fernet 加密续期令牌，`LUCIMA_VAULT_KEY`）；`Worker`（**全站单执行槽**，队列最多 5、每身份 1 项待处理；短任务登录约 110s / 游戏约 100s 超时；受控子进程用 `LUCIMA_PYTHON` 解释器跑 `LUCIMA_ROOT` 仓库）。临时授权内存 15 分钟（`SESSION_TTL`），「记住登录」加密保留 30 天（`REMEMBER_TTL`），续期临时失败不立即吊销 |
+| `long_tasks.py` | 长任务：活动推进（≤3 关、体力预算）、虚构深渊（单层、禁魂力/自动推进）、批量购买（1–5 档 × 1–10 份、静态报价 + 逐档核对）、秘密商店刷新（1–200 次，免费当次最多 1 次 / 钻石核实单价 3，按货架金币价自动购买招募契约/神秘契约/下级强化芯片，可 `目标=…` 指定或 `目标=无`）、星源商店刷新（免费，命中装备每件 5 彩虹星源确认购买）、付体力扫荡（`sweep_hunt/sweep_elf/sweep_activity`：已通关 + 关卡表标价，1–99 次 + 体力上限，`SWEEP_ORDER` 校验，执行端逐轮核对扣费）；排队 30 分钟 / 执行 12 分钟上限；回执 24h（`RECEIPT_TTL`）；每日托管 `SCHEDULE_TASKS` 14 类任务，北京时间 HH:MM 到点后 1 小时内排队，需「记住登录」且逐项确认 |
+| `menu.py` / `accounts_ui.py` | 九宫格大厅页面树（基本信息/自动任务/主动任务/佣兵团/工具箱/运行日志/退出账号/切换明暗/切换账号）与桌面导航；`AccountSlots` 每会话最多 5 账号槽（旧绑定自动成账号 1）、别名、当前槽、主题与日志 cutoff（SQLite） |
+| `filters.py` | 每账号装备方案存储：桌面格式 JSON（≤2200 字符、6 部位、副属性分数规则），保存/复制/导出/预览/删除；星源商店按方案显示命中 |
+| `manual.py` | 公开使用手册单一来源：总览 + 8 章节（登录/查询/日常/托管/商店/装备方案/战斗/回执）。QQ `/lucima 使用手册`、网页 `/manual`、智能体 `lucima_manual` 工具共用；`scripts/export_lucima_manual.py` 导出静态版到 `public_site/lucima/` |
+| `proposals.py` | 智能体可提案的操作白名单：`REWARDS`(14) / `ACCOUNT`(6) / `QUERY`(6) / `LONG`(11) |
+| `client.py` | bot 侧共享传输：`enabled()`、`request_lucima(actor, action, arg, propose=)`（actor = platform/bot/user/event[/group]）、`approval_card()`（确认执行/取消按钮 + 编号命令） |
+
+**授权与隔离模型**：绑定范围 = 渠道 × 机器人 × 用户（群聊再 × 群），同一游戏账号全站只能占一个槽位；换群/转私聊须原会话 `/璐茜玛 解绑`。二维码 5 分钟（`TICKET_TTL`），私聊一次性、群聊可多浏览器核对但**只有发起人能在原会话确认**；账号密码只在网页填写，聊天中不索取/复述密码、令牌、核对码。群内操作与回执对群成员可见，确认/取回执仅限发起人。
+
+#### 智能体提案工具（`agent/lucima_tools.py`）
+
+- 5 个工具注册在 `_build_tool_registry()` 开头（`register_lucima_tools`），**不进任何权限集合**，由 `ProposalTurn` contextvar 门控：私聊 `run_agent_turn` 全程包裹 `lucima_private_turn`；群聊 `run_group_turn` 仅 `reason == "direct"`（@/回复机器人）且 `valid()` 复检通过时下发；`_delegate_depth > 0`（任务面委派）一律不下发；角色面（split social）只保留 `lucima_manual`。
+- `lucima_manual`：按章节读公开手册回答用法问题，无需授权、不产生任务。
+- `lucima_rewards` / `lucima_account` / `lucima_query` / `lucima_long`：enum 限定操作集，`propose=True` 调桥接**只准备确认卡**；每回合最多一次提案（`turn.proposed`）；卡片绑定发起人/原会话/当前账号，5 分钟有效；自然语言「确认/继续/好」**不能批准执行**，提示词要求引导回原卡。
+- 群聊投递（`group_runtime.py`）：`GROUP_PROMPT` + `GROUP_PROPOSAL_PROMPT` 注入 system 消息；确认卡经群投递票据（`store.delivery` queued/sent/uncertain）发送，官方被动窗口 >270s 判过期；回合超时/异常但卡已生成时仍补投递；发送后只 commit「已发送璐茜玛待确认卡」摘要，**确认编号不回灌模型**。
+
+#### 配置与测试
+
+- bot 侧 `QQBot/.env`：`LUCIMA_INTERNAL_TOKEN`（兼总开关）、`LUCIMA_INTERNAL_URL`（默认 `http://127.0.0.1:8092`）。桥接进程 env：`LUCIMA_INTERNAL_TOKEN` / `LUCIMA_VAULT_KEY`（Fernet，长期稳定）/ `LUCIMA_PUBLIC_ORIGIN`（HTTPS 源）/ `LUCIMA_ROOT` / `LUCIMA_PYTHON` / `LUCIMA_BRIDGE_DATA`（0700 数据目录）。新增依赖 `qrcode[pil]`、`cryptography>=43`。
+- 提示词配套：`AGENTS.md` 增「璐茜玛绑定与授权」节（注入），`HELP.md` / `FEATURES.md` 增条目（命令时读取）。
+- 离线测试：`test_lucima_bridge.py`（39 用例，虚拟凭证 + 受控子进程）+ `test_lucima_tools.py`（4 用例）+ `test_group_behavior.py` 群确认卡用例；**不在 test.sh**，`cd QQBot && python -m unittest test_lucima_bridge test_lucima_tools`。
 
 ---
 
@@ -1455,7 +1582,7 @@ QQ语音(SILK_V3) → NapCat(.amr) → pilk解码 → ffmpeg → 16kHz mono WAV 
 
 ## 九、测试系统
 
-`test_agent.py` 包含 **56 个测试套件 / 354 个测试用例**（全部离线，使用 mock client，无网络依赖），覆盖核心组件、养成、双平面、官方渠道解析、影音资产、Direct Vision、会话人格绑定、会话压缩、官方渠道流式消息与面板逻辑。下表保留 v2.x 时代的 15 个基础套件（编号 1–15），新增套件按主题列在表后:
+`test_agent.py` 包含 **60 个测试套件 / 378 个测试用例**（全部离线，使用 mock client，无网络依赖），覆盖核心组件、养成、双平面、官方渠道解析、影音资产、Direct Vision、会话人格绑定、会话压缩、官方渠道流式消息与面板逻辑。下表保留 v2.x 时代的 15 个基础套件（编号 1–15），新增套件按主题列在表后:
 
 | # | 测试套件 | 测试数 | 覆盖内容 |
 |---|----------|--------|----------|
@@ -1475,16 +1602,26 @@ QQ语音(SILK_V3) → NapCat(.amr) → pilk解码 → ffmpeg → 16kHz mono WAV 
 | 14 | `TestMemoryMigration` | 2 | 旧记忆 → 三层结构迁移（seed+归档、散落 legacy dump 归档） |
 | 15 | `TestCacheStability` | 6 | 前缀缓存稳定性（提示词头部用户不变量/易变内容置尾/画像变化头部字节稳定/历史头部迟滞修剪/压缩边界步进/无时间戳） |
 
-**新增套件（16–55）**
+**新增套件（16–60）**
 
 | 主题 | 套件 |
 |---|---|
 | 养成 / 角色 | `TestBondManager`、`TestBondContent`、`TestBondGiftPoke`、`TestBondEvents`、`TestBondScene`、`TestSceneSession`、`TestSceneArchive`（封档/配额豁免：T1-T15 + 回滚开关 + 懒回填 + WebUI 摘要）、`TestBondReunionAnniversary`、`TestInitialBond`、`TestCharacterRegistry`（含会话人格五层链单测）、`TestSessionPersonaBinding`（端到端：创建快照/会话内切换/`--全局`/拒绝/提示消息/`/clear` 保留绑定）、`TestCreateCharacterTool`、`TestCharCreationInterview`、`TestPersonalityMeta`、`TestReferencePortrait` |
-| 渠道 / 多模态 / 面板 | `TestQQOfficialQuoteParsing`、`TestOfficialMarkdown`、`TestOfficialButtons`、`TestOfficialStatusHeartbeat`、`TestWebuiOfficialStatus`、`TestMediaGen`、`TestProactiveMedia`、`TestMediaQuota`、`TestAnchorVoiceId`、`TestDirectVision`、`TestDelegation`、`TestAgentPersist`、`TestActiveGreeting`、`TestModelRouterClassify`、`TestPersonalityMarkerPersistence`、`TestWebuiPermissionsEditor`、`TestWebuiModelSections` |
+| 渠道 / 多模态 / 面板 | `TestQQOfficialQuoteParsing`、`TestOfficialMarkdown`、`TestOfficialButtons`、`TestOfficialStream`、`TestOfficialStatusHeartbeat`、`TestWebuiOfficialStatus`、`TestMediaGen`、`TestProactiveMedia`、`TestMediaQuota`、`TestAnchorVoiceId`、`TestDirectVision`、`TestDelegation`、`TestAgentPersist`、`TestActiveGreeting`、`TestModelRouterClassify`、`TestPersonalityMarkerPersistence`、`TestWebuiPermissionsEditor`、`TestWebuiModelSections`、`TestProactiveMail`、`TestMailAdmin`、`TestAnnouncementBroadcast`、`TestWebuiWorkspace` |
 | 资产记忆 / 剧情 | `TestAssetCardsP4`、`TestAssetSearch`、`TestAssetRecall`、`TestUploadTextualization`、`TestEpisodeDistill`、`TestAssetEvictionInjection`、`TestStoryKbInjectionGate` |
 | 会话压缩 | `TestSessionCompression`（token 估算 / `apply_compression` 写回+备份滚动 / `clear_context` 清理压缩态 / 命令守卫（群聊·无会话·豁免 kind·消息过少）/ 确认流端到端 / LLM 失败中止零改动 / `_emergency_truncate` / L4 记忆负荷提示+限流+溢出保护） |
 
-另有 `test_workspace.py`（11 个类）、`test_story_kb.py`（6 个类 / 37 个用例，离线合成语料）、`benchmarks/memory/bench_engine.py`（确定性场景流 benchmark），以及 `test/` 下 17 个离线脚本（其中 11 个被 `test.sh` 调用；`test/` 整体被 gitignore，仅存于开发机）。
+另有 `test_workspace.py`（11 个类）、`test_story_kb.py`（6 个类 / 37 个用例，离线合成语料）、`benchmarks/memory/bench_engine.py`（确定性场景流 benchmark），以及 `test/` 下 21 个离线脚本（目录共 38 个测试脚本，其余为手动/实验用途；`test/` 整体被 gitignore，仅存于开发机）。`test.sh` 还运行 12 个 unittest 模块：`test_context_memory_phase1` / `test_reliability_p1` / `test_cognition_p23` / `test_experience_p4` / `test_legacy_migration` / `test_mail_buttons` / `test_group_behavior` / `test_reverse_source` / `test_group_admin` / `test_group_resources` / `test_media_runtime` / `test_gacha_official`。
+
+**Lucima 与公开试聊**（不在 `test.sh` 中）：
+
+```bash
+cd QQBot && python -m unittest test_lucima_bridge test_lucima_tools -v   # 43 用例，虚拟凭证+受控子进程
+# 仓库根运行（public_try.py 与 webui/ 在根目录）：
+PYTHONPATH=QQBot python -m unittest test_public_try -v                   # 5 用例，mock transport
+```
+
+群聊璐茜玛确认卡回归在 `test_group_behavior.py` 中（已含于 `test.sh`）。
 
 **运行方式**:
 ```bash
@@ -1517,9 +1654,11 @@ bash test.sh
 6. **配置 `.env`**: 设置 `DRIVER=~fastapi`, `HOST=0.0.0.0`, `PORT=8081`, `ONEBOT_ACCESS_TOKEN`, `SUPERUSERS`, `SEARXNG_ENDPOINT`
 7. **启动 NoneBot**: `cd QQBot && nb run`
 8. **启动 Napcat**: `xvfb-run -a /path/to/qq --no-sandbox`
-9. **验证**: 发送 `@Roxy /status` 确认 40 个工具已注册、SearXNG 可连通（官方渠道另发一条观察 `[qq_official]` 日志）
+9. **验证**: 发送 `@Roxy /status` 确认 51 个工具已注册、SearXNG 可连通（官方渠道另发一条观察 `[qq_official]` 日志）
 10. **配置多模型 (可选)**: 编辑 `QQBot/config/models_settings.json` 填入各模型的 API 信息，参考 `models_settings_example.json` 格式；或在 WebUI 面板「配置热管理 → 模型」结构化编辑（保存前自动探测 API 可用性，保存后约 10 秒热生效，见 §11.6）
 11. **启动 Web 管理面板 (可选)**: `bash start_webui.sh`（绑定 `127.0.0.1:8090`，经 SSH 隧道访问）
+12. **Lucima 桥接 (可选)**: 按根目录 `LUCIMA.md` 部署——生成接口密钥与 Fernet 凭证密钥、配置桥接 env、`cd QQBot && python -m lucima_bridge`（127.0.0.1:8092），bot `.env` 设 `LUCIMA_INTERNAL_TOKEN` 后重启；nginx 只转发登录/手册白名单路径（§2.18）
+13. **公开站人格试聊 (可选)**: 仓库根 `ROXY_TRY_ORIGIN=https://bot.oneweblog.cn python -m uvicorn public_try:app --host 127.0.0.1 --port 8093 --workers 1 --limit-concurrency 16 --no-access-log`；nginx 反代 `/try/api/(probe|chat)` 并限流（`docs/bot-site-nginx.md`）
 
 ### Docker 部署
 
@@ -1664,7 +1803,7 @@ WebUI「配置热管理 → 模型」提供 5 段结构化表单（REASONING/FLA
 
 ## 十二、Web 管理面板 (WebUI)
 
-位于仓库根 `webui/`，是与 bot **独立的 FastAPI 进程**（`start_webui.sh` 管理，默认绑定 `127.0.0.1:8090`，经 SSH 隧道访问；scrypt 口令哈希 + 内存会话鉴权）。入口 `webui/main.py`：**74 个 `/api/` 端点 + 16 个页面路由（+ `/login`）+ 2 个 WebSocket**；页面配置见 `PAGES` 列表，模板 19 个。
+位于仓库根 `webui/`，是与 bot **独立的 FastAPI 进程**（`start_webui.sh` 管理，默认绑定 `127.0.0.1:8090`，经 SSH 隧道访问；scrypt 口令哈希 + 内存会话鉴权）。入口 `webui/main.py`：**109 个 `/api/` 端点（main.py 86 + `resource_routes.py` 12 + `group_admin.py` 11，按路径去重）+ 21 个页面路由（+ `/login`）+ 2 个 WebSocket**；页面配置见 `PAGES` 列表，模板 24 个。
 
 | 页面 | 功能 |
 |------|------|
@@ -1679,8 +1818,13 @@ WebUI「配置热管理 → 模型」提供 5 段结构化表单（REASONING/FLA
 | `/tasks` 任务日志 | `data/task_log/{uid}.jsonl` 子任务记录浏览 |
 | `/memory` 记忆与画像 | MemorySystem Markdown 编辑、三层记忆查看、画像 JSON 编辑 |
 | `/workspace` 工作区磁盘 | 按用户配额/占用展示（角色感知） |
+| `/characters` 角色管理 | UGC 自创角色列表与管理员代办创建、审核/修复/恢复、卡片章节与历史版本、立绘/语音预览（`/api/characters*`） |
+| `/groups` 群管理 | 群列表与目录、按群参与设置/配额/跟随窗口、成员事实与参与历史、群媒体投递记录（`group_admin.py` 路由） |
+| `/knowledge` 知识库管理 | 人格/剧情知识库资源管理与检索、媒体策略（`resource_routes.py` 路由） |
+| `/stickers` 人格表情包 | 按人格浏览/审核/发布表情包与投递记录（`resource_routes.py` 路由） |
 | `/config` 配置热管理 | 提示词 `*.md`、人格、`.env`、模型（结构化表单 + API 探测，§11.6） |
 | `/playground` Playground | 面板内直接对话调试（进程内构造 client，无需 nonebot driver） |
+| `/model-plaza` 模型广场 | 百炼 token plan 全模型直连测试（`model_plaza.py` 路由）：对话 Tab（文本/推理/视觉/决策，SSE 流式 + reasoning 折叠 + 附图）、图像生成（参考图编辑）、视频生成（DashScope 异步任务 + 2s 轮询）、语音识别（ffmpeg 16kHz WAV + dataURI）、语音合成（音色池）、模型管理（内置目录 + added/overrides/hidden 自定义）。临时 API key 仅存面板内存（掩码显示、零成本校验、可从 models_settings.json 预填），不写回 bot 配置。详见 `docs/model-plaza.md` |
 | `/wiki` Wiki 缓存 | 角色/羁绊数据浏览（详情列表**合并解包 gamedata 中 wiki 未收录的新角色**，`解包` 徽标只读视图：立绘/星阶/技能/卡面文案）、**别名字典编辑**（`character_dic.json` / `bonds_search_dic.json`）、待补录（wiki + 解包双来源；**官方名被旧分组占用**时置顶冲突项，可一键「拆分为新组」） |
 | `/changelog` 更新日志与公告 | 编辑**更新记录**（版本/日期/分类变更条目，`changelog.json`）与**自由公告**（标题/正文/markdown，`announcements.json`），按渠道勾选**双渠道群发**（OneBot 群 + 官方群） |
 | `/mail` 邮件管理 | 用户信箱只读查看（列表 = 信箱建档 ∪ c2c 联系人登记表，openid 脱敏 W4）、勾选发送**系统邮件**（text/markdown）、**撤回**信件；经 `data/mail_admin/` 文件队列由 bot 执行并回写状态（§16.2/§16.4） |
@@ -1756,6 +1900,32 @@ WebUI「配置热管理 → 模型」提供 5 段结构化表单（REASONING/FLA
 | 特殊会话 | 无缓存 | 每次操作直接读盘 |
 
 面板写操作普遍**写前备份**（`.bak` / `BACKUP_DIR`）+ 原子写（tmp + replace），并记录面板侧审计日志。
+
+---
+
+## 公开使用站点与人格试聊（`public_site/` + `public_try.py`）
+
+### 静态站（bot.oneweblog.cn）
+
+面向普通用户的只读单页站：介绍 / 使用说明 / 互动案例与录屏 / 命令大全 / 更新日志 / 反馈与招募入口。`changelog.json` 由面板保存更新记录时自动导出脱敏快照（`webui/data_reader.py::_export_public_changelog()`，仅 version/date/changes），缺失时页面优雅降级。`deploy_public_site.sh` 同步 `index.html / style.css / app.js / assets / lucima / try / examples/mp4 / examples/posters`。
+
+- `public_site/lucima/`：Lucima 使用手册静态版。正文/样式改 `QQBot/lucima_bridge/manual.py` / `manual.css` 后，仓库根运行 `python3 scripts/export_lucima_manual.py` 重新导出并提交。
+- `public_site/try/`：人格试聊页（见下）。使用案例中的「试聊」入口跳转 `/try/` 并预选人格。
+
+### 人格试聊 API（`public_try.py`，独立进程 127.0.0.1:8093）
+
+与管理面板完全独立的 FastAPI 应用（`uvicorn public_try:app`，生产 `--workers 1 --limit-concurrency 16`），只读四份随代码发布的内置角色卡（`assistant` / `roxy_character` / `rubi` / `herta`）。访客**自带** DeepSeek 或 OpenAI 的模型 ID 与 API Key：
+
+| 端点 | 行为 |
+|---|---|
+| `POST /try/api/probe` | 复用 `webui/model_probe.py::probe_model`（共享 client + 服务商专属参数 + `require_chat_response=True` 对话响应校验，新增 `invalid_response` 状态）做最小真实探测；通过后签发 `expires.HMAC-SHA256` 票据（进程随机密钥，**30 分钟**有效，重启需重测） |
+| `POST /try/api/chat` | 校验票据（`hmac.compare_digest`，配置任一字段改动即失效）→ 角色卡只取 `Core Personality` / `Communication Style` 两节拼系统提示词（声明纯文字、无 QQ/工具/知识库/记忆，不得声称执行操作）→ 转发所选服务商（`max_tokens`/`max_completion_tokens` 600；DeepSeek 关 thinking、OpenAI `store:false`）→ 回复截断 2400 字 |
+
+安全边界：`Origin` 必须等于 `ROXY_TRY_ORIGIN`；body ≤96KB；历史 ≤8 轮、单条 ≤2400 字、消息 ≤2000 字；pydantic `extra="forbid"` + 模型 ID/Key 字符白名单；`trust_env=False` + 禁重定向（不吃环境代理）；密钥与对话只留在访客页面，服务端按请求转发、不落盘（探测与试聊可能按服务商规则计费）；响应 `no-store` + `nosniff`，只记状态码与耗时。nginx 侧 `limit_req_zone … rate=10r/m`（burst=4，429），只反代 probe/chat 两个入口（`docs/bot-site-nginx.md`）。
+
+`webui/model_probe.py` 同期泛化：`probe_model(..., client=, chat_parameters=, require_chat_response=)` + `chat_message()` 响应校验，面板探测与公开试聊共用同一传输/分级阶梯。
+
+离线测试：`QQBot/test_public_try.py`（5 用例，mock transport；仓库根 `PYTHONPATH=QQBot python -m unittest test_public_try`）。
 
 ---
 
@@ -2465,7 +2635,7 @@ v2.29 基础上增加:
 
 自动注入和 `story_search` 使用相同人格映射及群进度，委派仍继承原群人格。群模型不接受工具参数指定其他人格、群或任意文件路径。命中携带库ID、文档ID、标题和出处，空结果不回退到未授权的全库。
 
-`group_media` 空ID列出当前群人格可用的已发布图片/表情包，指定ID排队发送。每轮最多一张、最大10 MiB；自然接话不授予此工具。官方发送得到确认后才记录已投递，失败/不确定不重试；群重置、人格切换、被动窗口到期会丢弃旧队列。当前不包括任意远程图片抓取、生成图片及私人资产召回。
+`group_media` 空ID列出当前群人格可用的已发布图片/表情包，指定ID排队发送。每轮最多一张，最大 10 MiB。已接纳的群聊回合按相同的成员权限和群功能开关获得工具。自然接话使用工具或发送回复前会检查回复额度。官方发送得到确认后才记录已投递，失败/不确定不重试；群重置、人格切换、被动窗口到期会丢弃旧队列。当前不包括任意远程图片抓取、生成图片及私人资产召回。
 
 话题摘要采用可追溯的摘录压缩：最近20轮完整历史，前20轮提取话题开头和回答片段，保存成员标签及消息ID；不调用模型推断个人事实，不迁入私人画像。它是最近40轮的有限窗口摘要，不是无限期语义话题归档；重置/切换人格同步清除。原文与摘要都受最终模型请求预算约束。
 
@@ -2523,3 +2693,22 @@ v2.29 基础上增加:
 群管理页的“本群自动参与配额”可设置每日自动发言数（默认100）、间隔（默认120秒）与跟随窗口。“全局发言与媒体配额”可设置全局发言（日限额默认1000、间隔默认1秒）、每轮图片数、成员及会话滚动图片额度、近期去重条数与抓图尝试额度。保存后新预占即时读取，不重置用量。升级会一次性转换等于旧默认值10次或180秒的对应字段。已存在的非默认值保留。
 
 群成员 @机器人或回复机器人后，可直接使用系统查询：/角色详情、/羁绊详情、/兑换码、/长期兑换码、/功能、/更新日志。/群帮助 列出命令；/status 查看本群状态。禁图群使用文字输出。个人会话、邮箱、画像管理及会读取私人上下文的反馈命令引导至私聊，未知斜杠命令由系统处理。
+
+
+## 璐茜玛（Lucima）星陨账号工具桥接（2026-11-18 → 11-20）
+
+把第三方桌面工具 LucimaTools（独立仓库）桥接进 QQ，双渠道可用。架构与模块分工见 §2.18，部署与完整命令见根目录 `LUCIMA.md`。按提交顺序：
+
+- **11-18 私聊命令 + 登录桥接**：`plugins/lucima.py`（priority=0 拦截，零 token）+ `lucima_bridge/`（web/service/client）；扫码登录（二维码 5 分钟 + 网页 8 位核对码，密码只在网页填写）、临时授权 15 分钟 / 「记住登录」Fernet 加密 30 天、命令别名、任务菜单与确认卡、登录/任务 PNG 回执（`receipt.py`）、登录成功回执 + 大厅按钮。
+- **11-19 上午 长任务 + 每日托管 + 群聊**：`long_tasks.py`（活动推进/虚构深渊/批量购买，排队 30 分钟/执行 12 分钟/回执 24h；托管 14 类任务北京时间定时）；群聊 scoped 工作流（绑定/任务/确认卡/回执按 机器人×群×成员 隔离，只有发起人能确认）；官方消息 ID 放宽 512 字符；已记住的登录可从登录页恢复；`agent/lucima_tools.py` 5 个提案工具（**只准备确认卡不执行**，`ProposalTurn` contextvar 门控，委派面禁用，自然语言「确认」不能批准）。
+- **11-19 下午 商店刷新与命中购买**：秘密商店刷新（免费当次 1 次 / 钻石核实单价 3，按金币价自动购买契约芯片，`目标=…` 可指定）；星源商店免费刷新 + 命中装备每件 5 彩虹星源确认购买（`购买命中/确认命中`，5 分钟仅发起人）；未报价的星源刷新拒绝提交（`STAR_SOURCE_QUOTE_UNAVAILABLE`）并暴露只读计数查询；付费刷新必须引用确认卡；续期临时失败保留授权不立即吊销。
+- **11-19 晚 群聊智能体接入 + 购买能力**：`group_runtime.py` 注入 `GROUP_PROMPT`/`GROUP_PROPOSAL_PROMPT`，direct 回合下发提案工具，确认卡经群投递票据发送（超时/异常仍补投递，编号不回灌模型）；大厅购买入口。
+- **11-20 付体力扫荡执行**：`讨伐扫荡/元素扫荡/活动扫荡` 三个长任务（`sweep_hunt/sweep_elf/sweep_activity`）。无参命令打开选关查询（stages hunt/elf、long_info activity_sweep），查询回执带 `sweep_choices` 预填按钮；裸关卡 ID 提示补齐 `队伍ID 次数(1–99) 体力上限`。执行端 `backend/bot_sweep.py` 复用桌面 `sweep_once/activity_once`（`quick_battle=False` 正常扫荡），`_finish_scene` 增返 `costItems/dropItems`；逐轮核对 CostItems=={体力:关卡表标价}、预算/体力/活动当期复检，不符即停并保留已确认轮次与聚合掉落。活动关卡拒绝服务端战斗/剧情队伍/额外入场消耗。
+- 配套：`AGENTS.md` 增「璐茜玛绑定与授权」注入节，`HELP.md`/`FEATURES.md` 增条目；`requirements.txt` 增 `qrcode[pil]`、`cryptography>=43`；离线测试 `test_lucima_bridge.py`（39）+ `test_lucima_tools.py`（4）+ `test_group_behavior.py` 群卡用例（不在 test.sh）。
+- 开关：`LUCIMA_INTERNAL_TOKEN` 未配置时命令规则不命中、工具不下发，整族静默关闭；桥接进程全站单执行槽 + 队列 5 + 每身份 1 项待处理。
+
+## Lucima 使用手册 + 展示站更新 + 人格试聊（2026-11-20）
+
+- **Lucima 手册**：`lucima_bridge/manual.py`（总览 + 8 章节）成为 QQ `/lucima 使用手册`、网页 `/manual`、智能体 `lucima_manual` 工具的单一来源；`scripts/export_lucima_manual.py` 导出 `public_site/lucima/` 静态版。
+- **展示站**：`public_site/index.html` 改版（案例区增「试聊」入口等），`deploy_public_site.sh` 同步清单增 `lucima/` `try/`。
+- **人格试聊**：`public_try.py` 独立 FastAPI 进程（127.0.0.1:8093），访客自带 DeepSeek/OpenAI 密钥，4 个内置人格纯文字试聊；探测复用并泛化 `webui/model_probe.py`（`client`/`chat_parameters`/`require_chat_response` 参数 + `chat_message()` 校验 + `invalid_response` 状态）；HMAC 票据 30 分钟、Origin 校验、96KB body、历史 ≤8 轮、回复截断 2400 字、密钥不落盘；nginx 限流 10r/m（`docs/bot-site-nginx.md`）。详见「公开使用站点与人格试聊」节。测试 `test_public_try.py`（5 用例）。

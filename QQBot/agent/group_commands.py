@@ -1,9 +1,12 @@
 """Single group command registry, exact aliases and per-command authorization."""
 import re
 from dataclasses import dataclass,replace
+
+from lucima_bridge.manual import MANUAL_ALIASES, MANUAL_COMMAND, is_manual_command, manual_qq_reply
 from .group_state import scope_for,identity_for,Conflict
 from .group_service import GroupService
 from .group_reply import GroupReply
+from .sticker_help import GUIDE_COMMAND, SUBMIT_COMMAND, submission_guide
 from .public_commands import PUBLIC_COMMANDS, PRIVATE_ONLY, dispatch_public
 
 @dataclass(frozen=True)
@@ -13,17 +16,57 @@ class GroupCommand:
     usage:str=''
     aliases:tuple=()
 
-COMMANDS=(
+IMAGE_JOB_COMMANDS = (
+    GroupCommand('/搜图', 'any', '[张数] 关键词，搜索并发送图片'),
+    GroupCommand('/图片进度', 'any', '[编号]，查询自己的搜图进度'),
+    GroupCommand('/发送已通过', 'any', '[编号]，发送自己的搜图结果'),
+)
+
+GROWTH_COMMANDS = (
  GroupCommand('/抽卡','any','[卡池] [UP角色]，单抽',('/单抽',)),
  GroupCommand('/十连抽','any','[卡池] [UP角色]'),
+ GroupCommand('/群签到','any','领取本群每日养成奖励（群币或好感经验）'),
+ GroupCommand('/群好感','any','查看当前群人格的好感',('/好感度',)),
+ GroupCommand('/抽卡记录','any','查看本群最近抽卡'),
+ GroupCommand('/确认抽卡','any','<订单>，提交抽卡'),
+ GroupCommand('/抽卡预览','any','<1|10> <卡池> [UP角色]'),
+ GroupCommand('/主页','any','[昵称或 @成员]，查看群主页',('/徽章墙',)),
+ GroupCommand('/主页确认','any','<候选编号>，确认同名成员'),
+ GroupCommand('/主页编辑','any','编辑徽章和展示立绘',('/编辑徽章墙',)),
+ GroupCommand('/主页授权','any','<网页配对码>，授权正在打开的浏览器'),
+ GroupCommand('/发布主页','any','<预览编号>'),
+ GroupCommand('/群榜','any','[余额|累计|好感|收藏|好运] [页码]',('/排行榜',)),
+ GroupCommand('/收藏','any','[分类 页码 星级] 或 [藏品名称 立绘槽位]'),
+ GroupCommand('/收藏编辑','any','<藏品名称> <槽位> <改名|封面|删除> [名称]'),
+ GroupCommand('/群商店','any','查看媒体配额和价格'),
+ GroupCommand('/兑换生图','any','[确认 报价编号]，兑换一次生图配额'),
+ GroupCommand('/生图','any','<描述>，使用追加生图配额'),
+ GroupCommand('/立绘生成','any','<藏品名称> <参考槽位> <场景>'),
+ GroupCommand('/立绘改词','any','<预览编号> <新提示词>'),
+ GroupCommand('/确认生图','any','<预览编号>，使用追加配额'),
+ GroupCommand('/取消生图','any','<预览编号>，取消待确认生图'),
+ GroupCommand('/立绘结果','any','<作业编号>'),
+ GroupCommand('/保存立绘','any','<作业编号> [槽位]，可先查看槽位'),
+)
+
+COMMANDS = (*IMAGE_JOB_COMMANDS, *GROWTH_COMMANDS,
  GroupCommand('/乱速','any','[速度1 速度2]',('/luansu',)),
  GroupCommand('/测速','any','[行动值模板或两张截图]',('/测个速','/cesu','/compute speed')),
- GroupCommand('/群状态','any','查看本群状态',('/status','/群信息','/groupinfo','/ginfo')),GroupCommand('/群帮助','any','查看命令',('/帮助','/help','/命令','/介绍','/hello','/Hello','/你是谁')),
+ GroupCommand('/群状态','any','查看本群状态',('/status','/群信息','/groupinfo','/ginfo')),GroupCommand('/群帮助','any','[养成]，查看群命令',('/帮助','/help','/命令','/介绍','/hello','/Hello','/你是谁')),
+ GroupCommand(MANUAL_COMMAND,'any','查看 Lucima 概览与完整版手册',MANUAL_ALIASES),
  GroupCommand('/群人格','admin','内置名|默认',('/toggle personality',)),
  GroupCommand('/群面板','group_or_bot','打开管理卡片',('/toggle',)),
- GroupCommand('/群功能',usage='gacha|image|voice 开|关'),GroupCommand('/群参与',usage='仅召唤|跟随|自然'),
+ GroupCommand('/群功能',usage='gacha|image|voice|wallet|bond 开|关'),GroupCommand('/群参与',usage='仅召唤|跟随|自然'),
  GroupCommand('/群接收',usage='开|关'),GroupCommand('/群安静',usage='22:00-08:00|关'),
+ GroupCommand('/群卡片预览',usage='开|关，全量群自动附上原站和预览'),
+ GroupCommand('/卡片','any','引用分享卡片并 @ 机器人，查看原站和预览'),
  GroupCommand('/群主动贴图',usage='开|关'),
+ GroupCommand(SUBMIT_COMMAND,'any','[用途] [描述：文字]，附一张图或引用自己发的图投稿'),
+ GroupCommand(GUIDE_COMMAND,'any','查看表情包投稿用法'),
+ GroupCommand('/撤回表情','any','<投稿编号>，撤回本人投稿'),
+ GroupCommand('/我的表情','any','查看本人在本群的最近投稿编号和状态'),
+ GroupCommand('/群自动收表情',usage='开|关，群成员还需各自同意'),
+ GroupCommand('/表情投稿','any','开|关，允许自动投稿本人发送的平台表情包'),
  GroupCommand('/群记忆',usage='[添加 内容|清空 确认]'),GroupCommand('/群重置',usage='重置历史（确认后执行）'),
  GroupCommand('/群清除数据',usage='清除群历史、记忆和来源事实（确认后执行）'),
  GroupCommand('/取消','any','取消自己的当前任务',('/结束',)),GroupCommand('/群操作','any','操作令牌'),
@@ -78,6 +121,7 @@ def status(config):
             '平台全量事件：'+{'unknown':'未知/尚未观测','on':'已观测到全量消息','off':'已关闭'}.get(config.get('platform_full_events','unknown'),'未知'),
             '群主需在机器人设置中开启全量推送；本地开关无法代替。',
             '安静时段：'+(config['quiet'] or '未设置'),
+            '卡片自动预览：'+('开启' if config['card_auto_preview'] else '关闭'),
             '功能策略：'+ '、'.join(k+('开' if v else '关') for k,v in config['features'].items()),
             '功能策略开启不代表尚未接入的工具已可用；私人会话与邮箱请私聊。']
 
@@ -89,11 +133,11 @@ def operation_button(service,scope,actor,label,action,revision,callback=False):
 def panel(service,scope,actor,role,state):
     from lib.button_spec import Btn
     rows=[];rev=state['config_revision'];c=state['config']
-    for key in ('image','gacha','voice'):
+    for key in ('image','gacha','voice','wallet','bond'):
         rows.append([operation_button(service,scope,actor,key+'开',dict(kind='patch',patch={'features':{key:True}}),rev),operation_button(service,scope,actor,key+'关',dict(kind='patch',patch={'features':{key:False}}),rev)])
     rows.append([Btn('参与模式','/群参与 ',enter=False,reply=True),Btn('接收开','/群接收 开',reply=True),Btn('接收关','/群接收 关',reply=True)])
     if role=='admin':rows.append([Btn('切换人格','/群人格 ',enter=False,reply=True),operation_button(service,scope,actor,'恢复默认',dict(kind='persona',patch={'persona':'默认','history':'keep'}),rev,True),operation_button(service,scope,actor,'关闭',dict(kind='close'),rev,True)])
-    return GroupReply('群管理面板',status(c)+['/群功能 image|gacha|voice 开|关；/群参与 仅召唤|跟随|自然；/群接收 开|关', '/群安静 22:00-08:00|关；/群帮助 查看全部命令。']+([] if role=='admin' else ['人格修改需机器人管理员权限。']),rows)
+    return GroupReply('群管理面板',status(c)+['/群功能 image|gacha|voice|wallet|bond 开|关；/群参与 仅召唤|跟随|自然；/群接收 开|关', '/群安静 22:00-08:00|关；/群帮助 查看全部命令。']+([] if role=='admin' else ['人格修改需机器人管理员权限。']),rows)
 
 def switch_reply(service,scope,actor,state):
     p=state['config'].get('persona_pending')
@@ -110,6 +154,8 @@ async def dispatch(view,sender,role,store):
     from .group_games import GAMES,dispatch_game
     if text is None:
         return await dispatch_game(view,sender,store)
+    if text == "/卡片" or text.split(maxsplit=1)[0] in {command.name for command in IMAGE_JOB_COMMANDS}:
+        return False  # The group turn applies participation and reply quotas.
     if not(view.mentioned or view.reply_to_bot):
         if text=='/取消' and store.group(scope_for(view))['config']['receive_all']:
             await dispatch_game(view,sender,store,'/取消')
@@ -127,10 +173,10 @@ async def dispatch(view,sender,role,store):
         return True
     if text.partition(' ')[0] in IDENTITY_COMMANDS:
         await runtime.manage_identity(replace(view,text=text),sender);return True
-    if text.split()[0].lower() in PRIVATE_ONLY:
+    if text.split()[0].lower() in PRIVATE_ONLY and text.split()[0] != '/好感度':
         await GroupReply('此命令请在私聊中使用',['群内可用命令见 /群帮助。']).send(sender)
         return True
-    cmd,rest,alias=parse(text)
+    cmd,rest,alias=parse(MANUAL_COMMAND if is_manual_command(text) else text)
     if cmd is None:
         await GroupReply('未知命令',['发送 /群帮助 查看本群可用命令。']).send(sender);return True
     if survey_flow.is_survey_command(cmd.name):
@@ -144,6 +190,65 @@ async def dispatch(view,sender,role,store):
         return True
     if not authorized(cmd.who,role,view.actor_role):
         await GroupReply('权限不足',['此操作需要机器人管理员权限。' if cmd.who=='admin' else '此操作需要群主、群管理员或机器人管理员权限。']).send(sender);return True
+    if cmd.name in {'/群签到', '/群好感', '/抽卡记录', '/确认抽卡', '/抽卡预览',
+                     '/主页', '/主页确认', '/主页编辑', '/主页授权', '/发布主页', '/群榜', '/收藏', '/收藏编辑'}:
+        from . import growth_commands
+        try:
+            await growth_commands.dispatch(view, sender, store, cmd.name, rest)
+        except ValueError as exc:
+            reply = GroupReply('操作未完成', [str(exc)])
+            operation = {'/确认抽卡': 'draw', '/抽卡预览': 'draw', '/发布主页': 'profile'}.get(cmd.name)
+            if operation:
+                from . import growth_receipts
+                await growth_receipts.reject(store, view, operation, reply, sender, exc)
+            else:
+                await reply.send(sender)
+        return True
+    if cmd.name in {'/群商店', '/兑换生图', '/生图', '/立绘生成', '/立绘改词', '/确认生图', '/取消生图', '/立绘结果', '/保存立绘'}:
+        from . import growth_media
+        try:
+            await growth_media.dispatch(view, sender, store, cmd.name, rest)
+        except ValueError as exc:
+            reply = GroupReply('操作未完成', [str(exc)])
+            if cmd.name in {'/兑换生图', '/生图', '/立绘生成', '/立绘改词', '/确认生图'}:
+                from . import growth_receipts
+                operation = 'quota' if cmd.name == '/兑换生图' else 'image'
+                await growth_receipts.reject(store, view, operation, reply, sender, exc)
+            else:
+                await reply.send(sender)
+        return True
+    if cmd.name == GUIDE_COMMAND or (cmd.name == SUBMIT_COMMAND and not (
+        view.attachments or view.attachment_kinds or view.has_image_quote or view.reply_message_id
+    )):
+        enabled = store.group(scope_for(view))["config"]["features"].get("image", True)
+        await submission_guide(group=True, image_enabled=enabled).send(sender)
+        return True
+    if cmd.name in {SUBMIT_COMMAND, "/撤回表情", "/我的表情", "/群自动收表情", "/表情投稿"}:
+        from . import sticker_group, sticker_intake
+        scope = scope_for(view)
+        owner = sticker_intake.owner_key(scope, view.user_id)
+        try:
+            if cmd.name == SUBMIT_COMMAND:
+                result = await sticker_group.submit(view, store, store.group(scope), rest)
+            elif cmd.name == "/撤回表情":
+                result = ("已撤回，本群的候选和可发送列表已更新。"
+                          if sticker_intake.withdraw(rest, scope, owner) else "找不到可撤回的本人投稿。")
+            elif cmd.name == "/我的表情":
+                labels = {"pending": "待审核", "published": "已发布", "rejected": "已拒绝", "withdrawn": "已撤回"}
+                rows = sticker_intake.submissions(scope, owner)
+                result = "\n".join(f"{ident} · {labels.get(status, status)}" for ident, status in rows) or "你在本群还没有表情包投稿。"
+            else:
+                who = "" if cmd.name == "/群自动收表情" else owner
+                enabled = sticker_intake.consent(scope, who, onoff(rest))
+                result = ("自动投稿已开启。只有本群和投稿者都开启才会收录，审核后仅本群可用。"
+                          if enabled else "自动投稿已关闭。此前的投稿可以用 /撤回表情 撤回。")
+        except (ValueError, OSError) as error:
+            result = str(error) if isinstance(error, ValueError) else "表情包库暂时不可用。"
+        await runtime.send_text(sender, result)
+        return True
+    if cmd.name == MANUAL_COMMAND:
+        await runtime.send_text(sender, manual_qq_reply() if not rest else "用法 " + MANUAL_COMMAND)
+        return True
     if cmd.name in GAMES or cmd.name=='/取消':
         if await dispatch_game(view,sender,store,cmd.name,rest):
             return True
@@ -165,7 +270,19 @@ async def dispatch(view,sender,role,store):
     service.expire_pending(scope);state=store.group(scope);rev=state['config_revision'];name=cmd.name
     reply=GroupReply('设置已更新')
     try:
-        if name=='/群帮助':reply=GroupReply('群命令',[c.name+' '+c.usage+('（仅机管）' if c.who=='admin' else '') for c in COMMANDS if c.name!='/群操作']+['身份与个人事实：/绑定身份、/记住 我……；管理个人记忆请私聊。'])
+        if name == '/群帮助':
+            if rest == '养成':
+                lines = [f'{c.name} {c.usage}' for c in GROWTH_COMMANDS]
+                lines.extend(['/排行榜 同 /群榜', '/群功能 群币|群好感 开|关（群管理员）',
+                              '看群友主页时发送 @机器人 /主页 @群成员。'])
+                reply = GroupReply('群聊养成命令', lines)
+            else:
+                lines = ['/群帮助 养成 · 签到、抽卡、主页、收藏、排行及生图',
+                         '/群榜 或 /排行榜 · 查看本群排行榜']
+                lines.extend(c.name + ' ' + c.usage + ('（仅机管）' if c.who == 'admin' else '')
+                             for c in COMMANDS if c not in GROWTH_COMMANDS and c.name != '/群操作')
+                lines.append('身份与个人事实可用 /绑定身份 和 /记住 我……。管理个人记忆请私聊。')
+                reply = GroupReply('群命令', lines)
         elif name=='/群状态':
             reply=GroupReply('本群状态',status(state['config']))
             if not service.personas.is_builtin(state['config']['persona']):reply.lines.append('配置人格无效，运行时使用assistant；请机器人管理员重新设置。')
@@ -191,9 +308,12 @@ async def dispatch(view,sender,role,store):
             else:raise ValueError('用法：/群记忆 添加 内容 或 /群记忆 清空 确认')
         else:
             if name=='/群功能':
-                feature,flag=rest.split();patch={'features':{feature:onoff(flag)}}
+                feature, flag = rest.split()
+                feature = {'群币': 'wallet', '群好感': 'bond', '抽卡': 'gacha', '生图': 'image'}.get(feature, feature)
+                patch = {'features': {feature: onoff(flag)}}
             elif name=='/群参与':patch={'mode':{'仅召唤':'mention','跟随':'follow','自然':'natural'}[rest]}
             elif name=='/群接收':patch={'receive_all':onoff(rest)}
+            elif name=='/群卡片预览':patch={'card_auto_preview':onoff(rest)}
             elif name=='/群主动贴图':patch={'proactive_stickers':onoff(rest)}
             elif name=='/群安静':patch={'quiet':'' if rest=='关' else rest}
             service.patch(scope,patch,actor,effective,rev)

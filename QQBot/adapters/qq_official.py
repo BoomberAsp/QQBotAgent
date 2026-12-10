@@ -36,6 +36,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from nonebot import logger
 from nonebot.adapters.qq import Bot as QQBot, MessageSegment
@@ -51,8 +52,10 @@ from nonebot.adapters.qq.exception import (
     RateLimitException,
 )
 from nonebot.adapters.qq.message import Message
+from nonebot.adapters.qq.models.qq import QQReplyMessage
 
-from agent.inbound import Attachment, InboundMessage
+from agent import shared_cards
+from agent.inbound import QQ_MEMBER_MENTION, Attachment, InboundMessage
 from agent.outbound import OutAudio, OutImage, OutKeyboard
 from lib.button_spec import clip_rows, to_text
 from lib.button_spec import validate as validate_buttons
@@ -94,7 +97,7 @@ _MD_CHUNK_LIMIT = 2000
 _MD_REJECT_CODES = frozenset({
     50037, 50041, 50054, 50055, 50056, 50057,
     304036,
-    40034006, 40034008, 40034009, 40034010, 40034011,
+    40034006, 40034008, 40034009, 40034010, 40034011, 40034011,
     40034124, 40034127,
     40054010,
 })
@@ -434,6 +437,8 @@ class _Quoted:
     text: str = ""
     attachments: list = field(default_factory=list)
     author_name: str = ""
+    author_id: str = ""
+    selected_urls: frozenset[str] = frozenset()
 
 
 def _scene_ext(event: QQMessageEvent) -> dict[str, str]:
@@ -489,11 +494,32 @@ def _quoted_message(event: QQMessageEvent) -> _Quoted:
                 seen.add(url)
                 attachments.append(att)
 
+    # Documents and reference images require the exact quote, separate from ordinary vision fallbacks.
+    document_source = None
+    if getattr(event, "message_type", None) == 103:
+        if ref_idx:
+            matches = [element for element in (event.msg_elements or ()) if element.msg_idx == ref_idx]
+            if len(matches) == 1:
+                document_source = matches[0]
+            elif not matches and getattr(reply, "msg_idx", None) == ref_idx:
+                document_source = reply
+        elif reply is not None or len(elements) == 1:
+            document_source = reply if reply is not None else elements[0]
+    selected_urls = frozenset(att.url for att in (getattr(document_source, "attachments", None) or ()) if att.url)
+
     author = getattr(target, "author", None)
+    # Attribute a quote only when all exposed media belongs to its selected message.
+    target_urls = {getattr(att, "url", "") for att in (getattr(target, "attachments", None) or [])}
+    author_id = ""
+    if attachments and seen <= target_urls:
+        author_id = str(getattr(author, "member_openid", "") or getattr(author, "user_openid", "") or
+                        getattr(author, "id", "") or "")
     return _Quoted(
         text=_clean_content(getattr(target, "content", "") or ""),
         attachments=attachments,
         author_name=(getattr(author, "username", "") or "").strip(),
+        author_id=author_id,
+        selected_urls=selected_urls,
     )
 
 
@@ -511,37 +537,104 @@ def _quote_context(quoted: _Quoted) -> str:
     return f'[用户引用了消息: "{text}"]'
 
 
-def build_view(bot: QQBot, event: QQMessageEvent) -> InboundMessage:
-    """QQ official event -> platform-agnostic view (attachments stay lazy).
+def _group_mentions(event: GroupMessageCreateEvent, self_id: str, text: str) -> tuple[bool, tuple[str, ...]]:
+    mentioned = isinstance(event, GroupAtMessageCreateEvent)
+    seen = {self_id}
+    names = []
+    for target in event.mentions or ():
+        is_self = getattr(target, "is_you", False)
+        mentioned = mentioned or is_self
+        ids = {getattr(target, "id", None), getattr(target, "member_openid", None)} - {None, ""}
+        if ids and not is_self and seen.isdisjoint(ids):
+            name = (getattr(target, "username", "") or "").strip()
+            names.append("" if name in ids else name)
+        seen.update(ids)
 
-    Group content excludes the @bot mention itself (it lives in
-    event.mentions / the GROUP_AT_MESSAGE_CREATE dispatch), so
-    event.content is already the clean user text on both scopes
-    (modulo inline face tags — see _clean_content).
-    """
+    # Some events only identify the target through an inline QQ protocol tag.
+    for tag in QQ_MEMBER_MENTION.finditer(text):
+        target_id = tag.group(1) or tag.group(2)
+        if target_id not in seen:
+            names.append("")
+            seen.add(target_id)
+    return mentioned, tuple(names)
+
+
+def _shared_card(event, text):
+    ark = getattr(event, "ark_data", None) or getattr(event, "ark", None)
+    message_type = getattr(event, "message_type", None)
+    if message_type == 3 or (ark and message_type != 103):
+        return shared_cards.from_ark(ark, text)
+    return None
+
+
+def build_view(bot: QQBot, event: QQMessageEvent) -> InboundMessage:
+    """QQ official event -> platform-agnostic view (attachments stay lazy)."""
     is_group = isinstance(event, GroupMessageCreateEvent)
     author = event.author
     user_id = author.member_openid if is_group else author.user_openid
     quoted = _quoted_message(event)
+    text = _clean_content(event.content)
+    mentioned, other_mentions, mentioned_ids = False, (), ()
+    if is_group:
+        bot_id = str(bot.self_id)
+        mentioned, other_mentions = _group_mentions(event, bot_id, text)
+        targets = {bot_id}
+        ordered = []
+        for item in getattr(event, "mentions", None) or ():
+            aliases = {str(i) for i in (getattr(item, "id", ""), getattr(item, "member_openid", "")) if i}
+            if aliases and targets.isdisjoint(aliases) and not getattr(item, "is_you", False):
+                ordered.append(str(getattr(item, "member_openid", None) or getattr(item, "id")))
+            targets.update(aliases)
+        for tag in QQ_MEMBER_MENTION.finditer(text):
+            target = tag.group(1) or tag.group(2)
+            if target not in targets:
+                ordered.append(target)
+                targets.add(target)
+        mentioned_ids = tuple(ordered)
+        text = QQ_MEMBER_MENTION.sub(" ", text).strip()
+    scene = _scene_ext(event)
+    ref_idx = scene.get("ref_msg_idx", "")
+    elements = getattr(event, "msg_elements", None) or []
+    matched = [item for item in elements if ref_idx and getattr(item, "msg_idx", None) == ref_idx]
+    # For cards, an ambiguous or unrelated nested element must never be used.
+    selected = matched[0] if len(matched) == 1 else None
+    if not ref_idx and event.reply is not None:
+        selected = event.reply
+    quoted_text = getattr(selected, "content", "") or ""
     return InboundMessage(
         user_id=str(user_id),
         is_group=is_group,
         group_id=str(event.group_openid) if is_group else "",
-        text=_clean_content(event.content),
+        text=text,
         message_id=str(event.id),
         self_id=str(bot.self_id),
-        mentioned=True if not is_group else (isinstance(event, GroupAtMessageCreateEvent)
-            or any(getattr(m, "is_you", False) for m in (getattr(event, "mentions", None) or []))),
+        mentioned=not is_group or mentioned,
+        explicit_mention=mentioned,
+        other_mentions=other_mentions,
+        sender_name=(getattr(author, "member_nickname", None) or getattr(author, "username", None) or ""),
+        sender_avatar=str(getattr(author, "avatar", "") or ""),
+        mentioned_ids=mentioned_ids,
+        mentioned_names=tuple((item.member_openid, item.username) for item in (getattr(event, "mentions", None) or ())
+                              if getattr(item, "member_openid", None) and getattr(item, "username", None)
+                              and not getattr(item, "is_you", False)),
         received_at=(event.timestamp.timestamp() if hasattr(getattr(event,"timestamp",None),"timestamp") else __import__("time").time()),
         actor_role=str(getattr(author, "member_role", "member")),
         author_is_bot=bool(getattr(author, "bot", False)),
         reply_to_bot=bool(is_group and getattr(getattr(getattr(event, "reply", None), "author", None), "id", None) == str(bot.self_id)),
         reply_context=_quote_context(quoted),
+        reply_author_id=quoted.author_id,
+        has_image_quote=any(_classify_attachment(att, att.url or "")[0] == "image" for att in quoted.attachments),
         attachment_kinds=tuple(_classify_attachment(att,att.url or "")[0]
             for att in [*(event.attachments or []),*(quoted.attachments if quoted else [])]),
         resolver=QQOfficialAttachmentResolver(event, quoted),
         platform="qq_official",
         raw=event,
+        shared_card=_shared_card(event, text) if is_group else None,
+        quoted_card=_shared_card(selected, quoted_text) if is_group and selected is not None else None,
+        card_message_refs=shared_cards.references(event.id, scene.get("msg_idx"), getattr(event, "msg_idx", None)),
+        card_quote_refs=shared_cards.references(ref_idx, getattr(selected, "msg_idx", None), getattr(selected, "id", None)),
+        card_preview_ref=shared_cards.preview_ref(quoted_text),
+        full_group_event=is_group and not isinstance(event, GroupAtMessageCreateEvent),
     )
 
 
@@ -573,13 +666,16 @@ class QQOfficialAttachmentResolver:
                 continue
             seen.add(url)
             kind, name = _classify_attachment(att, url)
+            if view.is_group and quoted and kind == "file" and url not in self._quoted.selected_urls:
+                continue
             saved_path, error = await _download_and_save_file(url, name, bot=None)
             if error:
                 logger.warning(
                     f"[qq_official] attachment download failed "
                     f"({'quoted ' if quoted else ''}{kind} {name!r}): {error}")
             out.append(Attachment(kind=kind, path=saved_path or "",
-                                  name=name, error=error or "", quoted=quoted))
+                                  name=name, error=error or "", quoted=quoted,
+                                  explicit_quote=quoted and url in self._quoted.selected_urls))
         return out
 
 
@@ -746,11 +842,24 @@ class QQOfficialSender:
             return
         self._buffer.append(("kb", msg))
 
+    async def send_text_confirmed(self, text: str) -> str:
+        if self._sent >= self.max_messages_per_turn:
+            return "dropped"
+        try:
+            await self._bot.send(self._event, MessageSegment.text(text))
+            self._sent += 1
+            return "sent"
+        except ActionFailed:
+            return "failed"
+        except Exception:
+            return "uncertain"
+
     async def send_media_confirmed(self, img: OutImage) -> str:
         if self._sent >= self.max_messages_per_turn:
             return "dropped"
         try:
-            await self._bot.send(self._event,MessageSegment.file_image(Path(img.path)))
+            source = img.data if img.data is not None else Path(img.path)
+            await self._bot.send(self._event, MessageSegment.file_image(source))
             self._sent += 1
             return "sent"
         except ActionFailed:
@@ -773,14 +882,23 @@ class QQOfficialSender:
     async def send_group_markdown(self,text,plain=None):
         return await self.send_group_keyboard(text,[],plain)
 
-    async def send_group_keyboard(self,text,rows,plain=None):
+    async def send_group_keyboard(self, text, rows, plain=None, *, mention_user=None,
+                                  fallback_markdown=None):
         if not self._is_group:return "dropped"
         plain=plain or text
-        candidates=[]
-        if rows and self.supports_keyboard:
-            validate_buttons(rows)
-            candidates.append(self._kb_message(text,rows))
-        if self.supports_markdown:candidates.append(MessageSegment.markdown(text))
+        if mention_user and re.fullmatch(r"[A-Za-z0-9_-]+", mention_user):
+            text = f'<qqbot-at-user id="{mention_user}" /> {text}'
+        candidates = []
+        slots = self.group_reply_slots
+        navigation = fallback_markdown is not None
+        if rows and self.supports_keyboard and (not navigation or slots > 1):
+            problems = validate_buttons(rows)
+            if not problems or not navigation:
+                candidates.append(self._kb_message(text, rows))
+        # Reserve a plain-text attempt for navigation even when the group
+        # reply budget cannot accommodate every enhanced presentation.
+        if self.supports_markdown and (not navigation or len(candidates) + 1 < slots):
+            candidates.append(MessageSegment.markdown(fallback_markdown if navigation else text))
         candidates.append(MessageSegment.text(plain))
         for message in candidates:
             if self._sent>=self.max_messages_per_turn:return "dropped"
@@ -794,6 +912,77 @@ class QQOfficialSender:
                 if code not in (_KB_REJECT_CODES | _MD_REJECT_CODES):return "failed"
             except Exception:
                 return "uncertain"
+        return "failed"
+
+    @property
+    def group_reply_slots(self) -> int:
+        return max(0, self.max_messages_per_turn - self._sent) if self._is_group else 0
+
+    @staticmethod
+    def _plain_group_reply(text: str) -> str:
+        # Only the adapter may generate a mention. Strip model-generated tags
+        # so a plain-text fallback never displays their internal IDs.
+        return re.sub(r"<@!?[\w-]+>|<qqbot-at-(?:user|everyone)\b[^>]*>", "", text, flags=re.I).strip()
+
+    async def send_group_reply_text(self, text: str, *, mention_user: str | None = None) -> str:
+        text = self._plain_group_reply(text)
+        if not text:
+            return "failed"
+        plain = MessageSegment.text(text)
+        if not mention_user or not re.fullmatch(r"[A-Za-z0-9_-]+", mention_user) or not self.supports_markdown:
+            return await self._send_group_reply(plain)
+
+        # Group member mentions render only in markdown on the official API.
+        body = re.sub(r"([\\\x60*_~\[\]<>])", r"\\\1", text)
+        markdown = MessageSegment.markdown(f'<qqbot-at-user id="{mention_user}" /> {body}')
+        return await self._send_group_reply(markdown, fallback=plain)
+
+    async def send_group_reply_image(self, img: OutImage, *, mention_user: str | None = None) -> str:
+        # A native image message cannot carry a clickable group-member mention.
+        if not self.group_reply_slots:
+            return "dropped"
+        try:
+            source = img.data if img.data is not None else Path(img.path)
+            segment = MessageSegment.file_image(source)
+        except (TypeError, ValueError, OSError):
+            return "failed"
+        return await self._send_group_reply(segment)
+
+    async def send_group_card_preview(self, text: str, without_url: str) -> str:
+        text = self._plain_group_reply(text)
+        without_url = self._plain_group_reply(without_url)
+        fallback = MessageSegment.text(without_url) if without_url != text else None
+        return await self._send_group_reply(MessageSegment.text(text), fallback=fallback, link_fallback=True)
+
+    async def _send_group_reply(self, segment: MessageSegment, *, fallback: MessageSegment | None = None,
+                                link_fallback: bool = False) -> str:
+        self.last_group_reply_refs = ()
+        messages = (segment, fallback) if fallback is not None else (segment,)
+        for message in messages:
+            if not self.group_reply_slots:
+                return "dropped"
+            self._event._reply_seq += 1
+            try:
+                result = await self._bot.send_to_group(
+                    group_openid=self._event.group_openid, message=message,
+                    msg_id=self._event.id, msg_seq=self._event._reply_seq,
+                )
+            except ActionFailed as exc:
+                if link_fallback and message is segment and fallback is not None and exc.code == 40054010:
+                    continue
+                if message.type == "markdown" and exc.code in _MD_REJECT_CODES:
+                    _md_record_reject()
+                    continue
+                return "failed"
+            except Exception:
+                return "uncertain"
+            self._sent += 1
+            self.last_group_reply_refs = shared_cards.references(
+                getattr(result, "id", None), getattr(getattr(result, "ext_info", None), "ref_idx", None)
+            )
+            if message.type == "markdown":
+                _md_record_success()
+            return "sent"
         return "failed"
 
     async def send_group_text(self, text: str) -> str:
@@ -1040,6 +1229,8 @@ class QQOfficialSender:
         return out
 
     def _image_segment(self, img: OutImage) -> MessageSegment | None:
+        if img.data is not None:
+            return MessageSegment.file_image(img.data)
         if img.path and os.path.isfile(img.path):
             # file_image(): bytes upload — the official API cannot read
             # local paths, and image(url) only accepts public URLs.
@@ -1349,5 +1540,35 @@ async def send_active_group(bot: QQBot, group_openid: str, text: str,
 # and the intent config (c2c_group_at_messages) must agree on this set.
 # Some adapter releases define the full-message class without registering it.
 from nonebot.adapters.qq.event import register_event_class
-register_event_class(GroupMessageCreateEvent)
+from nonebot.adapters.qq.models.qq import GroupMemberAuthor
+
+from adapters.qq_card_diagnostics import register_card_diagnostics
+
+class _ReplyWithCard(QQReplyMessage):
+    ark_data: Any = None
+    ark: Any = None
+
+
+class _GroupAuthorWithAvatar(GroupMemberAuthor):
+    # GroupUser sends these fields even when the adapter author model omits them.
+    avatar: str | None = None
+    member_nickname: str | None = None
+
+
+class _FullGroupEventWithCards(GroupMessageCreateEvent):
+    author: _GroupAuthorWithAvatar
+    msg_elements: list[_ReplyWithCard] | None = None
+    reply: _ReplyWithCard | None = None
+
+
+class _MentionGroupEventWithCards(GroupAtMessageCreateEvent):
+    author: _GroupAuthorWithAvatar
+    msg_elements: list[_ReplyWithCard] | None = None
+    reply: _ReplyWithCard | None = None
+
+
+_CARD_EVENTS = (_FullGroupEventWithCards, _MentionGroupEventWithCards)
+for _event_class in _CARD_EVENTS:
+    register_event_class(_event_class)
+register_card_diagnostics(event_classes=_CARD_EVENTS)
 HANDLED_EVENTS = (C2CMessageCreateEvent, GroupMessageCreateEvent)

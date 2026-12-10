@@ -71,9 +71,9 @@ class SampleReplay(unittest.TestCase):
                                     sources=merge_sources([], candidates))
         self.assertFalse(accepted)
         self.assertEqual(visual.watermarks, ["@ChocoQAQ"])
-        self.assertIn("视觉识别（推测）", result.render())
+        self.assertNotIn("视觉识别", result.render())
         self.assertIn("instagram.com/reel/First_Reel", result.render())
-        self.assertIn("@ChocoQAQ", result.render())
+        self.assertNotIn("@ChocoQAQ", result.render())
 
     def test_command_output_prioritizes_exact_post_and_omits_work_guess(self):
         url = "https://x.com/example/status/2115756993977708771"
@@ -82,14 +82,16 @@ class SampleReplay(unittest.TestCase):
             visual=visual, vlm_text=visual.text, lens_overview="第二个错误猜测",
             sources=[SourceEvidence(url, kind="post", match="exact", verification="unavailable")])
         summary = result.render()
-        self.assertTrue(summary.startswith("🔗 Lens 完全匹配的候选帖子（待核实）"))
-        self.assertIn(url + " · 页面暂未读到", summary)
-        self.assertIn("@ChocoQAQ", summary)
+        self.assertTrue(summary.startswith("完全匹配候选（待核实）"))
+        self.assertIn(url, summary)
+        self.assertNotIn("页面暂未读到", summary)
+        self.assertNotIn("@ChocoQAQ", summary)
         self.assertNotIn("错误", summary)
         self.assertNotIn("首发", summary)
         query = tool.SearchQuery("fixture", photo(), result, time.monotonic() + 30)
         response = json.loads(query.response())
-        self.assertNotIn("character", response["visual"])
+        self.assertNotIn("visual", response)
+        self.assertNotIn("engine_errors", response)
         self.assertNotIn("错误", query.response())
 
     def test_duplicate_post_cannot_promote_author(self):
@@ -109,7 +111,7 @@ class SampleReplay(unittest.TestCase):
         sources[0].attribution = "Credit example"
         result = service.FindResult(work={"title": "Example", "url": POST}, sources=sources)
         self.assertIn("同图页面", result.render())
-        self.assertIn("Credit example", result.render())
+        self.assertNotIn("Credit example", result.render())
 
     def test_cache_versions_and_partial_expiry(self):
         data = photo()
@@ -124,6 +126,40 @@ class SampleReplay(unittest.TestCase):
 
 
 class ServiceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_search_with_attachment_skips_visual_model_and_hides_diagnostics(self):
+        from lib.reverse_search import vlm
+
+        sources = [Candidate("Lens", POST + str(index), similarity=None) for index in range(5)]
+        model = AsyncMock(side_effect=AssertionError("visual model must not run"))
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(service, "_store", quota.QuotaStore(Path(directory, "quota.json"))), \
+             patch.object(service, "run_engines", AsyncMock(return_value=([], {"IQDB": "secret traceback"}))), \
+             patch.object(service, "_lens_leg", AsyncMock(return_value=(sources, "错误的 AI 概览", None))), \
+             patch.object(vlm, "identify_work", model):
+            result = await service.run(photo(), image_path="/tmp/upload.png", user_id="tester")
+        model.assert_not_awaited()
+        self.assertIsNone(result.vlm_text)
+        self.assertEqual(result.visual.watermarks, [])
+        self.assertEqual(result.engine_errors["IQDB"], "secret traceback")
+        summary = result.render()
+        self.assertEqual(summary.count("https://"), 3)
+        for excluded in ("traceback", "用时", "缓存", "引擎", "错误", "视觉"):
+            self.assertNotIn(excluded, summary)
+        query = tool.SearchQuery("current", photo(), result, time.monotonic() + 10)
+        payload = json.loads(query.response())
+        self.assertEqual(payload["summary"], summary)
+        self.assertNotIn("engine_errors", payload)
+
+    def test_legacy_visual_only_cache_returns_no_source_message(self):
+        result = service.FindResult.from_payload({
+            "vlm_text": "错误角色", "lens_overview": "错误概览",
+            "visual": {"work": "错误作品", "watermarks": ["@fake"]},
+            "engine_errors": {"IQDB": "secret traceback"}})
+        self.assertEqual(result.render(), "暂未找到来源，可以换一张更清晰的原图再试。")
+        self.assertIsNone(result.vlm_text)
+        self.assertFalse(result.visual.watermarks)
+        self.assertNotIn("visual", result.to_payload())
+
     async def test_first_search_reports_engine_outcomes_and_caches_partial_results(self):
         candidate = Candidate("SauceNAO", POST, similarity=91)
         with tempfile.TemporaryDirectory() as directory:
@@ -163,12 +199,13 @@ class FollowupTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(followup, "_TOTAL_SECONDS", .08), patch.object(followup, "_PAGE_SECONDS", .03), \
              patch.object(source_verification, "read_public_profile", read):
             summary = await asyncio.wait_for(followup.run(intent, ""), .3)
-        self.assertIn("网页读取超时", summary)
+        self.assertNotIn("超时", summary)
         self.assertTrue(all(url in summary for url in urls))
         self.assertEqual([call.args[0] for call in read.await_args_list], urls)
 
     async def test_ambiguous_handle_requires_selection_and_scopes_expire(self):
-        found = service.FindResult(visual=parse_clues('{"watermarks":["@ChocoQAQ", "@another"]}'))
+        found = service.FindResult(sources=[SourceEvidence("https://x.com/ChocoQAQ/status/1", kind="post"),
+                                               SourceEvidence("https://x.com/another/status/2", kind="post")])
         followup.remember(self.view, "scope", "", photo(), found)
         intent = followup.resolve(self.view, "scope", "帮我查那个账号")
         lookup = AsyncMock(return_value=[])
@@ -212,7 +249,7 @@ class FollowupTests(unittest.IsolatedAsyncioTestCase):
             changed = "scope-after-file-replacement"
             followup.remember(self.view, changed, str(image), data, found)
             intent = followup.resolve(self.view, changed, "继续查原帖")
-            self.assertIn("原附件已无法读取", await followup.run(intent, directory))
+            self.assertIn("请重新发图", await followup.run(intent, directory))
             verify.assert_awaited_once()
 
 
@@ -574,6 +611,32 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AgentRefinementTests(unittest.IsolatedAsyncioTestCase):
+    def test_intent_binds_current_or_quoted_image_without_confirmation(self):
+        from agent.inbound import Attachment
+
+        with tempfile.TemporaryDirectory() as workspace, patch.dict("os.environ", {"FIND_SOURCE_ENABLED": "on"}):
+            current_image = Path(workspace, "current.png")
+            quoted_image = Path(workspace, "quoted.png")
+            current_image.write_bytes(photo())
+            quoted_image.write_bytes(photo())
+            view = InboundMessage(user_id="tester")
+            for phrase in ("查来源", "帮我查这张图的出处", "这张图谁画的", "我想知道这张图的出处", "这张图的作者是谁"):
+                turn = tool.prepare(view, workspace, [Attachment("image", str(current_image))], "", text=phrase)
+                self.assertTrue(turn.authorized)
+                self.assertFalse(turn.question)
+            quoted = Attachment("image", str(quoted_image), quoted=True)
+            turn = tool.prepare(view, workspace, [quoted], "", text="找作者")
+            self.assertTrue(turn.authorized)
+            turn = tool.prepare(view, workspace, [quoted, Attachment("image", str(current_image))], "", text="找图")
+            self.assertEqual(turn.path, str(current_image))
+            for phrase in ("", "可以", "同意", "它怎么趴键盘上了"):
+                self.assertFalse(tool.prepare(view, workspace, [quoted], "", text=phrase).authorized)
+            self.assertFalse(tool.prepare(view, workspace, [], str(quoted_image), text="可以").authorized)
+            multiple = tool.prepare(view, workspace, [Attachment("image", str(current_image)), quoted,
+                Attachment("image", str(quoted_image))], "", text="查来源")
+            self.assertFalse(multiple.authorized)
+            self.assertIn("哪一张", multiple.question)
+
     async def test_buffered_agent_response_and_history_keep_the_tool_evidence(self):
         from types import SimpleNamespace
         from agent.agent import Agent

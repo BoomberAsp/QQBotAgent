@@ -56,7 +56,11 @@ async def gacha_pull(pool_type: str, count: int = 1, up_character: str = None) -
         count: Number of pulls (1 or 10).
         up_character: Rate-up character name (optional, supports fuzzy matching).
     """
-    from plugins.pullingMonitor import drawing_cards, format_result
+    from agent.context import _current_group_id
+    if _current_group_id.get():
+        return "群抽卡请走原群的抽卡命令或群抽卡确认工具。"
+
+    from plugins.pullingMonitor import draw_cards, format_result
 
     try:
         from agent.context import _last_gacha_star
@@ -78,8 +82,8 @@ async def gacha_pull(pool_type: str, count: int = 1, up_character: str = None) -
         return "[Gacha Error] count 必须是 1 (单抽) 或 10 (十连抽)"
 
     # Validate up_character for rate-up pools
-    if pool_type == "几率up招募" and not up_character:
-        return "[Gacha Error] 几率UP招募需要指定 up_character (UP角色名)"
+    if pool_type in {"几率up招募", "神秘招募"} and not (up_character or "").strip():
+        return f"[Gacha Error] {pool_type}需要指定 up_character (UP角色名)"
 
     # ── Fuzzy name resolution ──
     resolved_note = ""
@@ -92,8 +96,10 @@ async def gacha_pull(pool_type: str, count: int = 1, up_character: str = None) -
             resolved_note = f"[名称解析: 「{up_character}」→「{resolved}」]\n"
             actual_up = resolved
 
-    results = [drawing_cards(pool_type, actual_up) for _ in range(count)]
-    text_segment, star = format_result(results, count)
+    results = draw_cards(pool_type, actual_up, count)
+    if results[0][2] == "错误":
+        return f"[Gacha Error] {results[0][0]}"
+    text_segment, star = format_result(results[0] if count == 1 else results, count)
     try:
         from agent.context import _last_gacha_star
         _last_gacha_star.set(int(star))
@@ -343,13 +349,18 @@ def calculate_speed(battle_data: str) -> str:
     Args:
         battle_data: Formatted battle data with ally/enemy sections.
     """
-    from plugins.group import parse_speed_data, compute_speed_results
+    from lib.speed_calculation import parse_speed_data
 
     data, error = parse_speed_data(battle_data)
     if error:
         return f"[Speed Error] {error}"
 
-    allies, enemies = data
+    return summarize_speed(*data)
+
+
+def summarize_speed(allies: list[dict], enemies: list[dict]) -> str:
+    from lib.speed_calculation import compute_speed_results
+
     results, error, warning = compute_speed_results(allies, enemies)
 
     if error:
@@ -357,17 +368,17 @@ def calculate_speed(battle_data: str) -> str:
     if not results:
         return "[Speed] 未计算出有效结果，请检查敌方角色行动值是否增加。"
 
-    lines = ["测速结果:"]
-    for res in results:
-        lines.append(
-            f"敌方: {res['敌方名称']}\n"
-            f"  - 平均速度: {res['估算速度(平均)']}\n"
-            f"  - 最大速度: {res['最大速度']}\n"
-            f"  - 参考角色: {res['参考角色数']}名"
-        )
-
+    enemies_text = "、".join(
+        f"{item['敌方名称']}约 {item['估算速度(平均)']:g}"
+        for item in sorted(results, key=lambda item: -item["估算速度(平均)"])
+    )
+    references = "、".join(
+        f"{ally['name']} {ally['speed']} 速"
+        for ally in allies if ally["speed"] and ally["current"] > ally["init"]
+    )
+    lines = [f"敌方估速｜{enemies_text}。", f"参考 {references}。"]
     if warning:
-        lines.append("\n注意: 某一敌方测算的平均速度与最大速度相差过大，请检查数据是否输入错误！")
+        lines.append("参考角色的估算差异较大，请核对行动值。")
 
     # buttons P1：结果页按钮预约（消费规则同 gacha_pull）
     try:

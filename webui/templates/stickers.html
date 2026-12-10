@@ -10,7 +10,7 @@
 <button class="btn btn-primary" id="upload">上传并发布</button>
 <pre id="status" role="status"></pre>
 <div id="stickers" style="display:flex;flex-wrap:wrap;gap:16px"></div>
-</div><div class="card"><h3>抓取图片待审核</h3><p>批准实际发送版本后，用户需重新请求发送；不会自动补发。</p><button class="btn" id="reviews-refresh">加载审核队列</button><div id="reviews-list"></div></div><script src="/static/resources.js"></script>
+</div><div class="card"><h3>旧流程待审核图片</h3><p>此处保留旧流程的待审记录。新请求的处理进度见「自动搜图记录」。</p><button class="btn" id="reviews-refresh">加载审核队列</button><div id="reviews-list"></div></div><script src="/static/resources.js"></script>
 
 
 <script>
@@ -19,15 +19,49 @@ if(reviewButton)reviewButton.onclick=async()=>{const list=document.getElementByI
 </script>
 
 
-<div class="card"><h3>图片来源与主动贴图策略</h3><p>精确域名，一行一个。网页域需同时列入图片域；CDN域需单独批准。空列表禁用网络抓图。</p>
-<label>图片及网页下载域<textarea id="image-hosts" rows="3"></textarea></label><label>允许发现候选的网页域<textarea id="page-hosts" rows="3"></textarea></label>
+<div class="card">
+  <h3>自动搜图记录</h3>
+  <p>查看最近 24 小时的取图、内容审核和投递记录。通过审核的图片按搜索顺序发送。任务完成后可在原会话发送「发送已通过」。</p>
+  <button class="btn" id="image-jobs-refresh">刷新记录</button>
+  <div id="image-jobs-list" aria-live="polite"></div>
+</div>
+<script src="/static/image_jobs.js" defer></script>
+
+<div class="card"><h3>图片来源与主动贴图策略</h3><p>每行填写一个要屏蔽的域名，同时屏蔽其子域。网页和图片直链分别校验。留空时可访问符合条件的公网 HTTPS 来源，实际发图仍需审核。</p>
+<label>图片直链和 CDN 黑名单<textarea id="image-hosts" rows="3"></textarea></label><label>来源网页黑名单<textarea id="page-hosts" rows="3"></textarea></label>
 <label><input type="checkbox" id="proactive-stickers">启用官方私聊每日主动贴图（复用现有调度、概率及配额）</label>
 <label>安静时段（服务器时间）<input id="proactive-quiet" value="22:00-08:00"></label><button class="btn" id="save-media-policy">保存策略</button><pre id="policy-status" role="status"></pre></div>
 <div class="card"><h3>最近媒体投递</h3><button class="btn" id="load-deliveries">刷新记录</button><pre id="deliveries" style="max-height:350px;overflow:auto"></pre></div>
 <script>
-(async()=>{const r=await fetch('/api/resources');if(!r.ok)return;const d=await r.json();document.getElementById('image-hosts').value=(d.image_hosts||[]).join('\n');document.getElementById('page-hosts').value=(d.page_hosts||[]).join('\n');document.getElementById('proactive-stickers').checked=!!d.proactive_private_stickers;document.getElementById('proactive-quiet').value=d.proactive_quiet||'22:00-08:00';})().catch(()=>{});
-document.getElementById('save-media-policy').onclick=async()=>{const status=document.getElementById('policy-status');try{const lines=id=>document.getElementById(id).value.split(/\s+/).filter(Boolean);const r=await fetch('/api/resources/media-policy',{method:'POST',headers:{'Content-Type':'application/json','X-Resource-Admin':'1'},body:JSON.stringify({image_hosts:lines('image-hosts'),page_hosts:lines('page-hosts'),proactive_private_stickers:document.getElementById('proactive-stickers').checked,proactive_quiet:document.getElementById('proactive-quiet').value})});const d=await r.json();status.textContent=r.ok?'策略已保存':d.detail;}catch(e){status.textContent=e.message;}};
+(async()=>{const r=await fetch('/api/resources');if(!r.ok)return;const d=await r.json();document.getElementById('image-hosts').value=(d.blocked_image_hosts||[]).join('\n');document.getElementById('page-hosts').value=(d.blocked_page_hosts||[]).join('\n');document.getElementById('proactive-stickers').checked=!!d.proactive_private_stickers;document.getElementById('proactive-quiet').value=d.proactive_quiet||'22:00-08:00';})().catch(()=>{});
+document.getElementById('save-media-policy').onclick=async()=>{const status=document.getElementById('policy-status');try{const lines=id=>document.getElementById(id).value.split(/\s+/).filter(Boolean);const r=await fetch('/api/resources/media-policy',{method:'POST',headers:{'Content-Type':'application/json','X-Resource-Admin':'1'},body:JSON.stringify({blocked_image_hosts:lines('image-hosts'),blocked_page_hosts:lines('page-hosts'),proactive_private_stickers:document.getElementById('proactive-stickers').checked,proactive_quiet:document.getElementById('proactive-quiet').value})});const d=await r.json();status.textContent=r.ok?'策略已保存':d.detail;}catch(e){status.textContent=e.message;}};
 document.getElementById('load-deliveries').onclick=async()=>{const r=await fetch('/api/resources/deliveries');document.getElementById('deliveries').textContent=r.ok?JSON.stringify(await r.json(),null,2):'加载失败';};
 </script>
 
+<div class="card">
+  <h3>表情包投稿与订阅候选</h3>
+  <p>群友可用 /收表情 投稿。群管理员和成员都开启自动投稿后，平台标记的表情包也会进入候选。群投稿审核后仅在原群使用。</p>
+  <button class="btn" id="intake-refresh" type="button">刷新候选</button>
+  <div id="intake-candidates"></div>
+  <label><input id="intake-confirmed" type="checkbox">已核对选中表情包的内容、复用许可和使用范围</label>
+  <button class="btn btn-primary" type="button" id="intake-approve">批准选中项</button>
+  <button class="btn" type="button" id="intake-reject">拒绝选中项</button>
+  <p id="intake-status" role="status"></p>
+</div>
+<div class="card">
+  <h3>互联网图集订阅</h3>
+  <p>支持符合域名策略的静态网页和 JSON 图集。机器人每 6 小时检查一次，每次最多采集 6 张到审核队列。</p>
+  <form id="intake-source-form">
+    <label>人格 ID <input name="persona" list="persona-list" required maxlength="80" placeholder="rubi"></label>
+    <label>来源页 <input name="url" type="url" required maxlength="2048" placeholder="https://"></label>
+    <label>图片地址前缀 <input name="image_prefix" type="url" maxlength="350" placeholder="可选，用来跳过站点图标"></label>
+    <label>作者 <input name="author" maxlength="120"></label>
+    <label>复用许可 <input name="license" maxlength="160"></label>
+    <label>用途 <input name="uses" maxlength="120" placeholder="安慰,庆祝"></label>
+    <button class="btn btn-primary" type="submit">保存订阅</button>
+  </form>
+  <div id="intake-sources"></div>
+  <p id="intake-source-status" role="status"></p>
+</div>
+<script src="/static/sticker_intake.js" defer></script>
 {% endblock %}

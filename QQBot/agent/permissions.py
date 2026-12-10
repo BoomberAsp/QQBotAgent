@@ -49,7 +49,7 @@ _PUBLIC_TOOLS: Set[str] = {
     "get_user_info",
     "survey_status",
     "delete_workspace_file",
-    "search_web", "fetch_image", "discover_images", "find_image_source",
+    "search_web", "search_images", "fetch_image", "discover_images", "find_image_source",
     "get_time",
     "get_weather",
     "read_file",           # Only text/PDF for regular; multimodal requires VIP
@@ -65,6 +65,10 @@ _PUBLIC_TOOLS: Set[str] = {
     "explain_code",
     "translate_text",
     "character_detail",
+    "list_characters",
+    "lookup_character_rating",
+    "search_character_effects",
+    "search_bond_effects",
     "bond_detail",
     "parse_battle_screenshots",
     "redeem_code",
@@ -72,6 +76,7 @@ _PUBLIC_TOOLS: Set[str] = {
     "begin_task",
     "finalize_subtask",
     "recall_search_result",  # Reads own search archives only (user_id-scoped)
+    "recall_conversation_event",
     "recall_memory",         # Reads own LONG-tier memories only (user_id-scoped)
     "story_search",          # Original-story KB (read-only, no user data)
 }

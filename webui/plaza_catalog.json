@@ -1,0 +1,246 @@
+{
+  "_note": "模型广场内置目录 —— 百炼 token plan（华北2北京专属域名 token-plan.cn-beijing.maas.aliyuncs.com）。chat 走 /compatible-mode/v1（OpenAI 兼容），图像/视频/ASR/TTS 走 /api/v1 原生端点。能力位（vision/reasoning/i2v/reference_image）与分类为保守预置，请在「模型管理」Tab 按实际修正；面板修改写入 data/plaza_models.json（overrides/added/hidden），不改本文件。qwen-audio-3.0-realtime-plus 为 WebSocket 实时模型，HTTP 面板不适用，未收录。",
+  "models": [
+    {
+      "id": "auto",
+      "category": "text",
+      "label": "Auto 自动路由",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": false, "streaming": true, "reasoning": false},
+      "defaults": {"max_tokens": 2048, "temperature": 0.7},
+      "notes": "套餐自动路由模型，由平台择优选模"
+    },
+    {
+      "id": "qwen4-max",
+      "category": "text",
+      "label": "通义千问4-Max",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": false, "streaming": true, "reasoning": false},
+      "defaults": {"max_tokens": 2048, "temperature": 0.7},
+      "notes": "旗舰文本生成"
+    },
+    {
+      "id": "qwen3.8-max",
+      "category": "text",
+      "label": "通义千问3.8-Max",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": false, "streaming": true, "reasoning": false},
+      "defaults": {"max_tokens": 2048, "temperature": 0.7},
+      "notes": "通用文本生成"
+    },
+    {
+      "id": "qwen3.8-flash",
+      "category": "text",
+      "label": "通义千问3.8-Flash",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": false, "streaming": true, "reasoning": false},
+      "defaults": {"max_tokens": 2048, "temperature": 0.7},
+      "notes": "轻量快速文本生成"
+    },
+    {
+      "id": "qwen3.7-plus",
+      "category": "vision",
+      "label": "通义千问3.7-Plus（多模态）",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": true, "streaming": true, "reasoning": false},
+      "defaults": {"max_tokens": 2048, "temperature": 0.7},
+      "notes": "bot MULTIMODAL 档位同款，对话 Tab 可附图；视觉能力以实际为准"
+    },
+    {
+      "id": "qwen3.7-max",
+      "category": "text",
+      "label": "通义千问3.7-Max",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": false, "streaming": true, "reasoning": false},
+      "defaults": {"max_tokens": 2048, "temperature": 0.7},
+      "notes": "通用文本生成"
+    },
+    {
+      "id": "qwen3.6-flash",
+      "category": "text",
+      "label": "通义千问3.6-Flash",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": false, "streaming": true, "reasoning": false},
+      "defaults": {"max_tokens": 2048, "temperature": 0.7},
+      "notes": "轻量快速文本生成"
+    },
+    {
+      "id": "deepseek-v4-pro",
+      "category": "reasoning",
+      "label": "DeepSeek-V4-Pro",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": false, "streaming": true, "reasoning": true},
+      "defaults": {"max_tokens": 4096, "temperature": 0.6},
+      "notes": "按 bot REASONING 档位归入推理类；是否输出 reasoning_content 思维链以实际为准"
+    },
+    {
+      "id": "deepseek-v4-pro-0813",
+      "category": "reasoning",
+      "label": "DeepSeek-V4-Pro-0813",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": false, "streaming": true, "reasoning": true},
+      "defaults": {"max_tokens": 4096, "temperature": 0.6},
+      "notes": "DeepSeek-V4-Pro 快照版；推理能力位以实际为准"
+    },
+    {
+      "id": "deepseek-v4.1-flash",
+      "category": "text",
+      "label": "DeepSeek-V4.1-Flash",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": false, "streaming": true, "reasoning": false},
+      "defaults": {"max_tokens": 2048, "temperature": 0.7},
+      "notes": "轻量快速文本生成"
+    },
+    {
+      "id": "deepseek-v4.1-flash-1017",
+      "category": "text",
+      "label": "DeepSeek-V4.1-Flash-1017",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": false, "streaming": true, "reasoning": false},
+      "defaults": {"max_tokens": 2048, "temperature": 0.7},
+      "notes": "DeepSeek-V4.1-Flash 快照版"
+    },
+    {
+      "id": "deepseek-v4-flash-0731",
+      "category": "text",
+      "label": "DeepSeek-V4-Flash-0731",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": false, "streaming": true, "reasoning": false},
+      "defaults": {"max_tokens": 2048, "temperature": 0.7},
+      "notes": "DeepSeek-V4-Flash 快照版"
+    },
+    {
+      "id": "glm-5.3",
+      "category": "text",
+      "label": "智谱 GLM-5.3",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": false, "streaming": true, "reasoning": false},
+      "defaults": {"max_tokens": 2048, "temperature": 0.7},
+      "notes": "智谱文本生成"
+    },
+    {
+      "id": "glm-5.2",
+      "category": "text",
+      "label": "智谱 GLM-5.2",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": false, "streaming": true, "reasoning": false},
+      "defaults": {"max_tokens": 2048, "temperature": 0.7},
+      "notes": "智谱文本生成"
+    },
+    {
+      "id": "decision-model-preview",
+      "category": "decision",
+      "label": "决策模型 Preview",
+      "endpoint_kind": "openai-chat",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "capabilities": {"vision": false, "streaming": true, "reasoning": false},
+      "defaults": {"max_tokens": 64, "temperature": 0.0},
+      "notes": "RL 训练、无思维链、直接输出简短判断；默认 max_tokens=64"
+    },
+    {
+      "id": "qwen-image-3.0-pro",
+      "category": "image",
+      "label": "千问图像生成3.0-Pro",
+      "endpoint_kind": "dashscope-image",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
+      "capabilities": {"reference_image": true},
+      "defaults": {},
+      "notes": "同步端点；附参考图即图像编辑。按张计费"
+    },
+    {
+      "id": "wan2.7-image",
+      "category": "image",
+      "label": "万相2.7 图像生成",
+      "endpoint_kind": "dashscope-image",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
+      "capabilities": {"reference_image": true},
+      "defaults": {},
+      "notes": "支持文生图和参考图编辑。按张计费"
+    },
+    {
+      "id": "wan2.7-image-pro",
+      "category": "image",
+      "label": "万相2.7 图像生成 Pro",
+      "endpoint_kind": "dashscope-image",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
+      "capabilities": {"reference_image": true},
+      "defaults": {},
+      "notes": "支持文生图和参考图编辑。按张计费"
+    },
+    {
+      "id": "wan3.0-video",
+      "category": "video",
+      "label": "万相3.0 视频生成",
+      "endpoint_kind": "dashscope-video-async",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
+      "capabilities": {"i2v": true, "i2v_required": false},
+      "defaults": {"resolution": "720P", "duration": 5},
+      "notes": "文生视频 + 可选首帧图（i2v）双模；异步任务（提交→轮询→下载），按秒计费，最贵"
+    },
+    {
+      "id": "happyhorse-1.1-t2v",
+      "category": "video",
+      "label": "HappyHorse1.1 文生视频",
+      "endpoint_kind": "dashscope-video-async",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
+      "capabilities": {"i2v": false},
+      "defaults": {"resolution": "720P", "duration": 5},
+      "notes": "文本驱动；异步任务，按秒计费"
+    },
+    {
+      "id": "happyhorse-1.1-i2v",
+      "category": "video",
+      "label": "HappyHorse1.1 图生视频",
+      "endpoint_kind": "dashscope-video-async",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
+      "capabilities": {"i2v": true, "i2v_required": true},
+      "defaults": {"resolution": "720P", "duration": 5},
+      "notes": "首帧图驱动，首帧必需；异步任务，按秒计费"
+    },
+    {
+      "id": "happyhorse-1.1-r2v",
+      "category": "video",
+      "label": "HappyHorse1.1 参考生视频",
+      "endpoint_kind": "dashscope-video-async",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
+      "capabilities": {"i2v": true, "i2v_required": true},
+      "defaults": {"resolution": "720P", "duration": 5},
+      "notes": "参考图驱动主体一致性，参考图必需；异步任务，按秒计费"
+    },
+    {
+      "id": "qwen-audio-3.0-asr-flash",
+      "category": "asr",
+      "label": "千问音频3.0 语音识别 Flash",
+      "endpoint_kind": "dashscope-asr",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
+      "capabilities": {},
+      "defaults": {},
+      "notes": "音频 dataURI 走 multimodal-generation；paraformer 文件转写需公网 URL，面板不适用"
+    },
+    {
+      "id": "qwen-audio-3.0-tts-plus",
+      "category": "tts",
+      "label": "千问音频3.0 TTS Plus",
+      "endpoint_kind": "dashscope-tts",
+      "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer",
+      "capabilities": {},
+      "defaults": {"format": "mp3", "sample_rate": 22050},
+      "voices": ["longanhuan_v3.6", "longxiaochun_v3.6", "longxiaoxia_v3.6", "longanrou_v3.6"],
+      "notes": "按字符计费（≤600字）；音色 ID 不能跨模型混用，音色列表以实际为准"
+    }
+  ]
+}

@@ -1,0 +1,337 @@
+{
+  "source": "烟雨阁 · 星陨11月最新精简版强度表",
+  "updatedOn": "2026-11-07",
+  "field": "综合强度",
+  "roles": {
+    "H182": {
+      "name": "望月",
+      "tier": "T0",
+      "sourceRow": 1
+    },
+    "H165": {
+      "name": "彼岸花茱莉亚",
+      "tier": "T0",
+      "sourceRow": 2
+    },
+    "H138": {
+      "name": "贝儿",
+      "tier": "T0",
+      "sourceRow": 3
+    },
+    "H196": {
+      "name": "炽烈之心露比",
+      "tier": "T0",
+      "sourceRow": 4
+    },
+    "H119": {
+      "name": "Aoi Hinamori",
+      "tier": "T0",
+      "sourceRow": 5
+    },
+    "H124": {
+      "name": "欧贝恩丝",
+      "tier": "T0",
+      "sourceRow": 6
+    },
+    "H156": {
+      "name": "乌尔德",
+      "tier": "T0",
+      "sourceRow": 7
+    },
+    "H167": {
+      "name": "猫祭",
+      "tier": "T0",
+      "sourceRow": 8
+    },
+    "H612": {
+      "name": "空",
+      "tier": "T0.5",
+      "sourceRow": 9
+    },
+    "H176": {
+      "name": "蜜茶多恩",
+      "tier": "T0.5",
+      "sourceRow": 10
+    },
+    "H171": {
+      "name": "加加琳",
+      "tier": "T0.5",
+      "sourceRow": 11
+    },
+    "H181": {
+      "name": "自信拉娜",
+      "tier": "T0.5",
+      "sourceRow": 12
+    },
+    "H184": {
+      "name": "尤莉",
+      "tier": "T0.5",
+      "sourceRow": 13
+    },
+    "H187": {
+      "name": "绚烂夏花卡洛琳",
+      "tier": "T0.5",
+      "sourceRow": 14
+    },
+    "H160": {
+      "name": "可伊",
+      "tier": "T0.5",
+      "sourceRow": 15
+    },
+    "H192": {
+      "name": "爱恋泡影的玳莲",
+      "tier": "T0.5",
+      "sourceRow": 16
+    },
+    "H606": {
+      "name": "露娜",
+      "tier": "T0.5",
+      "sourceRow": 17
+    },
+    "H133": {
+      "name": "挪亚",
+      "tier": "T0.5",
+      "sourceRow": 18
+    },
+    "H613": {
+      "name": "咲",
+      "tier": "T0.5",
+      "sourceRow": 19
+    },
+    "H173": {
+      "name": "时界巡者Aoi",
+      "tier": "T0.5",
+      "sourceRow": 20
+    },
+    "H170": {
+      "name": "甜蜜美梦安熙恩",
+      "tier": "T0.5",
+      "sourceRow": 21
+    },
+    "H174": {
+      "name": "啦啦队蓓蕾卡",
+      "tier": "T0.5",
+      "sourceRow": 22
+    },
+    "H055": {
+      "name": "异变的使徒",
+      "tier": "T0.5",
+      "sourceRow": 23
+    },
+    "H193": {
+      "name": "沐夏吉赛尔",
+      "tier": "T1",
+      "sourceRow": 24
+    },
+    "H190": {
+      "name": "蜜拉卡",
+      "tier": "T1",
+      "sourceRow": 25
+    },
+    "H185": {
+      "name": "露西芙尔",
+      "tier": "T1",
+      "sourceRow": 26
+    },
+    "H189": {
+      "name": "极速的西尔维纳",
+      "tier": "T1",
+      "sourceRow": 27
+    },
+    "H166": {
+      "name": "紫烟",
+      "tier": "T1",
+      "sourceRow": 28
+    },
+    "H188": {
+      "name": "雪江",
+      "tier": "T1",
+      "sourceRow": 29
+    },
+    "H114": {
+      "name": "奥丽芙",
+      "tier": "T1",
+      "sourceRow": 30
+    },
+    "H137": {
+      "name": "天宫咲夜",
+      "tier": "T1",
+      "sourceRow": 31
+    },
+    "H178": {
+      "name": "喧闹之星哈蒂",
+      "tier": "T1",
+      "sourceRow": 32
+    },
+    "H163": {
+      "name": "归还者璐茜娅",
+      "tier": "T1",
+      "sourceRow": 33
+    },
+    "H153": {
+      "name": "兔女郎爱莉卡",
+      "tier": "T1",
+      "sourceRow": 34
+    },
+    "H148": {
+      "name": "新春的蜜娜",
+      "tier": "T1",
+      "sourceRow": 35
+    },
+    "H134": {
+      "name": "奥柏丝蒂恩",
+      "tier": "T1",
+      "sourceRow": 36
+    },
+    "H050": {
+      "name": "复制体卡洛琳",
+      "tier": "T1",
+      "sourceRow": 37
+    },
+    "H150": {
+      "name": "璀璨誓约的伊娥丝",
+      "tier": "T1",
+      "sourceRow": 38
+    },
+    "H149": {
+      "name": "璀璨誓约的露比",
+      "tier": "T1",
+      "sourceRow": 39
+    },
+    "H121": {
+      "name": "赤鬼伯伯",
+      "tier": "T1",
+      "sourceRow": 40
+    },
+    "H127": {
+      "name": "纳克莎",
+      "tier": "T1",
+      "sourceRow": 41
+    },
+    "H128": {
+      "name": "伊娃",
+      "tier": "T1",
+      "sourceRow": 42
+    },
+    "H168": {
+      "name": "继任者弥卡伊勒",
+      "tier": "T1",
+      "sourceRow": 43
+    },
+    "H053": {
+      "name": "复制体玛蒂尔达",
+      "tier": "T1",
+      "sourceRow": 44
+    },
+    "H183": {
+      "name": "米德",
+      "tier": "T1",
+      "sourceRow": 45
+    },
+    "H112": {
+      "name": "玳莲",
+      "tier": "T1",
+      "sourceRow": 46
+    },
+    "H126": {
+      "name": "盖儿",
+      "tier": "T1",
+      "sourceRow": 47
+    },
+    "H116": {
+      "name": "守护者艾瑞儿",
+      "tier": "T1",
+      "sourceRow": 48
+    },
+    "H172": {
+      "name": "南瓜鬼怪莱拉",
+      "tier": "T1",
+      "sourceRow": 49
+    },
+    "H007": {
+      "name": "艾瑞儿",
+      "tier": "T1",
+      "sourceRow": 50
+    },
+    "H162": {
+      "name": "泳池魅影吉妮兹",
+      "tier": "T1",
+      "sourceRow": 51
+    },
+    "H142": {
+      "name": "HongKongDoll",
+      "tier": "T1",
+      "sourceRow": 52
+    },
+    "H186": {
+      "name": "小恶魔洛蒂",
+      "tier": "T1.5",
+      "sourceRow": 53
+    },
+    "H180": {
+      "name": "烈酒赤兔芭索萝",
+      "tier": "T1.5",
+      "sourceRow": 54
+    },
+    "H143": {
+      "name": "彩伽",
+      "tier": "T1.5",
+      "sourceRow": 55
+    },
+    "H062": {
+      "name": "复制体乔依丝",
+      "tier": "T1.5",
+      "sourceRow": 56
+    },
+    "H009": {
+      "name": "菈法瑞",
+      "tier": "T1.5",
+      "sourceRow": 57
+    },
+    "H152": {
+      "name": "夏日的珮忒菈",
+      "tier": "T1.5",
+      "sourceRow": 58
+    },
+    "H125": {
+      "name": "光明女神玳莲",
+      "tier": "T1.5",
+      "sourceRow": 59
+    },
+    "H059": {
+      "name": "复制体迪尔德丽",
+      "tier": "T1.5",
+      "sourceRow": 60
+    },
+    "H115": {
+      "name": "绝望的夏妮",
+      "tier": "T1.5",
+      "sourceRow": 61
+    },
+    "H023": {
+      "name": "异变的奥普怀妮",
+      "tier": "T1.5",
+      "sourceRow": 62
+    },
+    "H015": {
+      "name": "多恩",
+      "tier": "T1.5",
+      "sourceRow": 63
+    },
+    "H118": {
+      "name": "安泰西亚",
+      "tier": "T1.5",
+      "sourceRow": 64
+    },
+    "H146": {
+      "name": "圣诞的蜜拉贝儿",
+      "tier": "T1.5",
+      "sourceRow": 65
+    },
+    "H179": {
+      "name": "重装助手翠丝特",
+      "tier": "T1.5",
+      "sourceRow": 66
+    }
+  }
+}

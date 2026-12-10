@@ -40,22 +40,48 @@ _MEDIA_PROBE_BODIES = {
     "TTS_MODEL": {"input": {"text": ""}},
 }
 
+# 模型广场（webui/model_plaza.py）按目录 endpoint_kind 探测：api_base 同样是
+# 完整原生端点 URL，空输入零计费。video-synthesis 必须带异步头，否则平台按
+# 同步语义拒绝——空 input 在任务创建前就被 400 挡下，不会产生计费任务。
+_KIND_PROBES = {
+    "dashscope-image": ({"input": {"messages": []}}, {}),
+    "dashscope-asr": ({"input": {"messages": []}}, {}),
+    "dashscope-tts": ({"input": {"text": ""}}, {}),
+    "dashscope-video-async": ({"input": {}}, {"X-DashScope-Async": "enable"}),
+}
+
 PROBE_TIMEOUT = 15.0
 PROBE_MAX_TOKENS = 8
 
 
-async def _post(url: str, headers: dict, payload: dict, timeout: float,
-                grade) -> dict:
+def chat_message(response: httpx.Response) -> dict | None:
+    """Read the first assistant message from a chat completions response."""
+    try:
+        message = response.json()["choices"][0]["message"]
+    except (ValueError, KeyError, TypeError, IndexError, RecursionError):
+        return None
+    if not isinstance(message, dict) or message.get("role") != "assistant" or "content" not in message:
+        return None
+    return message if message["content"] is None or isinstance(message["content"], str) else None
+
+
+async def _post(url: str, headers: dict, payload: dict, timeout: float, grade,
+                *, client: httpx.AsyncClient | None = None, require_chat_response: bool = False) -> dict:
     """POST once and pass (status_code, body_text, elapsed_ms) to ``grade``.
 
     Shared transport + exception ladder for both probe flavors; never raises.
     """
     started = time.monotonic()
     try:
-        async with httpx.AsyncClient() as client:
-            resp = await client.post(url, headers=headers, json=payload,
-                                     timeout=timeout)
+        if client is None:
+            async with httpx.AsyncClient() as default_client:
+                resp = await default_client.post(url, headers=headers, json=payload, timeout=timeout)
+        else:
+            resp = await client.post(url, headers=headers, json=payload, timeout=timeout)
         elapsed = int((time.monotonic() - started) * 1000)
+        if require_chat_response and resp.status_code == 200 and chat_message(resp) is None:
+            return {"ok": False, "status": "invalid_response", "elapsed_ms": elapsed,
+                    "detail": "API 没有返回有效的对话响应"}
         return grade(resp.status_code, resp.text[:200].replace("\n", " "),
                      elapsed)
     except (httpx.ConnectError, httpx.ConnectTimeout) as e:
@@ -72,18 +98,54 @@ async def _post(url: str, headers: dict, payload: dict, timeout: float,
                 "detail": f"探测异常: {type(e).__name__}: {e}"}
 
 
+def _grade_media(code, body, elapsed):
+    """Zero-cost media-endpoint verdict ladder (shared by section/kind dispatch)."""
+    if code in (401, 403):
+        return {"ok": False, "status": "auth_failed",
+                "elapsed_ms": elapsed,
+                "detail": f"API Key 无效或权限不足 (HTTP {code})"}
+    if code == 404:
+        return {"ok": False, "status": "bad_path",
+                "elapsed_ms": elapsed,
+                "detail": "端点 URL 不存在，请检查 api_base 是否为完整"
+                          f"端点地址 (HTTP 404): {body}"}
+    if code in (400, 422, 429):
+        # Auth passed, the deliberately-empty input got rejected
+        # before any generation → credentials + endpoint proven,
+        # nothing billed.
+        return {"ok": True, "status": "ok_with_warning",
+                "elapsed_ms": elapsed,
+                "detail": f"凭据与端点有效（空参数探测被平台拒绝 "
+                          f"HTTP {code}，未产生生成调用/计费）"}
+    if code == 200:
+        return {"ok": True, "status": "ok", "elapsed_ms": elapsed,
+                "detail": "连接成功（探测请求被接受，未下载产物）"}
+    return {"ok": False, "status": "rejected", "elapsed_ms": elapsed,
+            "detail": f"API 拒绝了请求 (HTTP {code}): {body}"}
+
+
 async def probe_model(api_key: str, api_base: str, model: str,
-                      *, section: str = "", timeout: float = PROBE_TIMEOUT) -> dict:
+                      *, section: str = "", timeout: float = PROBE_TIMEOUT,
+                      client: httpx.AsyncClient | None = None,
+                      chat_parameters: dict | None = None, require_chat_response: bool = False,
+                      endpoint_kind: str = "") -> dict:
     """Probe one model section. Never raises.
 
     Dispatches by section: chat models → ``{api_base}/chat/completions``
     with a minimal message; media sections (MEDIA_SECTIONS) → api_base
     verbatim with an empty-input body (zero billable generation).
 
+    ``endpoint_kind`` (模型广场目录) takes precedence over section dispatch:
+    a known _KIND_PROBES kind → api_base verbatim + that kind's empty body;
+    "openai-chat" / unknown → the normal chat branch.
+
+    A supplied client and provider-specific chat parameters let the public
+    Playground use the same probe and opt into chat response validation.
+
     Returns ``{"ok": bool, "status": str, "elapsed_ms": int, "detail": str}``
     where status is one of:
       ok | ok_with_warning | auth_failed | unreachable | bad_path |
-      rejected | missing_config
+      rejected | missing_config | invalid_response
     """
     api_key = (api_key or "").strip()
     api_base = (api_base or "").strip()
@@ -100,44 +162,26 @@ async def probe_model(api_key: str, api_base: str, model: str,
     headers = {"Authorization": f"Bearer {api_key}",
                "Content-Type": "application/json"}
 
+    if endpoint_kind in _KIND_PROBES:
+        # 模型广场目录条目：api_base 即完整端点 URL，零成本空输入探测。
+        body, extra_headers = _KIND_PROBES[endpoint_kind]
+        return await _post(api_base, {**headers, **extra_headers},
+                           {"model": model, **body}, timeout, _grade_media,
+                           client=client)
+
     if section in MEDIA_SECTIONS:
         # api_base IS the full endpoint URL (lib/media_gen.py POSTs to it
         # verbatim) — never append /chat/completions here.
         url = api_base
         payload = {"model": model, **_MEDIA_PROBE_BODIES[section]}
-
-        def grade(code, body, elapsed):
-            if code in (401, 403):
-                return {"ok": False, "status": "auth_failed",
-                        "elapsed_ms": elapsed,
-                        "detail": f"API Key 无效或权限不足 (HTTP {code})"}
-            if code == 404:
-                return {"ok": False, "status": "bad_path",
-                        "elapsed_ms": elapsed,
-                        "detail": "端点 URL 不存在，请检查 api_base 是否为完整"
-                                  f"端点地址 (HTTP 404): {body}"}
-            if code in (400, 422, 429):
-                # Auth passed, the deliberately-empty input got rejected
-                # before any generation → credentials + endpoint proven,
-                # nothing billed.
-                return {"ok": True, "status": "ok_with_warning",
-                        "elapsed_ms": elapsed,
-                        "detail": f"凭据与端点有效（空参数探测被平台拒绝 "
-                                  f"HTTP {code}，未产生生成调用/计费）"}
-            if code == 200:
-                return {"ok": True, "status": "ok", "elapsed_ms": elapsed,
-                        "detail": "连接成功（探测请求被接受，未下载产物）"}
-            return {"ok": False, "status": "rejected", "elapsed_ms": elapsed,
-                    "detail": f"API 拒绝了请求 (HTTP {code}): {body}"}
-
-        return await _post(url, headers, payload, timeout, grade)
+        return await _post(url, headers, payload, timeout, _grade_media, client=client)
 
     url = f"{api_base}/chat/completions"  # same join as deepseek_client.py
     payload = {
         "model": model,
         "messages": [{"role": "user", "content": "Hi"}],
-        "max_tokens": PROBE_MAX_TOKENS,
         "stream": False,
+        **(chat_parameters if chat_parameters is not None else {"max_tokens": PROBE_MAX_TOKENS}),
     }
 
     def grade_chat(code, body, elapsed):
@@ -158,7 +202,8 @@ async def probe_model(api_key: str, api_base: str, model: str,
         return {"ok": False, "status": "rejected", "elapsed_ms": elapsed,
                 "detail": f"API 拒绝了请求 (HTTP {code}): {body}"}
 
-    return await _post(url, headers, payload, timeout, grade_chat)
+    return await _post(url, headers, payload, timeout, grade_chat, client=client,
+                       require_chat_response=require_chat_response)
 
 
 def section_needs_probe(new_section: dict, old_section: dict) -> bool:

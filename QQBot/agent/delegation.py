@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, List, Optional, Set
 # recall_asset: 找回影音记忆（P5，§8.2）——检索 asset_memory 文本卡并重发
 #   二进制（或让角色凭文本描述已淡去的原件）。同为角色面专属。
 SOCIAL_TOOLS: frozenset = frozenset(
-    {"delegate_task", "give_gift", "create_image", "send_voice", "recall_asset", "send_sticker", "fetch_image", "discover_images"}
+    {"delegate_task", "give_gift", "create_image", "send_voice", "recall_asset", "send_sticker", "search_images", "fetch_image", "discover_images", "recall_conversation_event"}
 )
 
 DEFAULT_TASK_TIMEOUT = 240.0
@@ -74,7 +74,7 @@ async def run_delegated_task(
     - 单层嵌套：任务面内再调 delegate_task 会被硬拒绝；
     - 中立人格：任务面 L2 = assistant（全局共享缓存前缀）；
     - 上下文隔离：persist=False —— 不读 RP 历史、不写用户会话、不触发画像抽取；
-    - 权限收敛：allowed = 用户角色工具集 − delegate_task − 群禁用工具；
+    - 权限收敛：角色权限与群聊上下文共同决定可用工具，排除 delegate_task 和禁用工具；
     - contextvars 恢复：persona/bond/fold 在 finally 中还原，外层角色面
       循环不受污染。
     """
@@ -93,11 +93,14 @@ async def run_delegated_task(
     from .group_runtime import current_group_run
     from .context import _current_user_role
     from .permissions import UserRole
-    role = (UserRole(_current_user_role.get()) if current_group_run.get() is not None
+    group_run = current_group_run.get()
+    role = (UserRole(_current_user_role.get()) if group_run is not None
             else perm_manager.get_role(user_id))
     allowed: Set[str] = set(perm_manager.get_allowed_tools(role)) - {"delegate_task"}
-    if current_group_run.get() is not None:
-        allowed.update({"story_search","group_media"})
+    if group_run is not None:
+        from .shared_cards import TOOL as SHARED_CARD_TOOL
+        allowed.update({"story_search", "group_media", "web_fetch", SHARED_CARD_TOOL})
+        allowed.intersection_update(group_run.tools)
     if disabled_tools:
         allowed -= set(disabled_tools)
     # Story KB tools follow the *originating* persona, not the task plane's
@@ -106,7 +109,7 @@ async def run_delegated_task(
     from lib.story_router import current_story_scope, active
     # The source scope is inherited unchanged while task-plane persona becomes assistant.
     # Group JSON publications remain guarded by GroupRun and their own scope registry.
-    if current_group_run.get() is None and not active(current_story_scope.get()):
+    if group_run is None and not active(current_story_scope.get()):
         allowed.discard("story_search")
 
     origin = _current_task_persona.get() or _current_personality.get()
@@ -176,6 +179,10 @@ async def revoice_task_result(
     """
     from lib.plane_policy import strip_worker_identity
     response = strip_worker_identity(response, user_request)
+    if response.startswith(_LLM_ERROR_PREFIXES + (
+        "[Error]", "[Permission]", "当前输入、工具或必要上下文过长", "工具历史缺少对应调用",
+    )):
+        return response
     opening: Optional[str] = None
     if use_llm and client is not None and persona_content:
         try:

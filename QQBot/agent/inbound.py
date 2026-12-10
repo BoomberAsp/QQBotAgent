@@ -22,9 +22,17 @@ otherwise re-run on every call).
 """
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+
+
+# The official route may supply either generation of encoded member tags.
+QQ_MEMBER_MENTION = re.compile(
+    r'<@!?(?!all>)([\w.-]+)>|<qqbot-at-user\s+id="([\w.-]+)"\s*/>',
+    re.ASCII | re.IGNORECASE,
+)
 
 
 @dataclass
@@ -37,6 +45,7 @@ class Attachment:
     error: str = ""               # download failure reason ("" on success)
     quoted: bool = False          # came from the *quoted* message rather than
                                   # this turn's upload (official: msg_elements)
+    explicit_quote: bool = False      # attachment belongs to the exact referenced message
 
     def __post_init__(self) -> None:
         if not self.name and self.path:
@@ -75,6 +84,38 @@ class InboundMessage:
     raw: Any = None                   # original event (escape hatch)
 
     attachment_kinds: tuple[str, ...] = ()
+    reply_message_id: str = ""
+    image_batch_started_bare: bool = False
+    reply_author_id: str = ""
+    has_image_quote: bool = False
+    is_sticker: bool = False
+    explicit_mention: bool | None = None
+    other_mentions: tuple[str, ...] = ()  # display names, empty when QQ only identifies the target
+    sender_name: str = ""
+    sender_avatar: str = ""
+    mentioned_ids: tuple[str, ...] = ()
+    mentioned_names: tuple[tuple[str, str], ...] = ()
+    shared_card: object | None = None
+    quoted_card: object | None = None
+    card_message_refs: tuple[str, ...] = ()
+    card_quote_refs: tuple[str, ...] = ()
+    card_preview_ref: str = ""
+    full_group_event: bool = False
+
+    @property
+    def addressed_elsewhere(self) -> bool:
+        explicit = self.mentioned if self.explicit_mention is None else self.explicit_mention
+        return bool(self.other_mentions) and not (explicit or self.reply_to_bot)
+
+    def mention_summary(self) -> str:
+        if not self.other_mentions:
+            return ""
+        names = [" ".join(name.split())[:40] for name in self.other_mentions[:5]]
+        targets = "、".join(f"「{name}」" if name else "昵称未知的成员" for name in names)
+        if len(self.other_mentions) > len(names):
+            targets += f"等共 {len(self.other_mentions)} 位成员"
+        return f"[此消息 @ 了其他群成员：{targets}]"
+
     def media_summary(self):
         kinds=self.attachment_kinds or tuple(a.kind for a in self.attachments)
         labels={'image':'图片','voice':'语音','video':'视频','file':'文件','face':'表情','other':'非文本消息'}

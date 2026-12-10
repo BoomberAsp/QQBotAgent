@@ -1,0 +1,198 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="row">
+  <h2 class="card-title" style="margin:0">模型广场</h2>
+  <span class="spacer"></span>
+  <span class="pill badge-warn">百炼 token plan · 全能力直连</span>
+</div>
+
+<div class="card">
+  <div class="row" style="gap:12px;flex-wrap:wrap">
+    <span id="pz-key-status" class="pill">未设置 key</span>
+    <label class="field" style="width:auto;margin:0"><span>API key（仅存面板内存，重启即清，不写回 bot 配置）</span>
+      <input id="pz-key-input" type="password" style="min-width:300px" placeholder="sk-…" autocomplete="off"></label>
+    <button class="btn btn-sm btn-primary" id="pz-key-save">保存并校验</button>
+    <button class="btn btn-sm" id="pz-key-config">从配置读取</button>
+    <button class="btn btn-sm btn-ghost" id="pz-key-clear">清除</button>
+  </div>
+  <p class="muted" style="margin:8px 0 0" id="pz-key-msg">
+    校验走零成本探测（chat max_tokens=8 / 媒体端点空输入），不产生生成计费。
+    图像按张、视频按秒、TTS 按字符计费 —— 生成按钮旁均有提示。
+  </p>
+</div>
+
+<div class="tab-bar" id="pz-tabs">
+  <button class="tab active" data-tab="chat">对话</button>
+  <button class="tab" data-tab="image">图像生成</button>
+  <button class="tab" data-tab="video">视频生成</button>
+  <button class="tab" data-tab="asr">语音识别</button>
+  <button class="tab" data-tab="tts">语音合成</button>
+  <button class="tab" data-tab="models">模型管理</button>
+</div>
+
+<!-- ── 对话 ── -->
+<div class="card pz-pane" id="pane-chat">
+  <div class="row" style="gap:10px;flex-wrap:wrap">
+    <span class="muted">类别</span>
+    <span id="pz-chat-cats" class="row" style="gap:6px"></span>
+    <span class="spacer"></span>
+    <label class="field" style="width:auto;margin:0"><span>模型</span>
+      <select id="pz-chat-model" style="min-width:240px"></select></label>
+    <label class="field" style="width:auto;margin:0"><span>max_tokens</span>
+      <input id="pz-chat-maxtok" type="number" style="width:90px"></label>
+    <label class="field" style="width:auto;margin:0"><span>temperature</span>
+      <input id="pz-chat-temp" type="number" step="0.1" style="width:80px"></label>
+  </div>
+  <div class="row" style="gap:10px;margin-top:8px;flex-wrap:wrap">
+    <label class="field" style="flex:1;margin:0"><span>system 提示词（可选）</span>
+      <input id="pz-chat-system" placeholder="留空则不注入 system 消息"></label>
+    <label class="field" style="width:auto;margin:0"><span>附图（视觉模型，≤4张）</span>
+      <input id="pz-chat-img" type="file" accept=".png,.jpg,.jpeg,.gif,.webp" multiple></label>
+    <button class="btn btn-sm btn-ghost" id="pz-chat-clear">清空对话</button>
+  </div>
+  <div id="pz-chat-imgs" class="row" style="gap:6px;margin-top:6px"></div>
+  <div id="pz-chat-log" class="log-box" style="height:44vh;overflow-y:auto;margin-top:10px"></div>
+  <div class="row" style="margin-top:10px;align-items:flex-end">
+    <textarea id="pz-chat-input" class="code-editor" rows="3" style="flex:1"
+              placeholder="输入消息，Ctrl+Enter 发送…"></textarea>
+    <button class="btn btn-primary" id="pz-chat-send" style="height:42px">发送</button>
+  </div>
+  <p class="muted" style="margin:8px 0 0" id="pz-chat-status"></p>
+</div>
+
+<!-- ── 图像生成 ── -->
+<div class="card pz-pane" id="pane-image" style="display:none">
+  <div class="row" style="gap:10px;flex-wrap:wrap">
+    <label class="field" style="width:auto;margin:0"><span>模型</span>
+      <select id="pz-img-model" style="min-width:240px"></select></label>
+    <label class="field" style="width:auto;margin:0"><span>尺寸（可选，如 1328*1328）</span>
+      <input id="pz-img-size" style="width:150px" placeholder="默认"></label>
+    <label class="field" style="width:auto;margin:0"><span>参考图（可选，图像编辑）</span>
+      <input id="pz-img-ref" type="file" accept=".png,.jpg,.jpeg,.gif,.webp"></label>
+  </div>
+  <label class="field"><span>prompt</span>
+    <textarea id="pz-img-prompt" class="code-editor" rows="3" placeholder="描述要生成的画面…"></textarea></label>
+  <label class="field"><span>negative prompt（可选）</span>
+    <input id="pz-img-neg" placeholder="不希望出现的元素"></label>
+  <div class="row">
+    <button class="btn btn-primary" id="pz-img-go">生成图像</button>
+    <span class="pill badge-warn">按张计费</span>
+    <span class="muted" id="pz-img-status"></span>
+  </div>
+  <div id="pz-img-result" style="margin-top:10px"></div>
+</div>
+
+<!-- ── 视频生成 ── -->
+<div class="card pz-pane" id="pane-video" style="display:none">
+  <div class="row" style="gap:10px;flex-wrap:wrap">
+    <label class="field" style="width:auto;margin:0"><span>模型</span>
+      <select id="pz-vid-model" style="min-width:240px"></select></label>
+    <label class="field" style="width:auto;margin:0"><span>分辨率</span>
+      <select id="pz-vid-res"><option>480P</option><option selected>720P</option><option>1080P</option></select></label>
+    <label class="field" style="width:auto;margin:0"><span>时长（秒）</span>
+      <input id="pz-vid-dur" type="number" value="5" style="width:80px"></label>
+    <label class="field" style="width:auto;margin:0"><span id="pz-vid-frame-label">首帧图</span>
+      <input id="pz-vid-frame" type="file" accept=".png,.jpg,.jpeg,.webp"></label>
+  </div>
+  <label class="field"><span>prompt</span>
+    <textarea id="pz-vid-prompt" class="code-editor" rows="3" placeholder="描述视频内容/运动…"></textarea></label>
+  <div class="row">
+    <button class="btn btn-primary" id="pz-vid-go">生成视频</button>
+    <span class="pill badge-err">按秒计费 · 最贵 · 异步任务约数分钟</span>
+    <span class="muted" id="pz-vid-status"></span>
+  </div>
+  <div id="pz-vid-result" style="margin-top:10px"></div>
+  <p class="muted" style="margin:8px 0 0">任务在面板内存中跟踪（2s 轮询）；面板重启会丢失进行中的任务。产物 1 小时后自动清扫，请及时下载。</p>
+</div>
+
+<!-- ── 语音识别 ── -->
+<div class="card pz-pane" id="pane-asr" style="display:none">
+  <div class="row" style="gap:10px;flex-wrap:wrap">
+    <label class="field" style="width:auto;margin:0"><span>模型</span>
+      <select id="pz-asr-model" style="min-width:240px"></select></label>
+    <label class="field" style="width:auto;margin:0"><span>音频文件（wav/mp3/m4a/ogg/amr，≤10MB）</span>
+      <input id="pz-asr-file" type="file" accept=".wav,.mp3,.m4a,.ogg,.amr"></label>
+  </div>
+  <label class="field"><span>识别上下文（可选）</span>
+    <input id="pz-asr-prompt" placeholder="例如人名、地名或专有名词"></label>
+  <div class="row">
+    <button class="btn btn-primary" id="pz-asr-go">识别</button>
+    <span class="muted" id="pz-asr-status"></span>
+  </div>
+  <pre id="pz-asr-out" class="log-box" style="margin-top:10px;white-space:pre-wrap;min-height:60px"></pre>
+  <p class="muted" style="margin:8px 0 0">音频经 ffmpeg 转 16kHz 单声道 WAV 后以 dataURI 直传。paraformer 录音文件转写需要公网可达的文件 URL，本面板（127.0.0.1）不适用，故目录不提供。</p>
+</div>
+
+<!-- ── 语音合成 ── -->
+<div class="card pz-pane" id="pane-tts" style="display:none">
+  <div class="row" style="gap:10px;flex-wrap:wrap">
+    <label class="field" style="width:auto;margin:0"><span>模型</span>
+      <select id="pz-tts-model" style="min-width:240px"></select></label>
+    <label class="field" style="width:auto;margin:0"><span>音色</span>
+      <select id="pz-tts-voice" style="min-width:180px"></select></label>
+    <label class="field" style="width:auto;margin:0"><span>自定义音色 ID（优先）</span>
+      <input id="pz-tts-voice-custom" style="width:170px" placeholder="如复刻 voice_id"></label>
+    <button class="btn btn-sm" id="pz-tts-voices-cfg" style="align-self:flex-end">从配置读取音色</button>
+    <label class="field" style="width:auto;margin:0"><span>格式</span>
+      <select id="pz-tts-fmt"><option>mp3</option><option>wav</option></select></label>
+    <label class="field" style="width:auto;margin:0"><span>采样率</span>
+      <select id="pz-tts-rate"><option>22050</option><option>16000</option><option>24000</option><option>44100</option><option>48000</option></select></label>
+  </div>
+  <label class="field"><span>文本（≤600 字）</span>
+    <textarea id="pz-tts-text" class="code-editor" rows="3" placeholder="要合成的文本…"></textarea></label>
+  <div class="row">
+    <button class="btn btn-primary" id="pz-tts-go">合成语音</button>
+    <span class="pill badge-warn">按字符计费</span>
+    <span class="muted" id="pz-tts-count">0 / 600</span>
+    <span class="muted" id="pz-tts-status"></span>
+  </div>
+  <div id="pz-tts-result" style="margin-top:10px"></div>
+</div>
+
+<!-- ── 模型管理 ── -->
+<div class="card pz-pane" id="pane-models" style="display:none">
+  <div class="row">
+    <h2 class="card-title" style="margin:0">模型目录</h2>
+    <span class="spacer"></span>
+    <button class="btn btn-sm btn-primary" id="pz-model-add">添加模型</button>
+  </div>
+  <p class="muted" style="margin:6px 0 10px">内置目录 ID 为预置示例（可能随套餐/平台更名），请对照百炼控制台修正。修改写入 data/plaza_models.json，不改动仓库内置目录。「验证」用该模型自身端点做零成本探测。</p>
+  <table class="data-table">
+    <thead><tr><th>ID</th><th>类别</th><th>端点类型</th><th>来源</th><th>备注</th><th>操作</th></tr></thead>
+    <tbody id="pz-models-body"></tbody>
+  </table>
+
+  <div id="pz-model-editor" style="display:none;margin-top:14px;border-top:1px solid var(--border);padding-top:12px">
+    <h2 class="card-title" id="pz-m-title">添加模型</h2>
+    <div class="row" style="gap:10px;flex-wrap:wrap">
+      <label class="field" style="width:auto"><span>模型 ID</span><input id="pz-m-id" style="width:220px"></label>
+      <label class="field" style="width:auto"><span>类别</span><select id="pz-m-category"></select></label>
+      <label class="field" style="width:auto"><span>端点类型</span><select id="pz-m-kind"></select></label>
+      <label class="field" style="width:auto"><span>显示名</span><input id="pz-m-label" style="width:180px"></label>
+    </div>
+    <label class="field"><span>api_base（openai-chat 填 …/compatible-mode/v1；native 端点填完整 URL）</span>
+      <input id="pz-m-base"></label>
+    <div class="row" style="gap:14px;flex-wrap:wrap">
+      <label class="row" style="gap:4px"><input type="checkbox" id="pz-m-cap-vision"> vision</label>
+      <label class="row" style="gap:4px"><input type="checkbox" id="pz-m-cap-streaming"> streaming</label>
+      <label class="row" style="gap:4px"><input type="checkbox" id="pz-m-cap-reasoning"> reasoning</label>
+      <label class="row" style="gap:4px"><input type="checkbox" id="pz-m-cap-reference_image"> reference_image</label>
+      <label class="row" style="gap:4px" title="接受首帧图（可选，文生+图生双模如 wan3.0-video）"><input type="checkbox" id="pz-m-cap-i2v"> i2v</label>
+      <label class="row" style="gap:4px" title="首帧图必需（纯图生视频）；需先勾选 i2v"><input type="checkbox" id="pz-m-cap-i2v_required"> i2v_required</label>
+      <label class="field" style="width:auto;margin:0"><span>默认 max_tokens</span><input id="pz-m-maxtok" type="number" style="width:100px"></label>
+      <label class="field" style="width:auto;margin:0"><span>默认 temperature</span><input id="pz-m-temp" type="number" step="0.1" style="width:90px"></label>
+    </div>
+    <label class="field"><span>音色列表（TTS，逗号分隔）</span><input id="pz-m-voices"></label>
+    <label class="field"><span>备注</span><input id="pz-m-notes"></label>
+    <div class="row">
+      <button class="btn btn-primary btn-sm" id="pz-m-save">保存</button>
+      <button class="btn btn-ghost btn-sm" id="pz-m-cancel">取消</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/model_plaza.js"></script>
+{% endblock %}

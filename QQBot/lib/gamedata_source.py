@@ -108,7 +108,10 @@ class GameData:
         self.role_grants: dict[str, dict] = {}
         self.roles: dict[str, dict] = {}
         self.bonds: dict[str, dict] = {}
+        self.artifacts: dict[str, dict] = {}
         self.locale: dict[str, dict[str, str]] = {}
+        self.character_effects: dict = {}
+        self.artifact_effects: dict = {}
         self.manifest: dict = {}
         self._alias: dict[str, str] = {}
         self._role_alias: dict[str, str] = {}
@@ -136,6 +139,22 @@ class GameData:
         self.role_grants = self._read("role_grants.json") or {}
         self.roles = (self._read("roles.json") or {}).get("roles") or {}
         self.bonds = (self._read("bonds.json") or {}).get("bonds") or {}
+        self.artifacts = (self._read("artifacts.json") or {}).get("artifacts") or {}
+        effects = self._read("character_effects.json")
+        build = self.manifest.get("game_build")
+        if (isinstance(effects, dict) and effects.get("schema") in (1, 2)
+                and isinstance(effects.get("game_build"), str) and effects["game_build"]
+                and (not build or effects["game_build"] == build)
+                and isinstance(effects.get("roles"), dict) and isinstance(effects.get("records"), list)
+                and (effects["schema"] == 1 or isinstance(effects.get("statuses"), dict))):
+            self.character_effects = effects
+        effects = self._read("artifact_effects.json")
+        if (isinstance(effects, dict) and effects.get("schema") == 2
+                and isinstance(effects.get("game_build"), str) and effects["game_build"]
+                and (not build or effects["game_build"] == build)
+                and isinstance(effects.get("artifacts"), dict) and isinstance(effects.get("records"), list)
+                and isinstance(effects.get("statuses"), dict)):
+            self.artifact_effects = effects
 
         for code in ("en", "zh_hans", "zh_hant"):
             table = self._read(os.path.join("locale", "slim", f"{code}.json"))
@@ -221,8 +240,20 @@ class GameData:
         return sorted({g["id"] for g in (self.role_grants_of(role_code).get("grants") or [])})
 
     def pre_grants(self, role_code: str) -> list[str]:
-        """早于乱速即应可见的状态（blocking 候选）。"""
-        return self.role_grants_of(role_code).get("pre_grants") or []
+        """返回乱速前必定附加、可用于校验截图的状态。"""
+        role_grants = self.role_grants_of(role_code)
+        guaranteed = {
+            grant["id"]
+            for grant in role_grants.get("grants") or []
+            if grant.get("entry")
+            and grant.get("phase") == "pre"
+            and not grant.get("advisory")
+            and "rate" in grant
+            and grant["rate"] in (None, 1.0)
+            and not (grant.get("condition") or grant.get("conditions"))
+        }
+        # 已发布产物的 pre_grants 只记录时序，其中仍可能包含概率状态。
+        return [state for state in role_grants.get("pre_grants") or [] if state in guaranteed]
 
     def advisory_grants(self, role_code: str) -> list[str]:
         """时序/养成相关的进战状态（不能用于判 pre 无效）。"""
@@ -460,16 +491,21 @@ _SOURCE_STAMP: dict = {"stamp": None}
 
 
 def _source_stamp() -> tuple:
-    """产物版本指纹（manifest.json 的 mtime + size）。"""
-    try:
-        st = os.stat(os.path.join(os.path.abspath(default_dir()), "manifest.json"))
-        return (st.st_mtime, st.st_size)
-    except OSError:
-        return (None, None)
+    """产物版本指纹，支持独立发布的角色和羁绊效果索引。"""
+    directory = os.path.abspath(default_dir())
+    stamp = [directory]
+    for filename in ("manifest.json", "character_effects.json", "artifact_effects.json",
+                     "roles.json", "skills.json", "artifacts.json"):
+        try:
+            st = os.stat(os.path.join(directory, filename))
+            stamp.append((st.st_ino, st.st_mtime_ns, st.st_size))
+        except OSError:
+            stamp.append(None)
+    return tuple(stamp)
 
 
 def get_source(refresh: bool = False) -> GameData:
-    """进程级单例；``manifest.json`` 变了就自动重建（上传后无需重启）。
+    """进程级单例，清单或效果索引更新后自动重建。
 
     产物缺失时返回 ``available=False`` 的空源（不抛异常）。
     """

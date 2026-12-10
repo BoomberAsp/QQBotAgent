@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "revision": "erolabs-2026-12-09",
+  "coverage": {
+    "erolabs": {
+      "covers_from": "2026-12-09T18:39:07+08:00",
+      "recheck_after": "2026-12-10T17:00:00+08:00"
+    }
+  },
+  "events": {
+    "BranchH198": {
+      "name": "伪装正义的利刃",
+      "aliases": [
+        "偽裝正義的利刃",
+        "Edge of Hollow Justice"
+      ],
+      "runs": [
+        {
+          "channel": "erolabs",
+          "edition": "debut",
+          "date": "2026-12-09",
+          "available_after": "2026-12-09T17:00:00+08:00",
+          "open_verified_until": "2026-12-10T17:00:00+08:00",
+          "precision": "after_scheduled_maintenance",
+          "source_url": "https://game.ero-labs.com/news_list.html",
+          "text_revision": "fa081424d105970c695762bdf5053145"
+        }
+      ]
+    },
+    "BranchH118": {
+      "name": "来自樱境的夏日物语",
+      "aliases": [
+        "來自櫻境的夏日物語",
+        "樱境联动",
+        "櫻境聯動",
+        "A Summertime Cherry Tale",
+        "夏日樱桃物语"
+      ],
+      "wiki_pages": [
+        "Event Story/A Summertime Cherry Tale (Anastasia)",
+        "Event Story/A Summertime Cherry Tale (Drizella)"
+      ],
+      "runs": [
+        {
+          "channel": "erolabs",
+          "edition": "debut",
+          "date": "2024-06-12",
+          "available_after": "2024-06-13T00:00:00+08:00",
+          "precision": "day",
+          "source_url": "https://news.gamebase.com.tw/news/detail/99424270",
+          "wiki_pages": [
+            "Event Story/A Summertime Cherry Tale (Anastasia)",
+            "Event Story/A Summertime Cherry Tale (Drizella)"
+          ]
+        }
+      ]
+    }
+  }
+}

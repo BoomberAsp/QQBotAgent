@@ -33,12 +33,13 @@ from pathlib import Path
 import httpx
 
 from nonebot.adapters.onebot.v11 import (
-    ActionFailed, Bot, GroupMessageEvent, MessageEvent, MessageSegment,
+    ActionFailed, Bot, GroupMessageEvent, Message, MessageEvent, MessageSegment,
 )
 
 from agent.context import _current_user_workspace
 from agent.inbound import Attachment, InboundMessage
 from agent.outbound import OutAudio, OutImage, SendFailed
+from agent import shared_cards
 from agent.turn import _AGENT_DIR, _recent_files
 from tools.builtin_tools import _ensure_workspace_dirs
 
@@ -84,13 +85,49 @@ class OneBotSender:
         except ActionFailed as e:
             raise SendFailed(str(e), info=getattr(e, "info", None)) from e
 
+    async def send_group_reply_text(self, text: str, *, mention_user: str | None = None) -> str:
+        return await self._send_group_reply(MessageSegment.text(text), mention_user)
+
+    @staticmethod
+    def _image_segment(img: OutImage) -> MessageSegment:
+        source = img.data if img.data is not None else Path(img.path) if img.path else img.url
+        if source is None:
+            raise ValueError(f"OutImage has no image source (label={img.label!r})")
+        return MessageSegment.image(source)
+
+    async def send_group_reply_image(self, img: OutImage, *, mention_user: str | None = None) -> str:
+        try:
+            segment = self._image_segment(img)
+        except (TypeError, ValueError, OSError):
+            return "failed"
+        return await self._send_group_reply(segment, mention_user)
+
+    async def _send_group_reply(self, segment: Message | MessageSegment, mention_user: str | None) -> str:
+        self.last_group_reply_refs = ()
+        try:
+            message = (MessageSegment.at(int(mention_user)) + MessageSegment.text(" ") + segment
+                       if mention_user else segment)
+        except (TypeError, ValueError):
+            return "failed"
+        try:
+            result = await self._matcher.send(message)
+            if isinstance(result, dict):
+                self.last_group_reply_refs = shared_cards.references(result.get("message_id"))
+            return "sent"
+        except ActionFailed:
+            return "failed"
+        except Exception:
+            return "uncertain"
+
+    async def send_images_confirmed(self, images: list[OutImage], *, mention_user: str | None = None) -> str:
+        try:
+            message = Message([self._image_segment(img) for img in images])
+        except (TypeError, ValueError, OSError):
+            return "failed"
+        return await self._send_group_reply(message, mention_user)
+
     async def send_image(self, img: OutImage) -> None:
-        if img.path:
-            seg = MessageSegment.image(Path(img.path))
-        elif img.url:
-            seg = MessageSegment.image(img.url)
-        else:
-            raise ValueError(f"OutImage has neither path nor url (label={img.label!r})")
+        seg = self._image_segment(img)
         try:
             await self._matcher.send(seg)
         except ActionFailed as e:
@@ -238,47 +275,32 @@ def build_reply_context(event: MessageEvent) -> str:
 
     return ""
 
-def quoted_file_paths(event: MessageEvent) -> list[str]:
-    """Local paths of the files carried by the message this event quotes.
+def reply_message_id(event: MessageEvent) -> str:
+    for segment in event.message:
+        if segment.type == "reply" and segment.data.get("id"):
+            return str(segment.data["id"])
+    reply = getattr(event, "reply", None)
+    if isinstance(reply, dict):
+        return str(reply.get("message_id") or reply.get("id") or "")
+    return str(getattr(reply, "message_id", "") or getattr(reply, "id", "") or "")
 
-    OneBot never inlines quoted content into the reply segment (it only
-    carries the quoted message id), so quoted attachments are resolved
-    through turn.py's recent-file registry — populated whenever this bot
-    downloaded that file. Used by /设形象 to accept "引用一张图 + 发命令".
-    """
-    reply_id = ""
-    for seg in event.message:
-        if seg.type == "reply":
-            reply_id = str(seg.data.get("id", ""))
-            break
-    if not reply_id:
-        reply = getattr(event, "reply", None)
-        if isinstance(reply, dict):
-            reply_id = str(reply.get("message_id") or reply.get("id") or "")
-        elif reply is not None:
-            reply_id = str(
-                getattr(reply, "message_id", "") or getattr(reply, "id", "") or "")
-    if not reply_id:
-        return []
-    return [f["path"] for f in _recent_files.get(reply_id, []) if f.get("path")]
+
+def quoted_file_paths(event: MessageEvent) -> list[str]:
+    """Read cached paths for existing image commands."""
+    return [f["path"] for f in _recent_files.get(reply_message_id(event), []) if f.get("path")]
 
 
 # ── View construction ──────────────────────────────────────────────
 
-def _is_mentioned(event: MessageEvent) -> bool:
-    """@-detection for group messages; private messages always count.
-
-    Manual segment check first (more reliable than to_me() on NapCat),
-    event.is_tome() as backup — same union the plugin guards use.
-    """
-    if not isinstance(event, GroupMessageEvent):
-        return True
-    bot_qq = str(event.self_id)
-    is_at_bot = any(
-        seg.type == "at" and seg.data.get("qq") == bot_qq
-        for seg in event.message
-    )
-    return is_at_bot or event.is_tome()
+def _group_mentions(event: GroupMessageEvent) -> tuple[bool, tuple[str, ...]]:
+    message = getattr(event, "original_message", None) or event.message
+    targets = {}
+    for segment in message["at"]:
+        target = str(segment.data.get("qq") or "")
+        if target and target != "all":
+            targets.setdefault(target, str(segment.data.get("name") or ""))
+    bot_id = str(event.self_id)
+    return bot_id in targets, tuple(name for target, name in targets.items() if target != bot_id)
 
 
 class OneBotAttachmentResolver:
@@ -293,6 +315,15 @@ class OneBotAttachmentResolver:
         self._bot = bot
         self._event = event
 
+    async def _file(self, segment, *, quoted=False):
+        data = segment.data
+        name = (data.get("name") or data.get("filename") or data.get("file_name")
+                or data.get("title") or data.get("file") or "file")
+        path, error = await _download_and_save_file(data.get("url", ""), name,
+                                                    bot=self._bot, file_id=data.get("file_id", ""))
+        return Attachment(kind="file", path=path or "", name=name, error=error or "",
+                          quoted=quoted, explicit_quote=quoted)
+
     async def resolve(self, view: InboundMessage) -> list[Attachment]:
         out: list[Attachment] = []
         message_id = str(self._event.message_id)
@@ -306,26 +337,42 @@ class OneBotAttachmentResolver:
                 out.append(Attachment(kind="image", path=saved_path or "",
                                       name=name, error=error or ""))
             elif seg.type == "file":
-                url = seg.data.get("url", "")
-                name = (seg.data.get("name") or seg.data.get("filename")
-                        or seg.data.get("file_name") or seg.data.get("title")
-                        or seg.data.get("file") or "file")
-                file_id = seg.data.get("file_id", "")
-                saved_path, error = await _download_and_save_file(
-                    url, name, bot=self._bot, file_id=file_id)
-                out.append(Attachment(kind="file", path=saved_path or "",
-                                      name=name, error=error or ""))
+                out.append(await self._file(seg))
             elif seg.type == "record":
                 saved_path, error = await _download_voice(
                     self._bot, seg.data, message_id)
                 out.append(Attachment(kind="voice", path=saved_path or "",
                                       name="语音消息", error=error or ""))
+        reply = getattr(self._event, "reply", None)
+        quoted_segments = getattr(reply, "message", None) or ()
+        quoted_id = str(getattr(reply, "message_id", "") or getattr(reply, "id", "") or "")
+        if quoted_id and quoted_id == view.reply_message_id:
+            for seg in quoted_segments:
+                if view.is_group and getattr(seg, "type", None) == "file":
+                    out.append(await self._file(seg, quoted=True))
+                    continue
+                if getattr(seg, "type", None) not in {"image", "mface"}:
+                    continue
+                file_id = seg.data.get("file", "")
+                saved_path, error = await _download_and_save_file(
+                    seg.data.get("url", ""), f"image-{file_id}", bot=self._bot, file_id=file_id)
+                out.append(Attachment(kind="image", path=saved_path or "", name=f"image-{file_id}",
+                                      error=error or "", quoted=True, explicit_quote=True))
         return out
 
 
 def build_view(bot: Bot, event: MessageEvent) -> InboundMessage:
     """OneBot event -> platform-agnostic view (attachments stay lazy)."""
     is_group = isinstance(event, GroupMessageEvent)
+    reply = getattr(event, "reply", None)
+    reply_id = reply_message_id(event)
+    author = ""
+    if reply_id and str(getattr(reply, "message_id", "") or "") == reply_id:
+        author = str(getattr(getattr(reply, "sender", None), "user_id", "") or "")
+    explicit_mention, other_mentions = _group_mentions(event) if is_group else (False, ())
+    media_segments = [seg.type for seg in event.message if seg.type not in {"at", "text", "reply"}]
+    author_display = getattr(event, "sender", None)
+    card = getattr(author_display, "card", "") if is_group else ""
     return InboundMessage(
         user_id=str(event.user_id),
         is_group=is_group,
@@ -333,15 +380,33 @@ def build_view(bot: Bot, event: MessageEvent) -> InboundMessage:
         text=event.get_plaintext().strip(),
         message_id=str(event.message_id),
         self_id=str(event.self_id),
-        mentioned=_is_mentioned(event),
+        mentioned=not is_group or explicit_mention or event.is_tome(),
+        explicit_mention=explicit_mention,
+        other_mentions=other_mentions,
+        sender_name=card or getattr(author_display, "nickname", "") or "",
+        sender_avatar=f"https://q.qlogo.cn/headimg_dl?dst_uin={event.user_id}&spec=100",
+        mentioned_ids=tuple(str(seg.data["qq"]) for seg in event.message
+                            if seg.type == "at" and str(seg.data.get("qq", "")).isdigit()
+                            and str(seg.data["qq"]) != str(bot.self_id)),
         reply_context="" if is_group else build_reply_context(event),
+        reply_message_id=reply_id,
+        reply_author_id=author,
+        is_sticker=not reply_id and media_segments == ["mface"],
         actor_role=str(getattr(getattr(event, "sender", None), "role", "member")),
-        reply_to_bot=bool(event.is_tome()) if is_group else False,
+        reply_to_bot=bool(is_group and author == str(event.self_id)),
         attachment_kinds=tuple({'record':'voice','mface':'image'}.get(seg.type,seg.type)
                                for seg in event.message if seg.type not in ('text','at','reply')),
         resolver=OneBotAttachmentResolver(bot, event),
         platform="onebot",
         raw=event,
+        shared_card=shared_cards.from_onebot(event.message) if is_group else None,
+        quoted_card=shared_cards.from_onebot(getattr(reply, "message", None)) if is_group else None,
+        card_message_refs=shared_cards.references(event.message_id),
+        card_quote_refs=shared_cards.references(reply_id),
+        card_preview_ref=shared_cards.preview_ref(
+            getattr(reply, "message", Message()).extract_plain_text()
+        ) if is_group and reply and author == str(event.self_id) else "",
+        full_group_event=is_group,
     )
 
 

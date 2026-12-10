@@ -1,18 +1,27 @@
 """WebUI group administration using the same transactional service as chat."""
 import json
+import os
 from pathlib import Path
 from fastapi import APIRouter,Request,HTTPException
+from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 from . import config,audit
 from agent.group_state import GroupStore,Conflict
 from agent.group_service import GroupService
+from agent import growth_policy, profile_editor
+from agent.growth_profiles import LayoutConflict
+from lib.paths import user_data_root
 router=APIRouter(prefix='/api/groups')
 
-def service():return GroupService(GroupStore(Path(config.bot_env('GROUP_DATA_ROOT') or config.USER_DATA_ROOT.parent/'groups_store')))
+def service():
+    users = Path(os.environ.get("USER_DATA_ROOT") or config.bot_env("USER_DATA_ROOT") or user_data_root())
+    groups = os.environ.get("GROUP_DATA_ROOT") or config.bot_env("GROUP_DATA_ROOT") or users.parent / "groups_store"
+    return GroupService(GroupStore(groups))
 
 async def call(fn,*args,**kwargs):
     try:return await run_in_threadpool(fn,*args,**kwargs)
     except Conflict as e:raise HTTPException(409,dict(error=str(e),config_revision=e.revision))
+    except LayoutConflict as e:raise HTTPException(409,str(e))
     except KeyError:raise HTTPException(404,'群或条目不存在')
     except PermissionError as e:raise HTTPException(403,str(e))
     except (ValueError,TypeError) as e:raise HTTPException(400,str(e))
@@ -72,6 +81,60 @@ async def change_quotas(request:Request):
     note(request,'global-quotas',data.keys())
     return result
 
+def _profile_review_queue(store, gid, status):
+    with store.db() as db:
+        groups = {scope: {"gid": GroupService.gid(scope),
+                          "label": json.loads(config).get("memo") or json.loads(scope)[3]}
+                  for scope, config in db.execute("SELECT scope,config FROM groups")}
+    scope = next((scope for scope, group in groups.items() if group["gid"] == gid), None) if gid else None
+    if gid and scope is None:
+        raise KeyError(gid)
+    rows = profile_editor.list_uploads(store, scope, pending_only=(status == "pending"))
+    items = []
+    for row in rows:
+        if group := groups.get(row.pop("scope")):
+            items.append(dict(row, group=group))
+    return {"groups": sorted(groups.values(), key=lambda group: group["label"]), "items": items}
+
+
+@router.get("/profile-uploads")
+async def profile_review_queue(gid: str = "", status: str = "pending"):
+    if status not in ("pending", "all"):
+        raise HTTPException(400, "未知审核状态筛选")
+    return await call(_profile_review_queue, service().store, gid, status)
+
+
+@router.get("/growth-limits")
+async def growth_limits():
+    def read():
+        with service().store.db() as db:
+            return growth_policy.global_limits(db)
+    return await call(read)
+
+
+@router.put("/growth-limits")
+async def change_growth_limits(request: Request):
+    data, revision = await payload(request)
+    result = await call(growth_policy.set_global, service().store, data, revision)
+    note(request, "global-growth-image", data.keys())
+    return result
+
+
+@router.get("/{gid}/growth")
+async def growth_settings(gid: str):
+    s = service()
+    return await call(growth_policy.group_snapshot, s.store, await call(s.scope, gid))
+
+
+@router.put("/{gid}/growth")
+async def change_growth_settings(gid: str, request: Request):
+    data, revision = await payload(request)
+    s = service()
+    result = await call(growth_policy.set_group, s.store, await call(s.scope, gid), data, revision)
+    note(request, gid, ["growth." + key for key in data])
+    return result
+
+
 @router.get('/{gid}')
 async def detail(gid:str):
     s=service();return await call(s.snapshot,await call(s.scope,gid))
@@ -104,6 +167,31 @@ async def delete_fact(gid:str,fid:str,request:Request):
     if data!={'confirm':'删除'}:raise HTTPException(400,'请确认删除该群来源事实')
     s=service();scope=await call(s.scope,gid);await call(s.delete_fact,scope,fid,rev)
     note(request,gid,['fact']);return await call(s.snapshot,scope)
+
+@router.get("/{gid}/profile-uploads")
+async def profile_uploads(gid: str):
+    groups = service()
+    return await call(profile_editor.list_uploads, groups.store, await call(groups.scope, gid))
+
+
+@router.get("/{gid}/profile-uploads/{ident}/preview")
+async def profile_upload_preview(gid: str, ident: str):
+    groups = service()
+    content = await call(profile_editor.upload_preview, groups.store, await call(groups.scope, gid), ident)
+    return Response(content, media_type="image/png",
+                    headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.post("/{gid}/profile-uploads/{ident}/review")
+async def profile_upload_review(gid: str, ident: str, request: Request):
+    data, _ = await payload(request, revision=False)
+    groups = service()
+    scope = await call(groups.scope, gid)
+    result = await call(profile_editor.review_upload, groups.store, scope, ident,
+                        data.get("action"), data.get("reason", ""))
+    note(request, gid, ["profile-upload", result["state"], ident])
+    return result
+
 
 @router.get('/{gid}/deliveries')
 async def deliveries(gid:str):

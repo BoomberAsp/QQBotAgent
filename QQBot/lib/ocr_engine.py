@@ -26,7 +26,7 @@ from lib.status_icons import STATUS_ICON_CN, STATUS_ICON_DIR
 _reader: Any = None  # easyocr.Reader | None
 
 
-def _get_reader(gpu: bool = False) -> Any:
+def _get_reader(gpu: bool = False, *, download_enabled: bool = True) -> Any:
     """Return the process-wide EasyOCR Reader (lazy-init)."""
     global _reader
     if _reader is not None:
@@ -37,7 +37,7 @@ def _get_reader(gpu: bool = False) -> Any:
         raise RuntimeError(
             "EasyOCR is not installed. Install it with: pip install easyocr"
         )
-    _reader = easyocr.Reader(["ch_sim", "en"], gpu=gpu)
+    _reader = easyocr.Reader(["ch_sim", "en"], gpu=gpu, download_enabled=download_enabled)
     return _reader
 
 

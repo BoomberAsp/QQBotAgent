@@ -73,6 +73,8 @@ python test/test_redeem_x_source.py
 REDEEMX_EXIT=$?
 python test/test_webui_wiki_gamedata.py
 WIKIGD_EXIT=$?
+python test/test_webui_model_plaza.py
+PLAZA_EXIT=$?
 python test/test_web_fetch.py
 WEBFETCH_EXIT=$?
 python test/test_survey_model.py
@@ -107,6 +109,7 @@ if [ $REDEEM_EXIT -ne 0 ]; then EXIT_CODE=$REDEEM_EXIT; fi
 if [ $REDEEMPANEL_EXIT -ne 0 ]; then EXIT_CODE=$REDEEMPANEL_EXIT; fi
 if [ $REDEEMX_EXIT -ne 0 ]; then EXIT_CODE=$REDEEMX_EXIT; fi
 if [ $WIKIGD_EXIT -ne 0 ]; then EXIT_CODE=$WIKIGD_EXIT; fi
+if [ $PLAZA_EXIT -ne 0 ]; then EXIT_CODE=$PLAZA_EXIT; fi
 if [ $WEBFETCH_EXIT -ne 0 ]; then EXIT_CODE=$WEBFETCH_EXIT; fi
 if [ $SURVEY_MODEL_EXIT -ne 0 ]; then EXIT_CODE=$SURVEY_MODEL_EXIT; fi
 if [ $SURVEY_DRAFT_EXIT -ne 0 ]; then EXIT_CODE=$SURVEY_DRAFT_EXIT; fi

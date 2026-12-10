@@ -28,7 +28,7 @@ import subprocess
 import tempfile
 import time
 from datetime import datetime
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 # ── Workspace Configuration ────────────────────────────────────────
 
@@ -172,6 +172,11 @@ def _archive_tool_result(tool: str, query: str, content: str, raw=None) -> str:
         )
         if not archive_id:
             return ""
+        try:
+            from agent.conversation_events import remember_search
+        except ImportError:
+            from QQBot.agent.conversation_events import remember_search
+        remember_search(archive_id, tool, query, content, raw)
         return (
             f"\n\n[存档] id: {archive_id} — 完整结果已存档（7天内有效），"
             "可调用 recall_search_result 工具取回全文"
@@ -377,64 +382,39 @@ _MAX_FETCH_SIZE = 2 * 1024 * 1024
 # Maximum text output for web_fetch (characters)
 _MAX_FETCH_OUTPUT = 8000
 _FETCH_TIMEOUT = 30.0
+_MAX_FETCH_REDIRECTS = 5
 
-# Private/special-use networks blocked for SSRF prevention
-_SSRF_BLOCKED_NETWORKS = [
-    ipaddress.ip_network("127.0.0.0/8"),       # Loopback
-    ipaddress.ip_network("10.0.0.0/8"),        # Private (Class A)
-    ipaddress.ip_network("172.16.0.0/12"),     # Private (Class B)
-    ipaddress.ip_network("192.168.0.0/16"),    # Private (Class C)
-    ipaddress.ip_network("169.254.0.0/16"),    # Link-local (APIPA)
-    ipaddress.ip_network("0.0.0.0/8"),         # "This" network
-    ipaddress.ip_network("100.64.0.0/10"),     # CGNAT (RFC 6598)
-    ipaddress.ip_network("198.18.0.0/15"),     # Benchmarking (RFC 2544)
-    ipaddress.ip_network("224.0.0.0/4"),       # Multicast
-    ipaddress.ip_network("240.0.0.0/4"),       # Reserved
-    ipaddress.ip_network("::1/128"),           # IPv6 loopback
-    ipaddress.ip_network("fc00::/7"),          # IPv6 unique local
-    ipaddress.ip_network("fe80::/10"),         # IPv6 link-local
-]
+def _resolve_web_target(url):
+    """Validate the request target and return the address the client must use."""
+    import httpx
+
+    try:
+        target = httpx.URL(url)
+    except httpx.InvalidURL as exc:
+        raise ValueError("URL 格式无效。") from exc
+    if target.scheme != "https" or not target.host or target.userinfo:
+        raise ValueError("仅支持不含用户凭据的 HTTPS 公网 URL。")
+    host = target.raw_host.decode("ascii")
+    try:
+        records = socket.getaddrinfo(host, target.port or 443, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError(f"无法解析主机名: {host}") from exc
+    addresses = [ipaddress.ip_address(record[4][0]) for record in records]
+    for address in addresses:
+        mapped = getattr(address, "ipv4_mapped", None) or address
+        if not mapped.is_global or mapped.is_multicast or mapped.is_reserved:
+            raise ValueError(f"拒绝访问非公网地址，主机: {host}。")
+    if not addresses:
+        raise ValueError(f"没有可用的公网地址: {host}")
+    return target, str(addresses[0])
 
 
 def _check_ssrf(url: str) -> str | None:
-    """Check if a URL targets a private/internal IP (SSRF prevention).
-
-    Resolves the hostname and checks all returned IPs against blocked
-    network ranges. Returns an error message string if any IP is private,
-    or None if the URL is safe.
-    """
     try:
-        parsed = urlparse(url)
-        hostname = parsed.hostname
-        if not hostname:
-            return f"[SSRF] 无法从 URL 中提取主机名: {url}"
-
-        # Resolve hostname to IPs
-        try:
-            addrinfo = socket.getaddrinfo(hostname, None)
-        except socket.gaierror:
-            return f"[SSRF] 无法解析主机名: {hostname}"
-
-        # Check every resolved IP
-        for info in addrinfo:
-            ip_str = info[4][0]  # (family, type, proto, canonname, sockaddr)
-            try:
-                ip_addr = ipaddress.ip_address(ip_str)
-            except ValueError:
-                continue
-
-            for network in _SSRF_BLOCKED_NETWORKS:
-                if ip_addr in network:
-                    return (
-                        f"[SSRF] 拒绝访问内部/私有地址: {ip_str} "
-                        f"(网段: {network}, 主机: {hostname})。"
-                        f"仅允许访问公网地址。"
-                    )
-
-        return None  # Safe
-
-    except Exception as e:
-        return f"[SSRF] 安全检查失败: {type(e).__name__}: {e}"
+        _resolve_web_target(url)
+    except ValueError as exc:
+        return f"[SSRF] {exc}"
+    return None
 
 
 # Common Chinese charset aliases — gb18030 is a superset of gbk/gb2312
@@ -487,17 +467,27 @@ def _html_to_text(html: str) -> str:
             super().__init__()
             self.parts = []
             self.skip_tags = {"script", "style", "noscript", "head"}
+            self.skipped = []
 
         def handle_starttag(self, tag, attrs):
+            if tag in self.skip_tags:
+                self.skipped.append(tag)
+            if self.skipped:
+                return
             if tag in ("br", "p", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "div", "section", "article"):
                 self.parts.append("\n")
 
         def handle_endtag(self, tag):
+            if self.skipped:
+                if self.skipped[-1] == tag:
+                    self.skipped.pop()
+                return
             if tag in ("br", "p", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "div", "section", "article"):
                 self.parts.append("\n")
 
         def handle_data(self, data):
-            self.parts.append(data)
+            if not self.skipped:
+                self.parts.append(data)
 
     extractor = TextExtractor()
     extractor.feed(html)
@@ -539,50 +529,63 @@ def _looks_blocked(status: int, text_sample: str) -> bool:
     return any(m in low for m in _BLOCK_MARKERS)
 
 
-async def _fetch_raw(url: str):
-    """Transport-level fetch.
-
-    Returns ``(content_bytes, status, content_type, final_url, full_len)``
-    on any HTTP response, or an error-message string on transport failure.
-    Prefers curl_cffi (chrome131 impersonation); falls back to httpx when
-    curl_cffi is unavailable. Never raises.
-    """
-    loop = asyncio.get_running_loop()
+async def _fetch_web_hop(target, address, timeout):
+    """Request one URL over TLS, connecting only to the validated address."""
     headers = {
         "User-Agent": _FETCH_UA,
         "Accept": "text/html,text/plain,application/json,*/*",
         "Accept-Language": "zh-CN,en;q=0.9",
     }
     try:
+        from curl_cffi import CurlOpt
         from curl_cffi import requests as cffi_requests
     except ImportError:
         cffi_requests = None
 
+    host = target.raw_host.decode("ascii")
     if cffi_requests is not None:
         def _run():
-            try:
-                resp = cffi_requests.get(
-                    url, impersonate="chrome131", timeout=_FETCH_TIMEOUT,
-                    allow_redirects=True, headers=headers,
-                )
-                content = resp.content or b""
-                ctype = (resp.headers.get("content-type", "") or "").lower()
-                return (content[:_MAX_FETCH_SIZE], resp.status_code,
-                        ctype, str(resp.url), len(content))
-            except Exception as e:  # noqa: BLE001
-                return f"[WebFetch] 抓取失败: {type(e).__name__}: {e}"
-        return await loop.run_in_executor(None, _run)
+            options = {CurlOpt.PROXY: b""}
+            if host != address and ":" not in host:
+                pinned = f"[{address}]" if ":" in address else address
+                options[CurlOpt.RESOLVE] = [f"{host}:{target.port or 443}:{pinned}".encode("ascii")]
+            with cffi_requests.Session(curl_options=options, trust_env=False) as client:
+                return client.get(str(target), impersonate="chrome131", timeout=timeout,
+                                  allow_redirects=False, headers=headers)
+        return await asyncio.to_thread(_run)
 
-    # httpx fallback (curl_cffi not installed)
     import httpx
-    try:
-        async with httpx.AsyncClient() as client:
-            resp = await client.get(url, headers=headers,
-                                    timeout=_FETCH_TIMEOUT, follow_redirects=True)
+    headers["Host"] = target.netloc.decode("ascii")
+    async with httpx.AsyncClient(trust_env=False) as client:
+        return await client.get(target.copy_with(host=address), headers=headers, timeout=timeout,
+                                follow_redirects=False, extensions={"sni_hostname": host})
+
+
+async def _fetch_raw(url: str):
+    """Follow a bounded chain of validated HTTPS redirects within one timeout."""
+    import httpx
+
+    async def follow(current_url):
+        deadline = time.monotonic() + _FETCH_TIMEOUT
+        for hop in range(_MAX_FETCH_REDIRECTS + 1):
+            target, address = await asyncio.to_thread(_resolve_web_target, current_url)
+            resp = await _fetch_web_hop(target, address, deadline - time.monotonic())
+            location = resp.headers.get("location")
+            if resp.status_code in {301, 302, 303, 307, 308} and location:
+                if hop == _MAX_FETCH_REDIRECTS:
+                    return "[WebFetch] 网页重定向次数超限。"
+                current_url = urljoin(str(target), location)
+                continue
             content = resp.content or b""
             ctype = (resp.headers.get("content-type", "") or "").lower()
-            return (content[:_MAX_FETCH_SIZE], resp.status_code,
-                    ctype, str(resp.url), len(content))
+            return content[:_MAX_FETCH_SIZE], resp.status_code, ctype, str(target), len(content)
+
+    try:
+        return await asyncio.wait_for(follow(url), timeout=_FETCH_TIMEOUT)
+    except ValueError as exc:
+        return f"[SSRF] {exc}"
+    except asyncio.TimeoutError:
+        return f"[WebFetch] 抓取超时 ({_FETCH_TIMEOUT}秒)。"
     except httpx.ConnectTimeout:
         return f"[WebFetch] 连接超时 ({_FETCH_TIMEOUT}秒): {url}"
     except httpx.ReadTimeout:
@@ -606,12 +609,20 @@ async def _try_browser_fetch(url: str):
     """Tier 2: ruyiPage headless-Firefox fallback for full Cloudflare JS
     challenges that curl_cffi can't clear.
 
-    Gated by WEB_FETCH_BROWSER=ruyipage (dormant by default → returns None,
+    Gated in private chat by WEB_FETCH_BROWSER=ruyipage (defaults to None,
     so web_fetch behaves exactly like pure Tier 1). Shares the browser runner
     and its process-wide concurrency cap with the redeem-code scraper.
     Re-checks SSRF on the post-redirect final URL. Returns rendered HTML or
     None — never raises.
     """
+    try:
+        from agent.context import _current_group_id
+    except ImportError:
+        from QQBot.agent.context import _current_group_id
+
+    # Browser navigation does not use the checked per-hop transport above.
+    if _current_group_id.get():
+        return None
     try:
         from lib import browser_fetch as bf
     except ImportError:
@@ -670,22 +681,10 @@ async def web_fetch(url: str) -> str:
         if char in url:
             return f"[WebFetch] URL 包含非法字符: '{char}'"
 
-    # SSRF check: resolve DNS and verify target is not a private IP
-    ssrf_error = _check_ssrf(url)
-    if ssrf_error:
-        return ssrf_error
-
     res = await _fetch_raw(url)
     if isinstance(res, str):
         return res  # transport-level error message
-    content, status, content_type, final_url, full_len = res
-
-    # Re-validate SSRF on the post-redirect final URL: a public URL may 30x
-    # to an internal address (curl_cffi/httpx follow redirects transparently).
-    if final_url and final_url != url:
-        redirect_ssrf = _check_ssrf(final_url)
-        if redirect_ssrf:
-            return redirect_ssrf
+    content, status, content_type, _, full_len = res
 
     # Detect anti-bot interstitials from a small decoded preview.
     preview = _decode_content(content[:4096], content_type) if content else ""

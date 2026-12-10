@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+
+{% block content %}
+<h2 class="card-title">璐茜玛体验邀请</h2>
+<div class="card">
+  <form id="trial-create" class="row">
+    <label class="field"><span>备注</span><input id="trial-note" maxlength="120" placeholder="例如首批体验"></label>
+    <button class="btn btn-primary" type="submit">生成邀请码</button>
+  </form>
+  <div id="trial-secret" hidden>
+    <p>邀请码只在此处显示一次。</p>
+    <input id="trial-key" readonly aria-label="新邀请码">
+    <button type="button" id="trial-copy" class="btn btn-sm">复制</button>
+  </div>
+  <p id="trial-feedback" role="status"></p>
+</div>
+<div class="card">
+  <table class="table">
+    <thead><tr><th>备注</th><th>创建时间</th><th>状态</th><th>激活时间</th><th>操作</th></tr></thead>
+    <tbody id="trial-list"></tbody>
+  </table>
+</div>
+<script src="/static/js/lucima-trial.js" defer></script>
+{% endblock %}

@@ -81,42 +81,102 @@
   document.getElementById('wk-refresh').addEventListener('click', load);
   load();
 
+  function catalogueFilters(prefix) {
+    return document.getElementById(prefix + '-filters');
+  }
+
+  function selectedFacet(prefix, field) {
+    return Array.from(
+      catalogueFilters(prefix).querySelectorAll(`[data-facet="${field}"] input:checked`),
+      input => input.value
+    );
+  }
+
+  function catalogueURL(prefix, kind, view, q) {
+    const params = new URLSearchParams({ kind, view, q, sort: document.getElementById(prefix + '-sort').value });
+    for (const field of ['element', 'job']) {
+      selectedFacet(prefix, field).forEach(value => params.append(field, value));
+    }
+    return '/api/wiki/catalog?' + params;
+  }
+
+  function renderFacets(prefix, kind, facets) {
+    for (const field of ['element', 'job']) {
+      const selected = new Set(selectedFacet(prefix, field));
+      const options = facets[field] || [];
+      const host = catalogueFilters(prefix);
+      host.querySelector(`[data-facet="${field}"]`).innerHTML = options.map(value =>
+        `<label><input type="checkbox" value="${attr(value)}"${selected.has(value) ? ' checked' : ''}> ${esc(value)}</label>`
+      ).join('');
+      const label = kind === 'bond' ? (field === 'element' ? '关联角色属性' : '适用职业')
+        : (field === 'element' ? '属性' : '职业');
+      const count = options.filter(value => selected.has(value)).length;
+      host.querySelector(`[data-facet-label="${field}"]`).textContent = label + (count ? `（${count}）` : '');
+    }
+  }
+
+  function resetFacets(prefix) {
+    catalogueFilters(prefix).querySelectorAll('input:checked').forEach(input => { input.checked = false; });
+  }
+
+  function addedDate(value) {
+    return value ? new Date(value).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' }) : '加入时间未知';
+  }
+
+  function catalogueMeta(item) {
+    const status = { unreleased: '未上线', released: '已上线', unknown: '上线状态未知' }[item.release_status]
+      || '上线状态未知';
+    const release = item.release_date ? status + ' ' + item.release_date
+      : item.release_status === 'released' ? '已上线 · 日期未知' : status;
+    const fields = [item.elements?.join('、') || '属性未知', item.job || '职业未知', release, addedDate(item.added_at)];
+    return fields.map(esc).join(' · ');
+  }
+
   /* ── Alias manager ─────────────────────────────────────────── */
 
   let aliasKind = 'char';        // 'char' | 'bond'
   let aliasSnapshot = {};        // {canonical: [alias...]} 全量快照
   let aliasQuery = '';
+  let aliasItems = [];
+  let aliasRequest = 0;
 
   function cloneSnapshot() { return JSON.parse(JSON.stringify(aliasSnapshot)); }
 
   async function loadAliases() {
     const list = document.getElementById('wk-alias-list');
     list.innerHTML = '<div class="muted">加载中…</div>';
+    const request = ++aliasRequest;
+    const kind = aliasKind;
     try {
-      aliasSnapshot = (await api('/api/wiki/aliases?kind=' + aliasKind)) || {};
+      const data = await api(catalogueURL('wk-alias', kind, 'aliases', aliasQuery));
+      if (request !== aliasRequest) return false;
+      aliasSnapshot = data.alias_snapshot || {};
+      aliasItems = data.items || [];
+      renderFacets('wk-alias', kind, data.facets || {});
       renderAliases();
+      return true;
     } catch (e) {
-      list.innerHTML = `<div class="err">${esc(e.message)}</div>`;
+      if (request === aliasRequest) list.innerHTML = `<div class="err">${esc(e.message)}</div>`;
+      return false;
     }
   }
 
   function renderAliases() {
     const list = document.getElementById('wk-alias-list');
     const canons = Object.keys(aliasSnapshot);
-    const q = aliasQuery.trim().toLowerCase();
-    const filtered = canons.filter(c => !q
-      || c.toLowerCase().includes(q)
-      || (aliasSnapshot[c] || []).some(a => a.toLowerCase().includes(q)));
+    const filtered = aliasItems;
     document.getElementById('wk-alias-stat').textContent =
       `共 ${canons.length} 组，显示 ${filtered.length} 组 · 修改名称输入框后点「保存本组」即重命名`;
     if (!filtered.length) {
       list.innerHTML = '<div class="muted">无匹配分组</div>';
       return;
     }
-    list.innerHTML = filtered.map(c => {
+    list.innerHTML = filtered.map(item => {
+      const c = item.canonical;
       const aliases = aliasSnapshot[c] || [];
+      const dates = item.alias_added_at || {};
       const chips = aliases.map(a =>
-        `<span class="pill alias-chip">${esc(a)}<span class="x" data-canon="${attr(c)}" data-alias="${attr(a)}" title="删除别名">×</span></span>`
+        `<span class="pill alias-chip" title="${attr(addedDate(dates[a]))}">${esc(a)}<span class="x" data-canon="${attr(c)}" data-alias="${attr(a)}" title="删除别名">×</span></span>`
       ).join('');
       return `<div class="alias-group" data-canon="${attr(c)}">
         <div class="row">
@@ -127,21 +187,25 @@
           <button class="btn btn-sm alias-save">保存本组</button>
           <button class="btn btn-sm btn-danger alias-del-group">删除组</button>
         </div>
+        <div class="muted">${catalogueMeta(item)}</div>
         <div class="alias-chips">${chips || '<span class="muted">（无别名）</span>'}</div>
       </div>`;
     }).join('');
   }
 
   async function putAliases(nextSnapshot, okMsg) {
+    const kind = aliasKind;
     try {
       const r = await api('/api/wiki/aliases', {
         method: 'PUT',
-        body: { kind: aliasKind, aliases: nextSnapshot },
+        body: { kind, aliases: nextSnapshot },
       });
       if (r && r.warning) toast(r.warning, 'info', 6000);
       else toast(okMsg || '已保存', 'success');
-      await loadAliases();
-      loadMissing();   // 保存可能使「待补录」条目落组，同步刷新
+      if (kind === aliasKind) {
+        await loadAliases();
+        loadMissing();
+      }
     } catch (e) {
       toast(e.message, 'error', 5000);
     }
@@ -211,7 +275,7 @@
     if (!canon) return;
     const hints = (it.aliases_hint || []).filter(Boolean);
     if (!confirm(`「${canon}」当前是「${it.conflict_owner}」分组的别名。\n拆分为独立新组（预填别名：${hints.join('、')}）？\n拆分后「${canon}」将解析到新组，不再指向「${it.conflict_owner}」。`)) return;
-    await loadAliases();   // 以磁盘最新快照为基准，避免陈旧快照全量覆盖
+    if (!await loadAliases()) return;
     const next = cloneSnapshot();
     if (Object.prototype.hasOwnProperty.call(next, canon)) {
       toast(`「${canon}」组已存在`, 'error', 5000);
@@ -231,7 +295,7 @@
   async function createGroup(canon, hintAliases) {
     canon = String(canon || '').trim();
     if (!canon) { toast('名称不能为空', 'error'); return; }
-    await loadAliases();
+    if (!await loadAliases()) return;
     if (Object.prototype.hasOwnProperty.call(aliasSnapshot, canon)) {
       toast(`「${canon}」组已存在`, 'error', 5000);
       return;
@@ -332,6 +396,7 @@
     btn.addEventListener('click', () => {
       if (aliasKind === btn.dataset.kind) return;
       aliasKind = btn.dataset.kind;
+      resetFacets('wk-alias');
       document.querySelectorAll('.wk-kind').forEach(b =>
         b.classList.toggle('active', b === btn));
       loadAliases();
@@ -339,11 +404,13 @@
     });
   });
 
-  /* 搜索过滤（纯前端） */
-  document.getElementById('wk-alias-q').addEventListener('input', (ev) => {
-    aliasQuery = ev.target.value;
-    renderAliases();
+  let aliasDebounce = null;
+  document.getElementById('wk-alias-q').addEventListener('input', ev => {
+    aliasQuery = ev.target.value.trim();
+    clearTimeout(aliasDebounce);
+    aliasDebounce = setTimeout(loadAliases, 250);
   });
+  catalogueFilters('wk-alias').addEventListener('change', loadAliases);
 
   loadAliases();
   loadMissing();
@@ -570,43 +637,47 @@
   let dtQuery = '';
   let dtSelected = '';
   let dtSelectedGd = '';   // 选中的解包角色 rid（只读视图）
-  let dtGdTotal = 0;       // 列表里解包来源的总行数（未过滤）
+  let dtTotal = 0;
+  let dtRequest = 0;
   let dtEntry = null;
   let dtPollTimer = null;
 
   async function loadDetails() {
     const list = document.getElementById('wk-dt-list');
     list.innerHTML = '<div class="muted">加载中…</div>';
+    const request = ++dtRequest;
+    const kind = dtKind;
     try {
-      const d = await api(`/api/wiki/details?kind=${dtKind}&q=${encodeURIComponent(dtQuery)}`);
-      dtItems = (d && d.items) || [];
-      dtGdTotal = (d && d.gamedata_total) || 0;
-      if (d && d.note && !dtItems.length) {
-        list.innerHTML = `<div class="muted">${esc(d.note)}</div>`;
-        return;
-      }
-      renderDtList(d && d.total);
+      const data = await api(catalogueURL('wk-dt', kind, 'entries', dtQuery));
+      if (request !== dtRequest) return;
+      dtItems = data.items || [];
+      dtTotal = data.total ?? dtItems.length;
+      renderFacets('wk-dt', kind, data.facets || {});
+      renderDtList();
     } catch (e) {
-      list.innerHTML = `<div class="err">${esc(e.message)}</div>`;
+      if (request === dtRequest) list.innerHTML = `<div class="err">${esc(e.message)}</div>`;
     }
   }
 
-  function renderDtList(total) {
+  function renderDtList() {
     const list = document.getElementById('wk-dt-list');
     document.getElementById('wk-dt-status').textContent =
-      `共 ${total != null ? total : dtItems.length} 条` +
-      (dtGdTotal ? `（含解包 ${dtGdTotal} 条，只读；同一羁绊可有 Wiki 与解包两种来源）` : '') +
-      (dtQuery ? `，过滤「${dtQuery}」后 ${dtItems.length} 条` : '');
+      `共 ${dtTotal} 条，显示 ${dtItems.length} 条`;
     if (!dtItems.length) {
       list.innerHTML = '<div class="muted">无匹配条目</div>';
       return;
     }
     list.innerHTML = dtItems.map(it => {
       const gd = it.source === 'gamedata';
-      const active = gd ? (it.id === dtSelectedGd) : (it.title === dtSelected);
-      return `<div class="dt-item${active ? ' active' : ''}" data-title="${attr(it.title)}" data-source="${attr(it.source || 'wiki')}" data-id="${attr(it.id || '')}">
-      <div><strong>${esc(it.name_cn || '(未翻译)')}</strong>${gd ? ' <span class="pill badge-warn" title="来自游戏解包数据，只读展示">解包</span>' : ''}${it.manual ? ' <span class="pill manual-pill" title="含人工修正字段">人工</span>' : ''}${it.has_cn ? '' : ' <span class="pill badge-warn" title="中文字段仍是英文原文">英</span>'}</div>
+      const active = (dtSelectedGd && (it.gamedata_id === dtSelectedGd || it.id === dtSelectedGd))
+        || (dtSelected && (it.wiki_title || it.title) === dtSelected);
+      const wikiEdit = gd && it.wiki_title
+        ? ' <button type="button" class="btn btn-sm btn-ghost dt-edit-wiki">编辑 Wiki</button>' : '';
+      const roster = it.source === 'roster' ? ' <span class="pill">名单</span>' : '';
+      return `<div class="dt-item${active ? ' active' : ''}" data-title="${attr(it.wiki_title || (gd ? '' : it.title) || '')}" data-source="${attr(it.source || 'wiki')}" data-id="${attr(it.id || '')}" data-gamedata-id="${attr(it.gamedata_id || '')}">
+      <div><strong>${esc(it.name_cn || '(未翻译)')}</strong>${gd ? ' <span class="pill badge-warn" title="来自游戏解包数据，只读展示">解包</span>' : ''}${it.manual ? ' <span class="pill manual-pill" title="Wiki 含人工修正字段">Wiki 人工</span>' : ''}${it.has_cn ? '' : ' <span class="pill badge-warn" title="中文字段仍是英文原文">英</span>'}${roster}${wikiEdit}</div>
       <div class="t2 mono muted">${esc(it.title)}${it.id ? ' · ' + esc(it.id) : ''}${it.stars ? ' · ' + '★'.repeat(it.stars) : ''}</div>
+      <div class="t2 muted">${catalogueMeta(it)}</div>
     </div>`;
     }).join('');
   }
@@ -660,24 +731,28 @@
   }
 
   async function selectEntry(title) {
+    const kind = dtKind;
     dtSelected = title;
     dtSelectedGd = '';
     renderDtList();
     const ed = document.getElementById('wk-dt-editor');
     ed.innerHTML = '<div class="muted">加载中…</div>';
     try {
-      const d = await api(`/api/wiki/details/entry?kind=${dtKind}&title=${encodeURIComponent(title)}`);
+      const d = await api(`/api/wiki/details/entry?kind=${kind}&title=${encodeURIComponent(title)}`);
+      if (kind !== dtKind || title !== dtSelected) return;
       dtEntry = d.entry;
       renderDtEditor();
     } catch (e) {
+      if (kind !== dtKind || title !== dtSelected) return;
       dtEntry = null;
       ed.innerHTML = `<div class="err">${esc(e.message)}</div>`;
     }
   }
 
-  /* ── 解包角色只读视图（wiki 未收录，无缓存条目可编辑）────────── */
+  /* ── 默认只读详情 ───────────────────────────────────────────── */
 
-  async function selectGamedataEntry(rid) {
+  async function selectGamedataEntry(rid, wikiTitle) {
+    const kind = dtKind;
     dtSelected = '';
     dtSelectedGd = rid;
     dtEntry = null;
@@ -685,9 +760,15 @@
     const ed = document.getElementById('wk-dt-editor');
     ed.innerHTML = '<div class="muted">加载中…</div>';
     try {
-      const d = await api('/api/wiki/details/gamedata?rid=' + encodeURIComponent(rid) + '&kind=' + encodeURIComponent(dtKind));
+      const d = await api('/api/wiki/details/gamedata?rid=' + encodeURIComponent(rid) + '&kind=' + encodeURIComponent(kind));
+      if (kind !== dtKind || rid !== dtSelectedGd) return;
       renderGdEditor(d.entry || {});
     } catch (e) {
+      if (kind !== dtKind || rid !== dtSelectedGd) return;
+      if (wikiTitle) {
+        await selectEntry(wikiTitle);
+        return;
+      }
       ed.innerHTML = `<div class="err">${esc(e.message)}</div>`;
     }
   }
@@ -699,26 +780,32 @@
 
   function renderGdEditor(e) {
     if (dtKind === 'bond') {
-      const local = values => values && (values.zh_hans || values.zh_hant || values.en) || '';
-      const stat = stage => e.stats && e.stats[stage] || {};
+      const display = e.display || {};
+      const stats = stage => {
+        const atk = display['atk_' + stage], hp = display['hp_' + stage];
+        return atk == null && hp == null ? '' : (atk ?? '—') + ' / ' + (hp ?? '—');
+      };
       document.getElementById('wk-dt-editor').innerHTML = `
-        <div class="row"><strong>${esc(local(e.names) || e.id)}</strong>
+        <div class="row"><strong>${esc(display.name_cn || e.id)}</strong>
         <span class="mono muted">${esc(e.id)}</span><span class="pill badge-warn">解包 · 只读</span></div>
         <table class="kv-table">
-          ${gdRow('英文名', e.names && e.names.en)}
-          ${gdRow('星级 / 职业', [e.star, e.job].filter(Boolean).join(' / '))}
-          ${gdRow('初始攻击 / 生命', [stat('base').atk, stat('base').hp].join(' / '))}
-          ${gdRow('最大攻击 / 生命', [stat('max').atk, stat('max').hp].join(' / '))}
-          ${gdRow('别名', (e.aliases || []).join('、'))}
+          ${gdRow('英文名', display.title)}
+          ${gdRow('星级 / 职业', [display.stars, display.class_cn].filter(Boolean).join(' / '))}
+          ${gdRow('初始攻击 / 生命', stats('base'))}
+          ${gdRow('最大攻击 / 生命', stats('max'))}
+          ${gdRow('别名', (display.name_aliases || []).join('、'))}
+          ${gdRow('关联角色', display.member)}
+          ${gdRow('上线时间', display.release)}
+          ${gdRow('获取方式', display.obtain)}
         </table>
-        <h4>官方说明</h4><div style="white-space:pre-wrap">${esc(local(e.description))}</div>
-        <h4>官方效果模板</h4><div style="white-space:pre-wrap">${esc(local(e.effect))}</div>
-        <p class="muted">效果占位符保留游戏原始参数，不代表已经计算的满级数值。解包条目可能包含活动专用或未上线数据；Wiki 翻译条目仍可单独编辑。</p>
+        ${display.desc ? `<h4>${display.desc_source === 'gamedata' ? '官方说明' : '简介（Wiki）'}</h4><div style="white-space:pre-wrap">${esc(display.desc)}</div>` : ''}
+        ${display.effect ? `<h4>${display.effect_template ? '官方效果模板（保留参数占位）' : display.effect_source === 'gamedata' ? '官方效果' : '效果（Wiki）'}</h4><div style="white-space:pre-wrap">${esc(display.effect)}</div>` : ''}
+        ${display.notes ? `<h4>备注（Wiki）</h4><div style="white-space:pre-wrap">${esc(display.notes)}</div>` : ''}
         <details><summary>原始效果参数</summary><pre style="white-space:pre-wrap">${esc(JSON.stringify(e.parameters || {}, null, 2))}</pre></details>`;
       return;
     }
     const ed = document.getElementById('wk-dt-editor');
-    const zh = (e.names && (e.names.zh_hans || e.names.zh_hant)) || '';
+    const zh = e.display_name || '';
     const star = e.star ? '★'.repeat(e.star) : '';
     const portrait = e.portrait
       ? `<img src="/api/wiki/portrait?rid=${encodeURIComponent(e.id)}" alt="立绘"
@@ -742,13 +829,14 @@
         ${gdRow('别名', (e.aliases || []).join('、'))}
         ${gdRow('生日', e.card && e.card.birthday)}
         ${gdRow('身高 / 体重', [e.card && e.card.height, e.card && e.card.weight].filter(Boolean).join(' / '))}
+        ${gdRow('上线时间', e.release)}
         ${gdRow('游戏版本', e.build)}
       </table>
       ${e.card && e.card.signature ? `<div class="dt-field"><label>签名</label><div class="muted">${esc(e.card.signature)}</div></div>` : ''}
+      ${e.wiki_description ? `<div class="dt-field"><label>简介（Wiki）</label><div class="muted">${esc(e.wiki_description)}</div></div>` : ''}
       ${e.card && e.card.quote ? `<div class="dt-field"><label>台词</label><div class="muted">${esc(e.card.quote)}</div></div>` : ''}
       ${skills ? `<div class="dt-field"><label>技能</label><ul style="margin:4px 0 0;padding-left:18px">${skills}</ul></div>` : ''}
-      <p class="muted" style="margin-top:10px">解包数据没有可编辑的翻译字段（中文名即官方简中文案）。
-        bot 运行时（/角色详情）已优先使用该数据源；wiki 收录该角色后，此处自动让位给可编辑的 wiki 缓存条目。</p>`;
+      <p class="muted" style="margin-top:10px">解包资料只读，缺失字段由 Wiki 补充。</p>`;
   }
 
   function getByPath(obj, path) {
@@ -845,8 +933,21 @@
   document.getElementById('wk-dt-list').addEventListener('click', ev => {
     const item = ev.target.closest('.dt-item');
     if (!item) return;
-    if (item.dataset.source === 'gamedata') selectGamedataEntry(item.dataset.id);
-    else selectEntry(item.dataset.title);
+    if (ev.target.closest('.dt-edit-wiki')) {
+      selectEntry(item.dataset.title);
+    } else if (item.dataset.source === 'gamedata') {
+      selectGamedataEntry(item.dataset.gamedataId || item.dataset.id, item.dataset.title);
+    } else if (item.dataset.source === 'roster') {
+      const row = dtItems.find(entry => entry.id === item.dataset.id);
+      if (!row) return;
+      dtSelectedGd = row.id;
+      dtSelected = '';
+      dtEntry = null;
+      renderDtList();
+      document.getElementById('wk-dt-editor').innerHTML =
+        `<strong>${esc(row.name_cn)}</strong><div class="muted">${esc(row.id)} · 名单（只读）</div>
+         <div>${catalogueMeta(row)}</div>`;
+    } else selectEntry(item.dataset.title);
   });
 
   document.getElementById('wk-dt-editor').addEventListener('click', async ev => {
@@ -872,10 +973,13 @@
     }, 300);
   });
 
+  catalogueFilters('wk-dt').addEventListener('change', loadDetails);
+
   document.querySelectorAll('.wk-dt-kind').forEach(btn => {
     btn.addEventListener('click', () => {
       if (dtKind === btn.dataset.kind) return;
       dtKind = btn.dataset.kind;
+      resetFacets('wk-dt');
       document.querySelectorAll('.wk-dt-kind').forEach(b =>
         b.classList.toggle('active', b === btn));
       dtSelected = '';

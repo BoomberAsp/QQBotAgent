@@ -79,10 +79,13 @@ PAGES = [
     ("/workspace", "工作区磁盘"),
     ("/characters", "角色管理"),
     ("/groups", "群管理"),
+    ("/profile-reviews", "立绘审核"),
     ("/knowledge", "知识库管理"),
     ("/stickers", "人格表情包"),
     ("/config", "配置热管理"),
     ("/playground", "Playground"),
+    ("/model-plaza", "模型广场"),
+    ("/lucima-trial", "璐茜玛体验邀请"),
     ("/wiki", "Wiki 缓存"),
     ("/redeem", "兑换码管理"),
     ("/changelog", "更新日志与公告"),
@@ -94,7 +97,7 @@ _IMPLEMENTED = {"/", "/processes", "/logs", "/terminal",
                 "/tokens", "/audit", "/feedback", "/sessions",
                 "/tasks", "/workspace", "/config", "/memory", "/wiki",
                 "/playground", "/redeem", "/changelog", "/characters",
-                "/mail", "/knowledge", "/stickers", "/groups"}
+                "/mail", "/knowledge", "/stickers", "/groups", "/profile-reviews", "/model-plaza", "/lucima-trial"}
 
 _PUBLIC_PREFIXES = ("/static/", "/api/auth/")
 _PUBLIC_PATHS = {"/login", "/favicon.ico"}
@@ -1214,6 +1217,21 @@ async def api_wiki_glossary_put(payload: GlossaryPayload, request: Request):
 
 # ── Wiki 详情缓存编辑 / LLM 重翻译 API ────────────────────────────
 
+@app.get("/api/wiki/catalog")
+async def api_wiki_catalog(
+    kind: str = "char", view: str = "entries", q: str = "",
+    element: list[str] | None = Query(None), job: list[str] | None = Query(None),
+    sort: str = "release_desc", release_status: str | None = None,
+):
+    result = await asyncio.to_thread(
+        data_reader.wiki_catalog_query, kind, view, q=q, element=element,
+        job=job, sort=sort, release_status=release_status,
+    )
+    if "error" in result:
+        return JSONResponse(result, status_code=400)
+    return result
+
+
 @app.get("/api/wiki/details")
 async def api_wiki_details_list(kind: str = "char", q: str = ""):
     result = await asyncio.to_thread(data_reader.wiki_details_list, kind, q)
@@ -1230,8 +1248,7 @@ async def api_wiki_details_entry(kind: str = "char", title: str = ""):
     return result
 
 
-# 解包角色（gamedata）只读条目：wiki 未收录的新角色（如 H806 蜜拉贝儿）
-# 没有可编辑的详情缓存条目，面板展示 names/aliases/技能/卡面文案 的只读视图。
+# 默认只读详情使用解包数据与 Wiki 补充字段，Wiki 编辑继续走 entry 接口。
 @app.get("/api/wiki/details/gamedata")
 async def api_wiki_details_gamedata(rid: str = "", kind: str = "char"):
     result = await asyncio.to_thread(data_reader.wiki_details_gamedata_entry, rid, kind)
@@ -1716,3 +1733,9 @@ app.include_router(resource_router)
 
 from .group_admin import router as group_admin_router
 app.include_router(group_admin_router)
+
+from .model_plaza import router as model_plaza_router
+app.include_router(model_plaza_router)
+
+from .lucima_trial import router as lucima_trial_router
+app.include_router(lucima_trial_router)

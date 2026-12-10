@@ -1,7 +1,7 @@
-"""找图反查编排：配额 → 缓存 → 四 HTTP 引擎∥Lens∥VLM → 共识 → 回话。
+"""找图反查编排：配额 → 缓存 → 四 HTTP 引擎∥Lens → 共识 → 回话。
 
 入口 run()。配额拒绝抛 QuotaDenied；引擎全挂不抛错，
-由 render 呈现「未找到 + 引擎状态」。Lens（二期）由 FIND_SOURCE_LENS
+由 render 呈现来源或未找到的简短提示，引擎状态记录在后台。Lens（二期）由 FIND_SOURCE_LENS
 热读门控，失败只进 engine_errors，不拖垮其余引擎。
 """
 from __future__ import annotations
@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import Counter
-from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 
 from loguru import logger
@@ -22,7 +21,7 @@ from .quota import (CACHE_TTL_S, COOLDOWN_S, PARTIAL_CACHE_TTL_S, QuotaStore,
                     cache_get, cache_key, cache_put, evaluate, now_and_day, prune, record_use)
 from .render import render_reply
 from .source_evidence import MAX_SOURCES, SourceEvidence, merge_sources, source_order
-from .vlm import VisualClues, identify_work, parse_clues
+from .vlm import VisualClues  # Legacy result shape for existing callers.
 
 WORK_MIN_SIMILARITY = 87.0   # trace.moe 低于此值基本是误配
 
@@ -59,11 +58,10 @@ class FindResult:
         return {
             "accounts": [_acc_dump(a) for a in self.accounts],
             "rejected": [_acc_dump(a) for a in self.rejected],
-            "work": self.work, "vlm_text": self.vlm_text,
+            "work": self.work,
             "engine_errors": self.engine_errors,
             "elapsed_s": self.elapsed_s, "engines": self.engines,
             "sources": [asdict(source) for source in self.sources],
-            "visual": asdict(self.visual), "lens_overview": self.lens_overview,
             "lens_exact_status": self.lens_exact_status,
             "engine_status": self.engine_status,
         }
@@ -73,13 +71,12 @@ class FindResult:
         return cls(
             accounts=[_acc_load(d) for d in p.get("accounts", [])],
             rejected=[_acc_load(d) for d in p.get("rejected", [])],
-            work=p.get("work"), vlm_text=p.get("vlm_text"),
+            work=p.get("work"),
             engine_errors=p.get("engine_errors", {}),
             elapsed_s=p.get("elapsed_s", 0.0),
             engines=p.get("engines", []), cached=True,
             sources=[SourceEvidence(**source) for source in p.get("sources", [])],
-            visual=VisualClues(**(p.get("visual") or {})),
-            lens_overview=p.get("lens_overview", ""),
+            visual=VisualClues(),
             lens_exact_status=p.get("lens_exact_status", ""),
             engine_status=p.get("engine_status", {}))
 
@@ -151,7 +148,7 @@ async def precheck(image_bytes: bytes, user_id: str = "") -> str:
 
 async def run(image_bytes: bytes, image_path: str | None = None,
               user_id: str = "") -> FindResult:
-    """主入口。image_path 供 VLM 用（无则跳过 VLM 分支）。"""
+    """查询反查引擎。image_path 保留供已有调用方传参。"""
     digest = cache_key(image_bytes)
     async with _lock:
         state = _store.load()
@@ -169,24 +166,15 @@ async def run(image_bytes: bytes, image_path: str | None = None,
     lens_active = lens_enabled()
     t0 = time.monotonic()
     # 大图先压缩再送引擎/Lens（指纹工作尺寸远低于 2048，无损命中）；
-    # 缓存键仍用原图 sha256，VLM 仍走原图路径
+    # 缓存键仍用原图 sha256
     upload = await asyncio.to_thread(compress_for_upload, image_bytes)
-    visual = VisualClues()
-
-    async def identify() -> None:
-        nonlocal visual
-        if image_path:
-            visual = parse_clues(await identify_work(image_path))
-
-    (candidates, errors), _, (lens_cands, lens_overview, lens_err) = await asyncio.gather(
+    (candidates, errors), (lens_cands, _overview, lens_err) = await asyncio.gather(
         run_engines(upload),
-        identify(),
-        _lens_leg(upload, watermarks=lambda: visual.watermarks),
+        _lens_leg(upload),
     )
     candidates = candidates + lens_cands
     if lens_err:
         errors["Lens"] = lens_err
-    vlm_text = visual.text or ("（Lens AI 概览）" + lens_overview if lens_overview else None)
     accepted, rejected = build_consensus(candidates)
     work = _pick_work(candidates)
     counts = Counter(candidate.engine for candidate in candidates)
@@ -206,14 +194,16 @@ async def run(image_bytes: bytes, image_path: str | None = None,
     logger.info(f"[找图] 候选={len(candidates)} 唯一页面={len(sources)} "
                 f"采纳账号={len(accepted)} 低置信={len(rejected)} 原因={reasons}")
     result = FindResult(
-        accounts=accepted, rejected=rejected, work=work, vlm_text=vlm_text,
+        accounts=accepted, rejected=rejected, work=work,
         engine_errors=errors, elapsed_s=time.monotonic() - t0, engines=engines,
-        sources=sorted(sources, key=source_order)[:MAX_SOURCES], visual=visual,
-        lens_overview=lens_overview, engine_status=engine_status,
+        sources=sorted(sources, key=source_order)[:MAX_SOURCES], engine_status=engine_status,
         lens_exact_status=next((c.extra["exact_status"] for c in lens_cands
                                 if "exact_status" in c.extra), ""))
 
-    if result.accounts or result.work or result.vlm_text or result.sources or visual.watermarks:
+    logger.info("[找图] 完成 elapsed={:.2f}s engines={} errors={} exact={}",
+                result.elapsed_s, result.engine_status, result.engine_errors, result.lens_exact_status)
+
+    if result.accounts or result.work or result.sources:
         partial = (errors or not (result.accounts or result.work)
                    or result.lens_exact_status in {"unavailable", "budget", "captcha", "img_dead", "consent"})
         ttl = PARTIAL_CACHE_TTL_S if partial else CACHE_TTL_S
@@ -226,14 +216,13 @@ async def run(image_bytes: bytes, image_path: str | None = None,
     return result
 
 
-async def _lens_leg(data: bytes, *, watermarks: Callable[[], list[str]]
-                    ) -> tuple[list[Candidate], str, str | None]:
+async def _lens_leg(data: bytes) -> tuple[list[Candidate], str, str | None]:
     """Normalize Lens failures while allowing the other engines to finish."""
     from .lens import lens_enabled, search_lens
     if not lens_enabled():
         return [], "", None
     try:
-        candidates, overview = await search_lens(data, watermarks=watermarks)
+        candidates, overview = await search_lens(data)
         return candidates, overview, None
     except Exception as e:
         msg = e.message if isinstance(e, EngineError) else str(e)[:120]
