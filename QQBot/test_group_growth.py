@@ -168,6 +168,7 @@ async def test_group_image_buttons_follow_shop_preview_and_quota_state(group, mo
     await growth_media.dispatch(view, sender, store, "/生图", "雨夜书店")
     controls, plain = buttons()
     confirm = controls["确认生图"].data.split()[-1]
+    assert controls["调整尺寸"].data == f"/生图尺寸 {confirm} " and not controls["调整尺寸"].enter
     assert "配额不足" in plain and controls["兑换配额"].data == "/兑换生图"
     assert not controls["修改描述"].enter
     await growth_media.dispatch(replace(view, message_id="confirm-without-quota"), sender, store, "/确认生图", confirm)
@@ -811,7 +812,7 @@ def test_growth_capacity_respects_group_and_updated_member_limits(group, monkeyp
         growth_media._add_quota(db, scope, actor)
         growth_media._add_quota(db, scope, other)
         for token, owner in (("first", actor), ("again", actor), ("second", other)):
-            db.execute("INSERT INTO growth_media_offers VALUES (?,?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO growth_media_offers(id,scope,actor,item,slot,prompt,expires,reference) VALUES (?,?,?,?,?,?,?,?)",
                        (token, scope, owner, "", 0, "示例", 4102444800, ""))
     rev = store.group(scope)["config_revision"]
     policy = growth_policy.set_group(store, scope, {"limits": {"member_daily": 2, "group_daily": 1}}, rev)
@@ -858,6 +859,8 @@ async def test_custom_reference_is_scoped_recoverable_and_deleted_after_generati
         with Image.open(reference) as opened:
             assert opened.size == (320, 480)
         assert kwargs["require_reference"] and "雨夜" in prompt
+        assert "沿用参考图的绘制媒介" in prompt and "除非用户明确要求换画风" in prompt
+        assert kwargs["size"] == "1536*864"
         Image.new("RGB", (320, 480), "red").save(kwargs["out_path"])
         provider_called.set()
         return kwargs["out_path"]
@@ -870,11 +873,12 @@ async def test_custom_reference_is_scoped_recoverable_and_deleted_after_generati
     with store.db() as db:
         growth_media._add_quota(db, scope, actor)
 
-    request = replace(view, platform=view.platform, has_image_quote=True, attachment_kinds=("image",),
+    request = replace(view, platform="onebot", reply_message_id="original-picture",
                       resolver=SimpleNamespace(resolve=resolver))
-    await growth_media.dispatch(request, sender, store, "/生图", "把这张图改成雨夜")
+    await growth_media.dispatch(request, sender, store, "/生图", "尺寸=1:1 雨夜书店")
     card = sender.send_group_text.await_args.args[0]
-    assert "引用原图" in card and "已兑换 1 次" in card
+    assert "引用原图" in card and "已兑换 1 次" in card and "1024 × 1024" in card
+    assert not request.attachments_loaded
     with store.db() as db:
         offer = dict(db.execute("SELECT * FROM growth_media_offers").fetchone())
     reference = growth_reference.path_for(store, offer["reference"])
@@ -883,15 +887,26 @@ async def test_custom_reference_is_scoped_recoverable_and_deleted_after_generati
 
     with pytest.raises(ValueError, match="不属于"):
         await growth_media.dispatch(replace(view, user_id="other"), sender, store, "/确认生图", offer["id"])
-    await growth_media.dispatch(view, sender, store, "/立绘改词", offer["id"] + " 雨夜，用暖色灯光")
+    assert offer["size"] == "1024*1024" and offer["prompt"] == "雨夜书店"
+    with pytest.raises(ValueError, match="生图范围"):
+        await growth_media.dispatch(view, sender, store, "/生图尺寸", offer["id"] + " 4096x4096")
+    await growth_media.dispatch(view, sender, store, "/生图尺寸", offer["id"] + " 16:9")
+    with store.db() as db:
+        resized = dict(db.execute("SELECT * FROM growth_media_offers").fetchone())
+    assert resized["reference"] == offer["reference"] and resized["prompt"] == offer["prompt"]
+    with pytest.raises(ValueError, match="过期"):
+        await growth_media.dispatch(view, sender, store, "/确认生图", offer["id"])
+    await growth_media.dispatch(view, sender, store, "/立绘改词", resized["id"] + " 雨夜，用暖色灯光")
     with store.db() as db:
         updated = dict(db.execute("SELECT * FROM growth_media_offers").fetchone())
-    assert updated["id"] != offer["id"] and updated["reference"] == offer["reference"]
+    assert updated["id"] != resized["id"] and updated["reference"] == offer["reference"]
+    assert updated["size"] == "1536*864"
     await growth_media.dispatch(view, sender, store, "/确认生图", updated["id"])
     await asyncio.gather(*list(growth_media._tasks))
     assert provider_called.is_set()
     assert not reference.exists()
-    assert growth_media._job_for(store, scope, actor, updated["id"])["state"] == "ready"
+    job = growth_media._job_for(store, scope, actor, updated["id"])
+    assert job["state"] == "ready" and job["size"] == "1536*864"
     assert growth_receipts.query(store, scope, actor, "生图")[0]["业务状态"] == "已完成"
 
     unrelated = replace(view, message_id="missing-image")
@@ -905,3 +920,101 @@ async def test_custom_reference_is_scoped_recoverable_and_deleted_after_generati
     assert not growth_reference.path_for(store, waiting["reference"]).exists()
     assert growth_receipts.query(store, scope, actor, "生图")[0]["业务状态"] == "已取消"
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model,expected_mode", [("wan2.7-image-pro", "RGB"), ("qwen-image-3.0-pro", "RGBA")])
+async def test_provider_request_carries_reference_and_selected_size(tmp_path, monkeypatch, model, expected_mode):
+    import base64
+    import io
+    import httpx
+
+    from lib import media_gen
+
+    path = tmp_path / "reference.png"
+    with Image.new("RGBA", (300, 400), (255, 0, 0, 0)) as reference:
+        reference.putpixel((120, 100), (0, 255, 0, 255))
+        reference.save(path)
+    session = AsyncMock()
+    post = session.__aenter__.return_value.post
+    post.return_value = httpx.Response(200, json={"output": {"choices": [
+        {"message": {"content": [{"image": "https://test.invalid/img.png"}]}}]}})
+    monkeypatch.setattr(media_gen.httpx, "AsyncClient", lambda: session)
+    monkeypatch.setattr(media_gen, "_record_usage", lambda *args: None)
+    monkeypatch.setattr(media_gen, "_atomic_download", AsyncMock(return_value=True))
+    out = str(tmp_path / "out.png")
+    generated = await media_gen.generate_image(
+        "雨夜书店", out_path=out, reference_image_path=str(path), require_reference=True,
+        size="1536*864", negative_prompt="水印",
+        section_override={"model": model, "api_base": "https://test.invalid/image", "api_key": "mock"},
+    )
+    assert generated == out
+    request = post.await_args.kwargs["json"]
+    assert request["parameters"]["size"] == "1536*864"
+    assert ("negative_prompt" in request["parameters"]) == (expected_mode == "RGBA")
+    block = request["input"]["messages"][0]["content"][0]["image"]
+    prefix, _, encoded = block.partition(",")
+    assert prefix == "data:image/png;base64"
+    with Image.open(io.BytesIO(base64.b64decode(encoded))) as sent:
+        assert sent.mode == expected_mode and sent.size == (300, 400)
+        assert sent.getpixel((120, 100))[:3] == (0, 255, 0)
+        if expected_mode == "RGB":
+            assert sent.getpixel((0, 0)) == (242, 242, 242)
+        else:
+            assert sent.getpixel((0, 0))[3] == 0
+
+
+def test_group_image_size_options():
+    from agent import growth_image_sizes as dims
+
+    assert dims.extract_size("雨夜书店 尺寸=16:9") == ("雨夜书店", "1536*864")
+    assert dims.extract_size("比例：1：1 竖幅人物") == ("竖幅人物", "1024*1024")
+    assert dims.extract_size("尺寸=1536×1024 夜景") == ("夜景", "1536*1024")
+    assert dims.extract_size("尺寸=自动 夜景") == ("夜景", "")
+    assert dims.extract_size("雨夜书店") == ("雨夜书店", dims.DEFAULT_SIZE)
+    with pytest.raises(ValueError, match="一个"):
+        dims.extract_size("尺寸=1:1 夜景 尺寸=9:16")
+    with pytest.raises(ValueError, match="尺寸"):
+        dims.extract_size("夜景 尺寸=方形")
+
+
+
+@pytest.mark.asyncio
+async def test_reference_prompt_uses_vision_to_describe_visible_style(tmp_path, monkeypatch):
+    from lib import model_router
+
+    reference = tmp_path / "illustration.png"
+    with Image.new("RGB", (320, 480), "blue") as image:
+        image.save(reference)
+    vision = SimpleNamespace(supports_vision=True, chat_completion=AsyncMock(
+        return_value="沿用原图的干净墨线和平涂色块，以相同技法表现雨夜店窗。"))
+    flash = SimpleNamespace(supports_vision=False, chat_completion=AsyncMock(return_value="清晨橱窗。"))
+    router = SimpleNamespace(_reasoning_client=vision, _multimodal_client=None, flash_client=flash, reasoning_client=vision)
+    monkeypatch.setattr(model_router, "ModelRouter", lambda: router)
+
+    expanded = await growth_media._expand("把背景换成雨夜，35mm视角", reference=reference, standalone=True)
+    request = vision.chat_completion.await_args.kwargs
+    user_text, part = request["message"]
+    assert user_text == {"type": "text", "text": "把背景换成雨夜，35mm视角"}
+    assert part["type"] == "image_url" and part["image_url"]["url"].startswith("data:image/png;base64,")
+    system = request["history"][0]["content"]
+    assert "先看参考图" in system and "绘制媒介、线条、上色" in system
+    assert "焦段、机位和景深对应的构图" in system and "除非用户明确要求换画风" in system
+    assert expanded == "沿用原图的干净墨线和平涂色块，以相同技法表现雨夜店窗。"
+    flash.chat_completion.assert_not_called()
+
+    assert await growth_media._expand("清晨的书店", standalone=True) == "清晨橱窗。"
+    assert flash.chat_completion.await_args.kwargs["message"] == "清晨的书店"
+    assert "参考图" not in flash.chat_completion.await_args.kwargs["history"][0]["content"]
+
+    # Configured vision can fail while the reference remains available for generation.
+    vision.chat_completion.return_value = "响应超时"
+    fallback = await growth_media._expand("雨夜书店", reference=reference, standalone=True)
+    assert "沿用参考图画风" in fallback and "雨夜书店" in fallback
+    assert "墨线" not in fallback
+
+    vision.supports_vision = False
+    await growth_media._expand("雨夜书店", reference=reference, standalone=True)
+    request = flash.chat_completion.await_args.kwargs
+    assert request["message"] == "雨夜书店"
+    assert "具体特征只采用用户已给出的信息" in request["history"][0]["content"]

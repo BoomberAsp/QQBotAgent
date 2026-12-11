@@ -58,7 +58,7 @@ class DeepSeekClient:
 
     async def chat_completion(
         self,
-        message: str,
+        message: str | list[dict],
         history: list = None,
         timeout_set: float = 180.0,
         purpose: str = "chat",
@@ -66,7 +66,7 @@ class DeepSeekClient:
         """Simple chat completion — single message, no tools.
 
         Args:
-            message: User message text.
+            message: User text or multimodal content parts for a vision-capable model.
             history: Optional conversation history.
             timeout_set: Request timeout in seconds.
             purpose: Usage-ledger purpose tag (triage / profile / chat).

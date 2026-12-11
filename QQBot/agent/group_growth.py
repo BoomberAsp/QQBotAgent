@@ -105,12 +105,13 @@ def init(db):
     );
     CREATE TABLE IF NOT EXISTS growth_media_offers (
         id TEXT PRIMARY KEY, scope TEXT, actor TEXT, item TEXT, slot INTEGER,
-        prompt TEXT, expires REAL, reference TEXT NOT NULL DEFAULT ''
+        prompt TEXT, expires REAL, reference TEXT NOT NULL DEFAULT '',
+        size TEXT NOT NULL DEFAULT '1024*1536'
     );
     CREATE TABLE IF NOT EXISTS growth_media (
         id TEXT PRIMARY KEY, scope TEXT, actor TEXT, owner TEXT, day TEXT,
         state TEXT, path TEXT NOT NULL DEFAULT '', item TEXT NOT NULL DEFAULT '',
-        created REAL NOT NULL
+        created REAL NOT NULL, size TEXT NOT NULL DEFAULT '1024*1536'
     );
     CREATE INDEX IF NOT EXISTS growth_media_owner_day ON growth_media(owner, day, state);
     """)
@@ -126,6 +127,9 @@ def init(db):
         db.execute("ALTER TABLE growth_edits ADD COLUMN layout_version INTEGER NOT NULL DEFAULT 0")
     if "reference" not in {row[1] for row in db.execute("PRAGMA table_info(growth_media_offers)")}:
         db.execute("ALTER TABLE growth_media_offers ADD COLUMN reference TEXT NOT NULL DEFAULT ''")
+    for table in ("growth_media_offers", "growth_media"):
+        if "size" not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN size TEXT NOT NULL DEFAULT '1024*1536'")
     db.commit()
 
 

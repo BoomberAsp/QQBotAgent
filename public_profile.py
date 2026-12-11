@@ -219,8 +219,8 @@ def create_app(*, origin=None, store=None):
         current = await signed_in(request)
         body = await json_body(request)
         reference = body.get("reference")
-        brief = await call(generation.check_preview, current, body.get("description"), reference)
-        prompt = await growth_media._expand(brief, anchored=bool(reference), standalone=True)
+        brief, reference_path = await call(generation.check_preview, current, body.get("description"), reference)
+        prompt = await growth_media._expand(brief, reference=reference_path, standalone=True)
         return await call(generation.prepare, current, prompt, reference)
 
     @app.delete("/api/generation/preview")

@@ -292,7 +292,8 @@ def test_web_generation_uses_shared_quota_and_review(group, monkeypatch):
         preview = client.post(f"{endpoint}/preview", headers=WRITE, json=body)
         assert preview.status_code == 200, preview.text
         assert preview.json()["prompt"] == expand.return_value
-        expand.assert_awaited_once_with("在雨夜的书店", anchored=True, standalone=True)
+        reference_path = store.root / "growth_image_inputs" / (raw.json()["reference"] + ".png")
+        expand.assert_awaited_once_with("在雨夜的书店", reference=reference_path, standalone=True)
         payload = {"id": preview.json()["id"]}
         assert stranger.post(f"{endpoint}/jobs", headers=WRITE, json=payload).status_code == 400
         assert client.post(f"{endpoint}/jobs", headers=WRITE, json=payload).status_code == 400

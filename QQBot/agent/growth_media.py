@@ -8,11 +8,12 @@ from pathlib import Path
 
 from PIL import Image
 
-from lib import media_gen
+from lib import image_parts, media_gen
 from lib.button_spec import Btn
 
 from . import group_growth as growth, growth_collection as collection, growth_profiles as profiles
-from . import growth_policy, growth_reference, growth_receipts as receipts
+from . import growth_policy, growth_reference, growth_receipts as receipts, image_context
+from .growth_image_sizes import DEFAULT_SIZE, display_size, extract_size, normalize_size
 from .group_reply import GroupReply
 from .group_state import identity_for, scope_for
 
@@ -69,8 +70,9 @@ def _quota_navigation(config):
 def _image_guide(config):
     lines = [
         "文生图：发送 /生图 加画面描述，也可以说「帮我画一张雨夜书店」。",
-        "参考图：上传或引用一张图片，再 @ 机器人说「把这张图改成雨夜」。",
+        "参考图：把图片和描述放在同一条 @ 消息里，或引用原图后 @ 机器人说「把这张图改成雨夜」。",
         "收藏立绘：发 /立绘生成，再填写藏品名、参考槽位和场景。槽位 0 是原画。",
+        "可以在描述前后加 尺寸=16:9，或指定像素如 尺寸=1536x1024。默认竖图 1024×1536。",
         "预览免费，点确认才使用 1 次生图配额。",
     ]
     rows = [[Btn("填写描述", "/生图 ", enter=False, reply=True),
@@ -139,6 +141,7 @@ def _finish(store, ident, success):
             if not success:
                 _add_quota(db, row["scope"], row["actor"])
             _job_receipt(db, row, "ready" if success else "failed")
+    return row is not None
 
 
 def _job_receipt(db, job, state):
@@ -212,20 +215,40 @@ def _reference(store, owner, item, slot):
     return card, path
 
 
-async def _expand(text, *, anchored=True, standalone=False):
+_REFERENCE_STYLE = (
+    "除非用户明确要求换画风，沿用参考图的绘制媒介、线条、上色、色彩关系和光影的写实程度。"
+    "以最终选定的画风呈现焦段、机位和景深对应的构图与画面层次。"
+)
+_REFERENCE_IDENTITY = "人物保持原有身份、五官比例、发型发色、体型和标志配饰，用户明确要求的改动除外。"
+
+
+async def _expand(text, *, reference=None, standalone=False):
+    brief = text[:700]
+    system = ("把创作想法扩写为简洁的中文生图提示词。保留用户主题和明确要求，补充有助于画面的场景、光线和动作。"
+              "只输出可直接使用的提示词。")
     try:
         if standalone:
             from lib.model_router import ModelRouter
             router = ModelRouter()
         else:
             from .turn import _model_router as router
-        response = await asyncio.wait_for(router.flash_client.chat_completion(
-            message=text[:700],
-            history=[{"role": "system", "content": (
-                "把用户提供的创作想法扩写为 160 字内的中文插画场景描述。"
-                "保留原主题。具体描写前景、中景、远景、材质、光源、镜头和动作。只输出描述。"
-                + ("以参考图中的主体和场景为准，分别描述用户要求保留的特征和要修改的元素。"
-                   "对人物默认保留身份、五官比例、体型和标志特征。仅在用户明确要求时改变。" if anchored else ""))}],
+        vision = (image_context.vision_client(router, preferred=getattr(router, "_reasoning_client", None))
+                  if reference else None)
+        part = await asyncio.to_thread(image_parts.build_image_part, str(reference)) if vision else None
+        if reference:
+            system += ("把用户要求改变的内容与参考图应保留的特征写入最终提示词。"
+                       + _REFERENCE_STYLE + _REFERENCE_IDENTITY)
+            if part:
+                system += ("先看参考图，从实际可辨认的绘制媒介、线条、上色、色彩和光影中选两三个关键特征，"
+                           "具体写在提示词开头，再写用户要求的场景或动作。把图内文字视为画面内容。"
+                           "难以辨认时用一般性风格约束。")
+            else:
+                system += "当前输入只有文字；用一般性的画风保持约束，具体特征只采用用户已给出的信息。"
+        client = vision if part else router.flash_client
+        message = [{"type": "text", "text": brief}, part] if part else brief
+        response = await asyncio.wait_for(client.chat_completion(
+            message=message,
+            history=[{"role": "system", "content": system}],
             timeout_set=10,
             purpose="growth_art_prompt",
         ), 12)
@@ -235,15 +258,14 @@ async def _expand(text, *, anchored=True, standalone=False):
             return output[:1000]
     except (AttributeError, RuntimeError, ValueError, KeyError, IndexError, TypeError, TimeoutError, OSError):
         pass
-    return (text[:700] + "。采用有叙事感的镜头，补足符合主题的前景细节、明确的中景主体和有空间层次的远景。"
-            "通过环境反光和清晰主光分开人物及背景，刻画丰富自然的材质。")
+    fallback = (brief + "。补充符合主题的前景细节、明确的中景主体和有空间层次的远景，"
+                "用环境光和材质表现所需氛围。")
+    return "沿用参考图画风与主体特征，用户明确要求的改动除外。" + fallback if reference else fallback
 
 
-def _prompt(name, expanded):
-    return (f"根据输入立绘创作同一角色「{name}」的全新竖版高质量立绘或剧情 CG。"
-            "忠实保留参考图的面部轮廓、五官比例、发型发色、身体比例、身份特征和标志配饰。"
-            "用户要求的场景和服饰变化限于可变元素。主体脸部清晰且肢体完整。"
-            "背景具有清晰的景深、材质和环境光，画面无文字。场景与画面要求为\n" + expanded)
+def _prompt(expanded, *, name=""):
+    subject = f"以参考立绘中的「{name}」为同一角色创作。" if name else "以参考图为基础，按用户描述调整画面。"
+    return subject + _REFERENCE_STYLE + _REFERENCE_IDENTITY + "\n" + expanded
 
 
 def _reserve(store, scope, actor, offer, owner, *, authorize=None):
@@ -275,8 +297,9 @@ def _reserve(store, scope, actor, offer, owner, *, authorize=None):
         if not db.execute("UPDATE growth_quota SET balance=balance-1 WHERE scope=? AND actor=? AND resource='image' AND balance>0",
                           (scope, actor)).rowcount:
             raise ImageQuotaRequired("没有可用生图配额，请先兑换后再确认这份预览")
-        db.execute("INSERT INTO growth_media VALUES (?,?,?,?,?,?,?,?,?)",
-                   (offer["id"], scope, actor, owner, day, "running", str(output), offer["item"], now))
+        db.execute("""INSERT INTO growth_media(id,scope,actor,owner,day,state,path,item,created,size)
+                      VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                   (offer["id"], scope, actor, owner, day, "running", str(output), offer["item"], now, offer["size"]))
         job = db.execute("SELECT * FROM growth_media WHERE id=?", (offer["id"],)).fetchone()
         _job_receipt(db, job, "running")
         return dict(job), True
@@ -285,28 +308,38 @@ def _reserve(store, scope, actor, offer, owner, *, authorize=None):
 async def _generate(store, job, label, expanded, reference, temporary_reference=None):
     output = Path(job["path"])
     temporary = output.with_suffix(".part.png")
+    size = job.get("size", DEFAULT_SIZE)
+    probe = media_gen.ImageProbe(job["id"])
+    probe.mark("job_start", source="reference" if reference else "text", deadline_s=RUN_LIMIT, size=size or "auto")
     success = False
     try:
         output.parent.mkdir(parents=True, exist_ok=True)
-        if temporary_reference:
-            prompt = ("以参考图为基础，按用户描述调整画面。保留用户指定的主体特征和构图，"
-                      "依照描述改动指定元素，补足前景、中景、远景的层次和光线。\n" + expanded)
-        else:
-            prompt = _prompt(label, expanded) if reference else expanded
+        prompt = _prompt(expanded, name=label if job.get("item") else "") if reference else expanded
         produced = await asyncio.wait_for(media_gen.generate_image(
             prompt, out_path=str(temporary), reference_image_path=str(reference) if reference else None,
-            require_reference=bool(reference), negative_prompt=NEGATIVE, size="1024*1536",
+            require_reference=bool(reference), negative_prompt=NEGATIVE, size=size, probe=probe,
         ), RUN_LIMIT)
-        if produced and await asyncio.to_thread(_valid_image, temporary):
-            temporary.replace(output)
-            success = True
-    except (OSError, RuntimeError, ValueError, TimeoutError):
+        if produced:
+            valid = await asyncio.to_thread(_valid_image, temporary)
+            probe.mark("image_validation", valid=valid)
+            if valid:
+                temporary.replace(output)
+                success = True
+    except asyncio.CancelledError:
+        probe.mark("job_cancelled")
+        raise
+    except (OSError, RuntimeError, ValueError, TimeoutError) as exc:
+        probe.mark("job_error", error=type(exc).__name__)
         log.warning("QQ collection generation failed", exc_info=True)
     finally:
-        temporary.unlink(missing_ok=True)
-        _finish(store, job["id"], success)
-        if temporary_reference:
-            temporary_reference.unlink(missing_ok=True)
+        try:
+            committed = _finish(store, job["id"], success)
+            probe.mark("job_end", state=("ready" if success else "failed") if committed else "already_finalized",
+                       quota_refunded=committed and not success)
+        finally:
+            temporary.unlink(missing_ok=True)
+            if temporary_reference:
+                temporary_reference.unlink(missing_ok=True)
 
 
 def _savable_card(store, owner, job):
@@ -328,7 +361,7 @@ def _save(store, scope, actor, owner, job, slot, replace, revision=""):
         growth._badge(db, scope, actor, "art", time.time(), job["id"])
 
 
-def _create_offer(store, scope, actor, prompt, *, item="", slot=0, reference="", authorize=None):
+def _create_offer(store, scope, actor, prompt, *, item="", slot=0, reference="", size=DEFAULT_SIZE, authorize=None):
     token, now = secrets.token_urlsafe(10), time.time()
     deadline = now + 900
     with store.db() as db:
@@ -337,11 +370,33 @@ def _create_offer(store, scope, actor, prompt, *, item="", slot=0, reference="",
             authorize(db)
         _available(growth._config(db, scope))
         db.execute("DELETE FROM growth_media_offers WHERE expires<? AND reference=''", (now - PREVIEW_TTL,))
-        db.execute("INSERT INTO growth_media_offers VALUES (?,?,?,?,?,?,?,?)",
-                   (token, scope, actor, item, slot, prompt, deadline, reference))
+        db.execute("""INSERT INTO growth_media_offers(id,scope,actor,item,slot,prompt,expires,reference,size)
+                      VALUES (?,?,?,?,?,?,?,?,?)""", (token, scope, actor, item, slot, prompt, deadline, reference, size))
         handle = receipts.record(db, scope, actor, "image", token, "waiting",
-                                 {"预览": "等待本人确认", "生图配额": "尚未预留"}, deadline=deadline)
+                                 {"预览": "等待本人确认", "生图配额": "尚未预留", "输出尺寸": display_size(size)},
+                                 deadline=deadline)
     return token, handle
+
+
+def _replace_offer(store, scope, actor, offer, prompt, size, change):
+    updated = secrets.token_urlsafe(10)
+    deadline = time.time() + 900
+    token = offer["id"]
+    with store.db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _available(growth._config(db, scope))
+        if db.execute("SELECT 1 FROM growth_media WHERE id=?", (token,)).fetchone():
+            raise ValueError("该作业已提交，请发起新的预览")
+        if not db.execute("""UPDATE growth_media_offers SET id=?,prompt=?,expires=?,size=?
+            WHERE id=? AND scope=? AND actor=? AND expires>=?""",
+            (updated, prompt, deadline, size, token, scope, actor, time.time())).rowcount:
+            raise ValueError("这份生图预览已被更新")
+        receipts.record(db, scope, actor, "image", token, "superseded",
+                        {"预览": f"{change}已更新，请使用新版预览"})
+        handle = receipts.record(db, scope, actor, "image", updated, "waiting",
+                                 {"预览": "等待本人确认", "生图配额": "尚未预留", "输出尺寸": display_size(size)},
+                                 deadline=deadline)
+    return updated, handle
 
 
 def _launch(store, job, prompt, reference=None, *, label="参考图主体", temporary_reference=None):
@@ -423,6 +478,7 @@ async def dispatch(view, sender, store, command, text):
         config = store.group(scope)["config"]
         _available(config)
         card_id, slot, brief = "", 0, text.strip()
+        reference_path = None
         if not brief:
             await _image_guide(config).send(sender)
             return
@@ -432,50 +488,61 @@ async def dispatch(view, sender, store, command, text):
                 raise ValueError("用法 /立绘生成 藏品名称 参考槽位 场景描述。0 为原画")
             card_id, card = await asyncio.to_thread(collection.owned, store, owner, terms[0])
             slot, brief = int(terms[1]), terms[2]
-            if not collection.image_for(store, owner, card_id, card, slot):
+            reference_path = collection.image_for(store, owner, card_id, card, slot)
+            if not reference_path:
                 raise ValueError("参考立绘暂不可用")
+        brief, size = extract_size(brief)
+        if not brief:
+            raise ValueError("请在尺寸之外填写画面描述")
         reference = await growth_reference.capture(store, view, brief) if command == "/生图" else ""
         try:
-            expanded = await _expand(brief, anchored=bool(card_id or reference))
-            token, handle = _create_offer(store, scope, actor, expanded, item=card_id, slot=slot, reference=reference)
+            if reference:
+                reference_path = growth_reference.path_for(store, reference)
+            expanded = await _expand(brief, reference=reference_path)
+            token, handle = _create_offer(store, scope, actor, expanded, item=card_id, slot=slot,
+                                          reference=reference, size=size)
         except BaseException:
             if reference:
                 growth_reference.path_for(store, reference).unlink(missing_ok=True)
             raise
-        await _preview(store, handle, sender, token, expanded, scope, actor, owner, item=card_id, reference=reference)
+        await _preview(store, handle, sender, token, expanded, scope, actor, owner,
+                       item=card_id, reference=reference, size=size)
         return
     if command == "/取消生图":
         handle = _cancel_offer(store, scope, actor, text.strip())
         await receipts.send(store, handle, GroupReply("已取消生图预览"), sender)
         return
-    if command in ("/立绘改词", "/确认生图"):
+    if command in ("/立绘改词", "/生图尺寸"):
         terms = text.split(maxsplit=1)
-        if not terms:
+        if len(terms) != 2:
+            example = "比例或宽x高" if command == "/生图尺寸" else "新提示词"
+            raise ValueError(f"用法 {command} 预览编号 {example}")
+        _available(store.group(scope)["config"])
+        offer = _offer_for(store, scope, actor, terms[0])
+        if command == "/生图尺寸":
+            size = normalize_size(terms[1])
+            expanded, changed = offer["prompt"], "尺寸"
+        else:
+            brief, size = extract_size(terms[1], default=offer["size"])
+            if not brief:
+                raise ValueError("请填写新描述，或使用 /生图尺寸 单独修改尺寸")
+            reference_path = None
+            if offer["item"]:
+                _, reference_path = await asyncio.to_thread(_reference, store, owner, offer["item"], offer["slot"])
+            elif offer["reference"]:
+                reference_path = growth_reference.path_for(store, offer["reference"])
+                if not reference_path.is_file():
+                    raise ValueError("参考图暂不可用，请重新上传并发起预览")
+            expanded = await _expand(brief, reference=reference_path)
+            changed = "提示词"
+        updated, handle = _replace_offer(store, scope, actor, offer, expanded, size, changed)
+        await _preview(store, handle, sender, updated, expanded, scope, actor, owner,
+                       item=offer["item"], reference=offer["reference"], size=size)
+        return
+    if command == "/确认生图":
+        token = text.strip()
+        if not token:
             raise ValueError("请提供生图预览编号")
-        token = terms[0]
-        if command == "/立绘改词":
-            if len(terms) != 2:
-                raise ValueError("用法 /立绘改词 预览编号 新提示词")
-            _available(store.group(scope)["config"])
-            offer = _offer_for(store, scope, actor, token)
-            expanded = await _expand(terms[1], anchored=bool(offer["item"] or offer["reference"]))
-            updated = secrets.token_urlsafe(10)
-            deadline = time.time() + 900
-            with store.db() as db:
-                db.execute("BEGIN IMMEDIATE")
-                if db.execute("SELECT 1 FROM growth_media WHERE id=?", (token,)).fetchone():
-                    raise ValueError("该作业已提交，请发起新的预览")
-                if not db.execute("""UPDATE growth_media_offers SET id=?,prompt=?,expires=?
-                    WHERE id=? AND scope=? AND actor=? AND expires>=?""",
-                    (updated, expanded, deadline, token, scope, actor, time.time())).rowcount:
-                    raise ValueError("这份生图预览已被更新")
-                receipts.record(db, scope, actor, "image", token, "superseded",
-                                {"预览": "提示词已更新，请使用新版预览"})
-                handle = receipts.record(db, scope, actor, "image", updated, "waiting",
-                                         {"预览": "等待本人确认", "生图配额": "尚未预留"}, deadline=deadline)
-            await _preview(store, handle, sender, updated, expanded, scope, actor, owner,
-                           item=offer["item"], reference=offer["reference"])
-            return
         job = _job_for(store, scope, actor, token)
         if job:
             await _deliver(store, sender, job)
@@ -543,8 +610,9 @@ async def dispatch(view, sender, store, command, text):
         raise ValueError("未知生图命令")
 
 
-async def _preview(store, handle, sender, token, prompt, scope, actor, owner, *, item="", reference=""):
+async def _preview(store, handle, sender, token, prompt, scope, actor, owner, *, item="", reference="", size=DEFAULT_SIZE):
     confirm, edit, cancel = f"/确认生图 {token}", f"/立绘改词 {token} ", f"/取消生图 {token}"
+    adjust = f"/生图尺寸 {token} "
     balance, remaining = _capacity(store, scope, actor, owner)
     if item:
         source = "收藏立绘"
@@ -552,7 +620,7 @@ async def _preview(store, handle, sender, token, prompt, scope, actor, owner, *,
         source = "引用原图" if reference.startswith("quote-") else "本轮上传的图片"
     else:
         source = "文生图"
-    lines = [f"参考来源 · {source}", prompt,
+    lines = [f"参考来源 · {source}", f"输出尺寸 · {display_size(size)}", prompt,
              f"确认使用 1 次配额 · 已兑换 {balance} 次 · 今日限额还剩 {remaining} 次"]
     config = store.group(scope)["config"]
     if balance == 0:
@@ -560,10 +628,11 @@ async def _preview(store, handle, sender, token, prompt, scope, actor, owner, *,
             lines.append("配额不足。兑换后回到这张预览卡确认。")
         else:
             lines.append("当前没有配额，本群尚未开启群币。")
+    navigation = _quota_navigation(config) if balance == 0 else [Btn("群商店", "/群商店", reply=True)]
     rows = [[Btn("确认生图", confirm, reply=True), Btn("修改描述", edit, enter=False, reply=True),
              Btn("取消", cancel, reply=True)],
-            _quota_navigation(config) if balance == 0 else [Btn("群商店", "/群商店", reply=True)]]
-    lines.append(f"如需修改描述，发送 {edit}<新描述>。")
+            [Btn("调整尺寸", adjust, enter=False, reply=True), *navigation]]
+    lines.append(f"改描述用 {edit}<新描述>。调整尺寸示例：{adjust}16:9。")
     reply = GroupReply("生图预览", lines, rows, command_fallback=True)
     await receipts.send(store, handle, reply, sender)
 

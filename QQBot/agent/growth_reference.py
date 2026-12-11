@@ -3,6 +3,7 @@
 import asyncio
 import re
 import secrets
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -19,7 +20,10 @@ REQUEST = re.compile(
 )
 HELP = re.compile(r"^(?:怎么|怎样|如何|请问|想问)|(?:怎么|如何)(?:用|生图|画图)|使用说明|"
                   r"(?:生图|画图|图生图)(?:功能|工具|配额|上限|价格|收费|怎么)")
-WANTS_REFERENCE = re.compile(r"(?:根据|参考|照着|以|用|把|将|给)\s*(?:这|那|上传的|引用的|上面那)(?:一)?(?:张|幅|份)?(?:参考图|图片|照片|图)|图生图|保留原图")
+WANTS_REFERENCE = re.compile(
+    r"(?:根据|参考|照着|按照|以|用|把|将|给)\s*(?:这|那|(?:我)?(?:刚发|上传|引用)的|上面那)"
+    r"(?:一)?(?:张|幅|份)?(?:参考图|图片|照片|原图|图)|(?:根据|照着|按照|用)参考图|图生图|保留原图"
+)
 IMAGE_SUFFIXES = frozenset({".png", ".jpeg", ".jpg", ".webp"})
 
 
@@ -58,8 +62,10 @@ def save_input(store, raw, *, quoted=False):
 
 
 async def capture(store, view, brief):
-    if not (view.attachment_kinds or view.attachments or view.has_image_quote):
-        if WANTS_REFERENCE.search(brief):
+    expects_reference = bool(WANTS_REFERENCE.search(brief) or view.has_image_quote
+                             or "image" in view.attachment_kinds or any(_is_image(att) for att in view.attachments))
+    if not (view.attachment_kinds or view.attachments or view.has_image_quote or view.reply_message_id):
+        if expects_reference:
             raise ValueError("本轮未收到参考图，请上传一张图片或引用原图后 @ 机器人")
         return ""
 
@@ -67,7 +73,10 @@ async def capture(store, view, brief):
         workspace = Path(folder)
         token = _current_user_workspace.set(str(workspace))
         try:
-            attachments = await view.load_attachments()
+            # A reply can expose its images only through the resolver. Keep temporary
+            # download paths out of the original event's attachment cache.
+            source = replace(view, attachments=[], attachments_loaded=False) if view.resolver else view
+            attachments = await source.load_attachments()
         except (OSError, RuntimeError) as exc:
             raise ValueError("参考图暂时无法下载，请重新上传原图") from exc
         finally:
@@ -79,7 +88,7 @@ async def capture(store, view, brief):
         if len(chosen) > 1:
             raise ValueError("一次生图可用一张参考图，请单独发送或引用要使用的那张图")
         if not chosen:
-            if "image" in view.attachment_kinds or view.has_image_quote or WANTS_REFERENCE.search(brief):
+            if expects_reference or any(_is_image(att) for att in attachments):
                 raise ValueError("本轮未取得可用参考图，请重新上传静态 PNG、JPEG 或 WebP")
             return ""
         try:

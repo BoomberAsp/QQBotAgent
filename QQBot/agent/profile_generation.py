@@ -95,6 +95,7 @@ def _staged(db, store, current, reference, *, consume=False):
     exists = bool(row.rowcount) if consume else bool(row.fetchone())
     if not exists or not path.is_file():
         raise ValueError("参考图不可用，请重新上传。")
+    return path
 
 
 def check_preview(store, current, brief, reference):
@@ -102,10 +103,9 @@ def check_preview(store, current, brief, reference):
         raise ValueError("请输入 1 至 700 字的画面描述。")
     with store.db() as db:
         _stage_gate(db, current)
-        if reference is not None:
-            _staged(db, store, current, reference)
+        reference_path = _staged(db, store, current, reference) if reference is not None else None
     media._recover(store)
-    return brief.strip()
+    return brief.strip(), reference_path
 
 
 def prepare(store, current, prompt, reference):

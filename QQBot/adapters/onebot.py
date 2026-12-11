@@ -367,8 +367,10 @@ def build_view(bot: Bot, event: MessageEvent) -> InboundMessage:
     reply = getattr(event, "reply", None)
     reply_id = reply_message_id(event)
     author = ""
-    if reply_id and str(getattr(reply, "message_id", "") or "") == reply_id:
+    quote_segments = ()
+    if reply_id and str(getattr(reply, "message_id", "") or getattr(reply, "id", "") or "") == reply_id:
         author = str(getattr(getattr(reply, "sender", None), "user_id", "") or "")
+        quote_segments = getattr(reply, "message", None) or ()
     explicit_mention, other_mentions = _group_mentions(event) if is_group else (False, ())
     media_segments = [seg.type for seg in event.message if seg.type not in {"at", "text", "reply"}]
     author_display = getattr(event, "sender", None)
@@ -391,6 +393,7 @@ def build_view(bot: Bot, event: MessageEvent) -> InboundMessage:
         reply_context="" if is_group else build_reply_context(event),
         reply_message_id=reply_id,
         reply_author_id=author,
+        has_image_quote=any(getattr(segment, "type", None) in {"image", "mface"} for segment in quote_segments),
         is_sticker=not reply_id and media_segments == ["mface"],
         actor_role=str(getattr(getattr(event, "sender", None), "role", "member")),
         reply_to_bot=bool(is_group and author == str(event.self_id)),

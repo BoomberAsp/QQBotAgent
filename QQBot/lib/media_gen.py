@@ -20,17 +20,21 @@ bond 三重门 + agent/asset_memory.py 的 prompt_hash 去重）。
 配置读取：config/models_settings.json 的 IMAGE_GEN_MODEL / TTS_MODEL 段
 （每次调用现读，兼容面板热重载；与 multimodal_client.get_section 同源）。
 
-本模块不依赖 nonebot；httpx 之外无三方依赖，可离线单测（mock httpx）。
+本模块不依赖 nonebot；HTTP 请求可离线单测（mock httpx）。万相 PNG 参考图兼容转换按需使用 Pillow。
 """
 from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import logging
 import mimetypes
 import os
+import re
 import sys
+import time
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
@@ -56,6 +60,43 @@ _TTS_HARD_CHAR_LIMIT = 600
 
 def _log(msg: str) -> None:
     print(f"[MediaGen] {msg}", file=sys.stderr, flush=True)
+
+
+class ImageProbe:
+    """Correlate a group image job without logging any request or response content."""
+
+    _HTTP_STAGES = {
+        "connect_tcp", "start_tls", "send_request_headers", "send_request_body",
+        "receive_response", "receive_response_headers", "receive_response_body",
+    }
+
+    def __init__(self, job_id: str):
+        self.job_id = job_id
+        self.started = time.monotonic()
+
+    def mark(self, phase: str, **fields) -> None:
+        entry = {"ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                 "job": self.job_id, "phase": phase,
+                 "ms": round((time.monotonic() - self.started) * 1000), **fields}
+        try:
+            print("[ImageProbe] " + json.dumps(entry, ensure_ascii=True), file=sys.stderr, flush=True)
+        except OSError:
+            logger.debug("Could not write image probe event", exc_info=True)
+
+    def extensions(self, operation: str, attempt: int) -> dict:
+        async def trace(event, info):
+            _, stage, state = event.rsplit(".", 2)
+            if stage in self._HTTP_STAGES:
+                fields = {"error": type(info["exception"]).__name__} if "exception" in info else {}
+                self.mark(operation, attempt=attempt, stage=stage, state=state, **fields)
+
+        return {"extensions": {"trace": trace}}
+
+
+def _provider_request_id(response: httpx.Response, result=None) -> str:
+    request_id = (response.headers.get("x-dashscope-request-id") or response.headers.get("x-request-id")
+                  or (result.get("request_id") if isinstance(result, dict) else ""))
+    return request_id if isinstance(request_id, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", request_id) else ""
 
 
 def _load_section(name: str) -> Optional[dict]:
@@ -159,15 +200,18 @@ def _record_usage(section: dict, result: dict, purpose: str, extra: Dict[str, An
         pass
 
 
-async def _atomic_download(url: str, out_path: str, timeout: float,
-                           max_bytes: int) -> bool:
+async def _atomic_download(url: str, out_path: str, timeout: float, max_bytes: int, *,
+                           probe: Optional[ImageProbe] = None, attempt: int = 1) -> bool:
     """Download url → out_path (tmp + os.replace). True on success."""
     if not url:
         return False
     tmp = out_path + ".part"
+    options = probe.extensions("download_http", attempt) if probe else {}
     try:
         async with httpx.AsyncClient(follow_redirects=True) as client:
-            async with client.stream("GET", url, timeout=timeout) as resp:
+            async with client.stream("GET", url, timeout=timeout, **options) as resp:
+                if probe:
+                    probe.mark("download_response", attempt=attempt, status=resp.status_code)
                 resp.raise_for_status()
                 total = 0
                 os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
@@ -175,20 +219,31 @@ async def _atomic_download(url: str, out_path: str, timeout: float,
                     async for chunk in resp.aiter_bytes(65536):
                         total += len(chunk)
                         if total > max_bytes:
-                            _log(f"download exceeded {max_bytes}B cap: {url[:80]}")
+                            if probe:
+                                probe.mark("download_failed", attempt=attempt, reason="size_limit", bytes_read=total)
+                            else:
+                                _log(f"download exceeded {max_bytes}B cap")
                             return False
                         f.write(chunk)
         if total <= 0:
+            if probe:
+                probe.mark("download_failed", attempt=attempt, reason="empty_response")
             return False
         os.replace(tmp, out_path)
+        if probe:
+            probe.mark("download_complete", attempt=attempt, bytes_read=total)
         return True
     except Exception as e:  # noqa: BLE001
-        _log(f"download failed ({type(e).__name__}: {e}): {url[:80]}")
+        if probe:
+            probe.mark("download_failed", attempt=attempt, reason=type(e).__name__)
+        else:
+            _log(f"download failed ({type(e).__name__})")
+        return False
+    finally:
         try:
             os.remove(tmp)
         except OSError:
             pass
-        return False
 
 
 def _guess_ext(url: str, content_type: str, fallback: str) -> str:
@@ -199,7 +254,29 @@ def _guess_ext(url: str, content_type: str, fallback: str) -> str:
     return fallback
 
 
-# ── 图像生成（qwen-image，同步 multimodal-generation 端点）────────────
+# ── 图像生成（同步 multimodal-generation 端点）──────────────────────
+
+
+_WAN_27_IMAGE = {"wan2.7-image", "wan2.7-image-pro"}
+
+
+def _opaque_png(raw: bytes) -> bytes:
+    """Wan 2.7 accepts PNG references with no alpha channel."""
+    if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return raw
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(raw), formats=["PNG"]) as image:
+            if "A" not in image.getbands() and "transparency" not in image.info:
+                return raw
+            with image.convert("RGBA") as pixels, Image.new("RGB", image.size, "#f2f2f2") as background:
+                with pixels.getchannel("A") as alpha, io.BytesIO() as encoded:
+                    background.paste(pixels, mask=alpha)
+                    background.save(encoded, format="PNG")
+                    return encoded.getvalue()
+    except Image.DecompressionBombError as exc:
+        raise OSError("参考图像素过大") from exc
 
 
 async def generate_image(
@@ -213,6 +290,7 @@ async def generate_image(
     timeout: Optional[float] = None,
     section_override: Optional[dict] = None,
     error_sink: Optional[dict] = None,
+    probe: Optional[ImageProbe] = None,
 ) -> Optional[str]:
     """Generate one image; download it to out_path; return the path or None.
 
@@ -226,27 +304,38 @@ async def generate_image(
     时跳过配置现读，用调用方的会话凭证/目录模型；error_sink 非 None 时
     失败原因写入 sink["message"]（UI 需要可读错误，bot 调用方不受影响）。
     """
-    def _fail(msg: str) -> None:
-        _log(msg)
+    def _fail(msg: str, reason: str) -> None:
+        if probe:
+            probe.mark("generation_failed", reason=reason)
+        else:
+            _log(msg)
         if error_sink is not None:
             error_sink["message"] = msg
         return None
 
     section = section_override or _load_section("IMAGE_GEN_MODEL")
     if not _configured(section):
-        return _fail("image generation not configured (IMAGE_GEN_MODEL)")
+        return _fail("image generation not configured (IMAGE_GEN_MODEL)", "configuration")
     prompt = (prompt or "").strip()
     if not prompt:
-        return _fail("prompt 为空")
+        return _fail("prompt 为空", "empty_prompt")
     if timeout is None:
         timeout = float(section.get("timeout", 60))
     max_retries = int(section.get("max_retries", 1))
 
+    model = section.get("model")
+    wan_27 = model in _WAN_27_IMAGE
     content: list = []
+    reference_bytes = 0
     if reference_image_path and os.path.isfile(reference_image_path):
         try:
             with open(reference_image_path, "rb") as f:
-                encoded = base64.b64encode(f.read()).decode("utf-8")
+                raw = f.read()
+            if wan_27:
+                raw = _opaque_png(raw)
+            reference_bytes = len(raw)
+            encoded = base64.b64encode(raw).decode("utf-8")
+            del raw
             mime = mimetypes.guess_type(reference_image_path)[0] or "image/png"
             if encoded or not require_reference:
                 content.append({"image": f"data:{mime};base64,{encoded}"})
@@ -254,16 +343,16 @@ async def generate_image(
             if not require_reference:
                 _log(f"cannot read reference image ({e}); falling back to T2I")
     if require_reference and not content:
-        return _fail("参考图无法读取，请重新上传")
+        return _fail("参考图无法读取，请重新上传", "unreadable_reference")
     content.append({"text": prompt[:4000]})
 
     parameters: Dict[str, Any] = {"watermark": False}
-    if negative_prompt:
+    if negative_prompt and not wan_27:
         parameters["negative_prompt"] = negative_prompt[:500]
     if size:
         parameters["size"] = size
     body = {
-        "model": section.get("model"),
+        "model": model,
         "input": {"messages": [{"role": "user", "content": content}]},
         "parameters": parameters,
     }
@@ -273,39 +362,54 @@ async def generate_image(
     }
 
     endpoint = image_endpoint(section["api_base"])
+    if probe:
+        probe.mark("model_gate_wait", reference_bytes=reference_bytes, input_images=int(bool(reference_bytes)),
+                   timeout_s=timeout, max_retries=max_retries)
     async with _sem("image"):
-        for attempt in range(max_retries + 1):
+        for attempt in range(1, max_retries + 2):
+            options = probe.extensions("model_http", attempt) if probe else {}
+            if probe:
+                probe.mark("model_request", attempt=attempt, host=urlsplit(endpoint).hostname)
             try:
                 async with httpx.AsyncClient() as client:
                     resp = await client.post(
-                        endpoint, headers=headers, json=body, timeout=timeout,
+                        endpoint, headers=headers, json=body, timeout=timeout, **options,
                     )
-                if resp.status_code >= 500 and attempt < max_retries:
+                if probe:
+                    probe.mark("model_response", attempt=attempt, status=resp.status_code,
+                               provider_request_id=_provider_request_id(resp))
+                if resp.status_code >= 500 and attempt <= max_retries:
                     _log(f"image gen HTTP {resp.status_code}; retrying once")
                     await asyncio.sleep(1.0)
                     continue
                 if resp.status_code >= 400:
                     # 4xx = 审核拒绝/参数错/配额——不重试（重试只会重复计费）
                     return _fail(f"image gen rejected HTTP {resp.status_code}: "
-                                 f"{resp.text[:200]}")
+                                 f"{resp.text[:200]}", "http_status")
                 result = resp.json()
                 _record_usage(section, result, "image_gen", {"kind": "image"})
                 image_url = _extract_image_url(result)
                 if not image_url:
                     return _fail("image gen returned no url: "
-                                 f"{json.dumps(result, ensure_ascii=False)[:300]}")
+                                 f"{json.dumps(result, ensure_ascii=False)[:300]}", "missing_image_url")
+                download_options = {}
+                if probe:
+                    probe.mark("download_start", attempt=attempt, provider_request_id=_provider_request_id(resp, result))
+                    download_options = {"probe": probe, "attempt": attempt}
                 if await _atomic_download(image_url, out_path, timeout=60.0,
-                                          max_bytes=_MAX_IMAGE_BYTES):
+                                          max_bytes=_MAX_IMAGE_BYTES, **download_options):
                     return out_path
-                return _fail("图像下载失败（超时/超限/网络）")
+                return _fail("图像下载失败（超时/超限/网络）", "download")
             except (httpx.TimeoutException, httpx.NetworkError) as e:
-                if attempt < max_retries:
+                if probe:
+                    probe.mark("model_transport_failed", attempt=attempt, error=type(e).__name__)
+                if attempt <= max_retries:
                     _log(f"image gen {type(e).__name__}; retrying once")
                     await asyncio.sleep(1.0)
                     continue
-                return _fail(f"image gen failed after retry: {type(e).__name__}: {e}")
+                return _fail(f"image gen request failed: {type(e).__name__}: {e}", type(e).__name__)
             except Exception as e:  # noqa: BLE001
-                return _fail(f"image gen error: {type(e).__name__}: {e}")
+                return _fail(f"image gen error: {type(e).__name__}: {e}", type(e).__name__)
     return None
 
 

@@ -450,8 +450,8 @@ CREATE_IMAGE_SCHEMA: Dict[str, Any] = {
     "properties": {
         "description": {
             "type": "string",
-            "description": "要画的内容描述（从用户请求提炼：场景/动作/表情/服装等，"
-                           "≤100字；角色外观由系统自动附加，无需重复描述长相）",
+            "description": "用户要画的场景、动作、表情和服装。能看到本次实际参考图时，写出应保留的绘制媒介、"
+                           "线条与上色方式，写明用户要求改变的内容。角色外观由系统附加。",
         },
     },
     "required": ["description"],
