@@ -50,7 +50,7 @@
   },
 
   "IMAGE_GEN_MODEL": {
-    "_comment": "Image generation (Bond P4, lib/media_gen.py). DashScope-native synchronous endpoint — api_base is the FULL endpoint URL, NOT a /chat/completions base. Billed per image; the section is fresh-read on every call (hot), except max_concurrency which latches at first use and needs a bot restart. Text-to-image and reference-image editing share this endpoint. Leave api_key/api_base/model empty to disable image generation.",
+    "_comment": "Image generation (Bond P4, lib/media_gen.py). DashScope-native synchronous endpoint — api_base is the FULL endpoint URL, NOT a /chat/completions base. For Token Plan use https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation. Billed per image; the section is fresh-read on every call (hot), except max_concurrency which latches at first use and needs a bot restart. Text-to-image and reference-image editing share this endpoint. Leave api_key/api_base/model empty to disable image generation.",
     "api_key": "",
     "api_base": "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
     "model": "qwen-image-3.0",

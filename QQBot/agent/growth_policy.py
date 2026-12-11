@@ -41,6 +41,11 @@ def init(db):
         price INTEGER NOT NULL, expires REAL NOT NULL
     );
     CREATE INDEX IF NOT EXISTS growth_quota_offer_expiry ON growth_quota_offers(expires);
+    CREATE TABLE IF NOT EXISTS growth_web_image_inputs (
+        reference TEXT PRIMARY KEY, scope TEXT NOT NULL, actor TEXT NOT NULL,
+        owner TEXT NOT NULL, expires REAL NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS growth_web_image_inputs_expiry ON growth_web_image_inputs(expires);
     CREATE INDEX IF NOT EXISTS growth_media_scope_day ON growth_media(scope, day, state, actor);
     """)
 

@@ -20,6 +20,7 @@ if str(BOT_DIR) not in sys.path:
     sys.path.insert(0, str(BOT_DIR))
 
 from agent import growth_collection as collection, growth_profiles as profiles, profile_editor as editor
+from agent import growth_media, profile_generation as generation
 from agent.group_state import GroupStore
 from lib.paths import user_data_root
 
@@ -42,7 +43,8 @@ async def read_body(request, limit):
 def create_app(*, origin=None, store=None):
     if origin is None:
         config = dotenv_values(BOT_DIR / ".env")
-        for name in ("USER_DATA_ROOT", "GROUP_DATA_ROOT", "GROUP_DATA_MOUNT"):
+        for name in ("USER_DATA_ROOT", "GROUP_DATA_ROOT", "GROUP_DATA_MOUNT",
+                     "GROWTH_IMAGE_PRICE", "GROWTH_IMAGE_DAILY_LIMIT", "GROWTH_IMAGE_CONCURRENCY"):
             if config.get(name):
                 os.environ.setdefault(name, config[name])
         origin = os.environ.get("PROFILE_EDITOR_URL") or config.get("PROFILE_EDITOR_URL") or "http://127.0.0.1:8094"
@@ -107,6 +109,13 @@ def create_app(*, origin=None, store=None):
 
     async def signed_in(request):
         return await call(editor.session, request.cookies.get(cookie))
+
+    def rebuild_profile(current):
+        # Keep completed edits and transactions usable if their cached image cannot be rebuilt.
+        try:
+            profiles.schedule(get_store(), current.scope, current.actor)
+        except (OSError, ValueError):
+            log.warning("Could not schedule profile cache rebuild", exc_info=True)
 
     @app.get("/")
     async def index():
@@ -192,12 +201,65 @@ def create_app(*, origin=None, store=None):
         if not isinstance(token, str) or not token:
             raise HTTPException(400, "缺少草稿编号。")
         await call(editor.publish_draft, current, token)
-        # Publication is durable. QQ can also recover the cache if a background render fails.
-        try:
-            profiles.schedule(get_store(), current.scope, current.actor)
-        except (OSError, ValueError):
-            log.warning("Could not schedule profile cache rebuild", exc_info=True)
+        rebuild_profile(current)
         return {"published": True}
+
+    @app.get("/api/generation")
+    async def generation_state(request: Request):
+        return await call(generation.state, await signed_in(request))
+
+    @app.post("/api/generation/references")
+    async def generation_reference(request: Request):
+        write_origin(request)
+        current = await signed_in(request)
+        return await call(generation.stage_reference, current, await read_body(request, editor.UPLOAD_LIMIT))
+
+    @app.post("/api/generation/preview")
+    async def generation_preview(request: Request):
+        current = await signed_in(request)
+        body = await json_body(request)
+        reference = body.get("reference")
+        brief = await call(generation.check_preview, current, body.get("description"), reference)
+        prompt = await growth_media._expand(brief, anchored=bool(reference), standalone=True)
+        return await call(generation.prepare, current, prompt, reference)
+
+    @app.delete("/api/generation/preview")
+    async def generation_cancel(request: Request):
+        current = await signed_in(request)
+        await call(generation.cancel, current, (await json_body(request)).get("id"))
+        return {"ok": True}
+
+    @app.post("/api/generation/quotes")
+    async def generation_quote(request: Request):
+        write_origin(request)
+        return await call(generation.quote, await signed_in(request))
+
+    @app.post("/api/generation/purchase")
+    async def generation_purchase(request: Request):
+        current = await signed_in(request)
+        purchased = await call(generation.purchase, current, (await json_body(request)).get("id"))
+        if "quota" in purchased:
+            rebuild_profile(current)
+        return purchased
+
+    @app.post("/api/generation/jobs")
+    async def generation_job(request: Request):
+        current = await signed_in(request)
+        job, payload = await call(generation.reserve, current, (await json_body(request)).get("id"))
+        if payload:
+            prompt, reference = payload
+            growth_media._launch(get_store(), job, prompt, reference, temporary_reference=reference)
+        return {"id": job["id"], "state": job["state"]}
+
+    @app.get("/api/generation/jobs/{ident}/image")
+    async def generation_image(request: Request, ident: str):
+        path = await call(generation.result_path, await signed_in(request), ident)
+        return FileResponse(path, media_type="image/png")
+
+    @app.post("/api/generation/jobs/{ident}/review")
+    async def generation_review(request: Request, ident: str):
+        write_origin(request)
+        return await call(generation.review, await signed_in(request), ident)
 
     @app.post("/api/uploads/{key}")
     async def upload(request: Request, key: str):

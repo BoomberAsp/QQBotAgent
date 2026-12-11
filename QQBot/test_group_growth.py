@@ -136,6 +136,58 @@ def test_extra_quota_refunded_once_on_failure_and_disabled_group_cannot_purchase
         growth_media._charge(store, scope, actor, "another")
 
 
+@pytest.mark.asyncio
+async def test_group_image_buttons_follow_shop_preview_and_quota_state(group, monkeypatch):
+    from lib.button_spec import validate as validate_buttons
+
+    store, scope, view, actor = group
+    monkeypatch.setattr(growth_media.media_gen, "is_image_available", lambda: True)
+    monkeypatch.setattr(growth_media, "_expand", AsyncMock(return_value="雨夜书店"))
+    sender = SimpleNamespace(send_group_keyboard=AsyncMock(return_value="sent"),
+                             send_group_text=AsyncMock(return_value="sent"))
+
+    def buttons():
+        _, rows, plain = sender.send_group_keyboard.await_args.args
+        assert not validate_buttons(rows)
+        return {button.label: button for row in rows for button in row}, plain
+
+    await growth_media.dispatch(view, sender, store, "/群商店", "")
+    controls, plain = buttons()
+    assert controls["兑换配额"].data == "/兑换生图"
+    assert controls["生图指引"].data == "/生图"
+    assert controls["藏品生图"].data == "/立绘生成 " and not controls["藏品生图"].enter
+    assert "/兑换生图" in plain and "/立绘生成" in plain
+
+    await growth_media.dispatch(view, sender, store, "/生图", "")
+    controls, plain = buttons()
+    assert controls["填写描述"].data == "/生图 " and not controls["填写描述"].enter
+    assert "预览免费" in plain
+    with store.db() as db:
+        assert db.execute("SELECT COUNT(*) FROM growth_media_offers").fetchone()[0] == 0
+
+    await growth_media.dispatch(view, sender, store, "/生图", "雨夜书店")
+    controls, plain = buttons()
+    confirm = controls["确认生图"].data.split()[-1]
+    assert "配额不足" in plain and controls["兑换配额"].data == "/兑换生图"
+    assert not controls["修改描述"].enter
+    await growth_media.dispatch(replace(view, message_id="confirm-without-quota"), sender, store, "/确认生图", confirm)
+    controls, plain = buttons()
+    assert "暂时无法生图" in plain and "兑换配额" in controls
+    with store.db() as db:
+        assert db.execute("SELECT COUNT(*) FROM growth_media").fetchone()[0] == 0
+
+    store.configure(scope, features={"image": True, "wallet": False})
+    await growth_media.dispatch(view, sender, store, "/群商店", "")
+    controls, plain = buttons()
+    assert "兑换配额" not in controls and "尚未开启群币" in plain
+
+    store.configure(scope, features={"image": False, "wallet": True})
+    sender.send_group_keyboard.reset_mock()
+    await growth_media.dispatch(view, sender, store, "/群商店", "")
+    sender.send_group_keyboard.assert_not_awaited()
+    assert "关闭生图" in sender.send_group_text.await_args.args[0]
+
+
 def test_three_slots_only(group, tmp_path):
     _, _, _, actor = group
     first, second = tmp_path / "1.png", tmp_path / "2.png"

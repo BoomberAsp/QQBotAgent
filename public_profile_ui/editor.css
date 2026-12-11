@@ -60,6 +60,15 @@ button { padding: .48rem .78rem; background: var(--gold); border: 1px solid tran
 button.quiet, .choices button, .slots button { border-color: #506367; background: #223239; color: var(--text); }
 button[aria-pressed="true"] { border-color: var(--gold); }
 input, select { min-width: 0; padding: 7px 9px; background: #121c22; color: var(--text); border: 1px solid #506367; border-radius: 7px; }
+textarea { width: 100%; resize: vertical; padding: 7px 9px; font: inherit; background: #121c22; color: var(--text); border: 1px solid #506367; border-radius: 7px; }
+.gen-form, .gen-box { min-width: 0; display: grid; gap: 8px; }
+.gen-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.gen-box { padding: 10px; border: 1px solid var(--border); border-radius: 7px; }
+#gen-prompt { white-space: pre-wrap; overflow-wrap: anywhere; }
+#gen-feedback:empty { display: none; }
+#gen-feedback[data-error="true"] { color: #ffd2a6; }
+#gen-image { width: auto; max-width: 100%; max-height: 320px; justify-self: center; border-radius: 8px; }
+#gen-review { justify-self: start; }
 .hint, label, legend { font-size: .9rem; }
 .choices, .slots { display: flex; flex-wrap: wrap; gap: 7px; }
 .choices button { display: inline-flex; align-items: center; gap: 4px; padding: 4px 7px; }

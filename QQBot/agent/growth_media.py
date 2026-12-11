@@ -51,10 +51,39 @@ class QuotaPriceChanged(ValueError):
     pass
 
 
-def _quota_offer(store, scope, actor, *, replaced=""):
+class ImageQuotaRequired(ValueError):
+    pass
+
+
+def _image_navigation(label="开始生图"):
+    return [Btn(label, "/生图 ", enter=False, reply=True), Btn("群商店", "/群商店", reply=True)]
+
+
+def _quota_navigation(config):
+    buttons = [Btn("群商店", "/群商店", reply=True)]
+    if config.get("features", {}).get("wallet"):
+        buttons.insert(0, Btn("兑换配额", "/兑换生图", reply=True))
+    return buttons
+
+
+def _image_guide(config):
+    lines = [
+        "文生图：发送 /生图 加画面描述，也可以说「帮我画一张雨夜书店」。",
+        "参考图：上传或引用一张图片，再 @ 机器人说「把这张图改成雨夜」。",
+        "收藏立绘：发 /立绘生成，再填写藏品名、参考槽位和场景。槽位 0 是原画。",
+        "预览免费，点确认才使用 1 次生图配额。",
+    ]
+    rows = [[Btn("填写描述", "/生图 ", enter=False, reply=True),
+             Btn("藏品生图", "/立绘生成 ", enter=False, reply=True)], _quota_navigation(config)]
+    return GroupReply("群聊生图指引", lines, rows, command_fallback=True)
+
+
+def _quota_offer(store, scope, actor, *, replaced="", authorize=None):
     token, now = secrets.token_urlsafe(10), time.time()
     with store.db() as db:
         db.execute("BEGIN IMMEDIATE")
+        if authorize:
+            authorize(db)
         config = growth._config(db, scope)
         _available(config, purchase=True)
         price = growth_policy.group_prices(config)["image"]
@@ -68,9 +97,11 @@ def _quota_offer(store, scope, actor, *, replaced=""):
         return token, price, growth._member(db, scope, actor)["balance"]
 
 
-def _charge(store, scope, actor, event):
+def _charge(store, scope, actor, event, *, authorize=None, requote_hint="请重新发送 /兑换生图"):
     with store.db() as db:
         db.execute("BEGIN IMMEDIATE")
+        if authorize:
+            authorize(db)
         purchase = db.execute("SELECT amount FROM growth_ledger WHERE scope=? AND actor=? AND event=? AND kind='image'",
                               (scope, actor, event)).fetchone()
         if purchase:
@@ -81,7 +112,7 @@ def _charge(store, scope, actor, event):
             quoted = db.execute("SELECT price FROM growth_quota_offers WHERE id=? AND scope=? AND actor=? AND expires>=?",
                                 (event, scope, actor, time.time())).fetchone()
             if not quoted:
-                raise ValueError("配额报价已过期或不属于当前成员，请重新发送 /兑换生图")
+                raise ValueError(f"配额报价已过期或不属于当前成员，{requote_hint}")
             price = growth_policy.group_prices(config)["image"]
             if quoted["price"] != price:
                 raise QuotaPriceChanged("配额价格已更新，请确认新报价")
@@ -152,6 +183,9 @@ def _recover(store):
         for offer in expired:
             growth_reference.path_for(store, offer["reference"]).unlink(missing_ok=True)
         db.executemany("UPDATE growth_media_offers SET reference='' WHERE id=?", [(row["id"],) for row in expired])
+        unclaimed = db.execute("DELETE FROM growth_web_image_inputs WHERE expires<? RETURNING reference", (time.time(),)).fetchall()
+        for row in unclaimed:
+            growth_reference.path_for(store, row["reference"]).unlink(missing_ok=True)
 
 
 def _offer_for(store, scope, actor, token):
@@ -178,10 +212,14 @@ def _reference(store, owner, item, slot):
     return card, path
 
 
-async def _expand(text, *, anchored=True):
+async def _expand(text, *, anchored=True, standalone=False):
     try:
-        from .turn import _model_router
-        response = await asyncio.wait_for(_model_router.flash_client.chat_completion(
+        if standalone:
+            from lib.model_router import ModelRouter
+            router = ModelRouter()
+        else:
+            from .turn import _model_router as router
+        response = await asyncio.wait_for(router.flash_client.chat_completion(
             message=text[:700],
             history=[{"role": "system", "content": (
                 "把用户提供的创作想法扩写为 160 字内的中文插画场景描述。"
@@ -192,7 +230,8 @@ async def _expand(text, *, anchored=True):
             purpose="growth_art_prompt",
         ), 12)
         output = response.strip()
-        if output and not output.startswith(("思考超时", "请求失败", "发生错误", "请求出错")):
+        if output and not output.startswith(("思考超时", "响应超时", "请求失败", "发生错误", "请求出错",
+                                               "调用DeepSeek API时出错")):
             return output[:1000]
     except (AttributeError, RuntimeError, ValueError, KeyError, IndexError, TypeError, TimeoutError, OSError):
         pass
@@ -207,14 +246,18 @@ def _prompt(name, expanded):
             "背景具有清晰的景深、材质和环境光，画面无文字。场景与画面要求为\n" + expanded)
 
 
-def _reserve(store, scope, actor, offer, owner):
+def _reserve(store, scope, actor, offer, owner, *, authorize=None):
     now = time.time()
     day = str(growth_policy.day_at(now))
     output = collection.user_home(owner) / "collection" / "previews" / (offer["id"] + ".png")
     with store.db() as db:
         db.execute("BEGIN IMMEDIATE")
+        if authorize:
+            authorize(db)
         row = db.execute("SELECT * FROM growth_media WHERE id=?", (offer["id"],)).fetchone()
         if row:
+            if (row["scope"], row["actor"], row["owner"]) != (scope, actor, owner):
+                raise ValueError("生图作业不属于当前成员")
             return dict(row), False
         current = db.execute("""SELECT * FROM growth_media_offers
             WHERE id=? AND scope=? AND actor=? AND expires>=?""", (offer["id"], scope, actor, now)).fetchone()
@@ -231,7 +274,7 @@ def _reserve(store, scope, actor, offer, owner):
             raise ValueError("生图队列已满，请稍后重新确认")
         if not db.execute("UPDATE growth_quota SET balance=balance-1 WHERE scope=? AND actor=? AND resource='image' AND balance>0",
                           (scope, actor)).rowcount:
-            raise ValueError("没有追加生图配额，可先用 /群商店 兑换")
+            raise ImageQuotaRequired("没有可用生图配额，请先兑换后再确认这份预览")
         db.execute("INSERT INTO growth_media VALUES (?,?,?,?,?,?,?,?,?)",
                    (offer["id"], scope, actor, owner, day, "running", str(output), offer["item"], now))
         job = db.execute("SELECT * FROM growth_media WHERE id=?", (offer["id"],)).fetchone()
@@ -285,17 +328,70 @@ def _save(store, scope, actor, owner, job, slot, replace, revision=""):
         growth._badge(db, scope, actor, "art", time.time(), job["id"])
 
 
+def _create_offer(store, scope, actor, prompt, *, item="", slot=0, reference="", authorize=None):
+    token, now = secrets.token_urlsafe(10), time.time()
+    deadline = now + 900
+    with store.db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if authorize:
+            authorize(db)
+        _available(growth._config(db, scope))
+        db.execute("DELETE FROM growth_media_offers WHERE expires<? AND reference=''", (now - PREVIEW_TTL,))
+        db.execute("INSERT INTO growth_media_offers VALUES (?,?,?,?,?,?,?,?)",
+                   (token, scope, actor, item, slot, prompt, deadline, reference))
+        handle = receipts.record(db, scope, actor, "image", token, "waiting",
+                                 {"预览": "等待本人确认", "生图配额": "尚未预留"}, deadline=deadline)
+    return token, handle
+
+
+def _launch(store, job, prompt, reference=None, *, label="参考图主体", temporary_reference=None):
+    task = asyncio.create_task(_generate(store, job, label, prompt, reference, temporary_reference=temporary_reference))
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
+def _cancel_offer(store, scope, actor, token, *, authorize=None):
+    with store.db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if authorize:
+            authorize(db)
+        if db.execute("SELECT 1 FROM growth_media WHERE id=? AND scope=? AND actor=?", (token, scope, actor)).fetchone():
+            raise ValueError("这个生图作业已经提交")
+        row = db.execute("DELETE FROM growth_media_offers WHERE id=? AND scope=? AND actor=? AND expires>=? "
+                         "RETURNING reference", (token, scope, actor, time.time())).fetchone()
+        if not row:
+            raise ValueError("生图预览已过期或不属于当前成员")
+        handle = receipts.record(db, scope, actor, "image", token, "cancelled", {"预览": "已取消"})
+    if row["reference"]:
+        growth_reference.path_for(store, row["reference"]).unlink(missing_ok=True)
+    return handle
+
+
 async def dispatch(view, sender, store, command, text):
     scope, actor = scope_for(view), identity_for(view)
     owner = store.identity(view)["canonical"]
     _recover(store)
     if command == "/群商店":
-        prices = growth_policy.group_prices(store.group(scope)["config"])
+        config = store.group(scope)["config"]
+        prices = growth_policy.group_prices(config)
         balance, remaining = _capacity(store, scope, actor, owner)
-        lines = [f"一次额外生图配额 {prices['image']} 群币", f"已兑换配额 {balance} 次 · 今天还可生成 {remaining} 次",
-                 " · ".join(f"{pool} {price} 币/抽" for pool, price in prices["draw"].items()),
-                 "/兑换生图 查看报价 · /生图 或 /立绘生成 查看生图预览"]
-        await GroupReply("群商店", lines).send(sender)
+        lines = [f"兑换 1 次生图配额需 {prices['image']} 群币",
+                 f"已兑换 {balance} 次 · 今日限额还剩 {remaining} 次",
+                 " · ".join(f"{pool} {price} 币/抽" for pool, price in prices["draw"].items())]
+        rows = []
+        try:
+            _available(config)
+        except ValueError as exc:
+            lines.append(str(exc))
+        else:
+            buttons = [Btn("生图指引", "/生图", reply=True),
+                       Btn("藏品生图", "/立绘生成 ", enter=False, reply=True)]
+            if config.get("features", {}).get("wallet"):
+                buttons.insert(0, Btn("兑换配额", "/兑换生图", reply=True))
+            else:
+                lines.append("本群尚未开启群币，暂时无法兑换配额。")
+            rows.append(buttons)
+        await GroupReply("群商店", lines, rows, command_fallback=True).send(sender)
         return
     if command == "/兑换生图":
         before, _, token = text.strip().partition(" ")
@@ -310,19 +406,26 @@ async def dispatch(view, sender, store, command, text):
             else:
                 profiles.schedule(store, scope, actor)
                 handle = receipts.get_handle(store, scope, actor, "quota", token.strip())
-                await receipts.send(store, handle, GroupReply("兑换成功", [f"当前可用配额 {balance} 次"]), sender)
+                reply = GroupReply("兑换成功", [f"当前已兑换配额 {balance} 次"],
+                                   [_image_navigation()], command_fallback=True)
+                await receipts.send(store, handle, reply, sender)
                 return
         token, price, balance = _quota_offer(store, scope, actor, replaced=token.strip() if changed else "")
         confirm = f"/兑换生图 确认 {token}"
         handle = receipts.get_handle(store, scope, actor, "quota", token)
         title = "配额价格已更新，请确认新报价" if changed else "兑换生图配额"
-        reply = GroupReply(title, [f"兑换 1 次需 {price} 群币 · 当前余额 {balance}", confirm],
-                           [[Btn("确认兑换", confirm, reply=True)]])
+        reply = GroupReply(title, [f"兑换 1 次需 {price} 群币 · 当前余额 {balance}"],
+                           [[Btn("确认兑换", confirm, reply=True), Btn("群商店", "/群商店", reply=True)]],
+                           command_fallback=True)
         await receipts.send(store, handle, reply, sender)
         return
     if command in ("/立绘生成", "/生图"):
-        _available(store.group(scope)["config"])
+        config = store.group(scope)["config"]
+        _available(config)
         card_id, slot, brief = "", 0, text.strip()
+        if not brief:
+            await _image_guide(config).send(sender)
+            return
         if command == "/立绘生成":
             terms = text.split(maxsplit=2)
             if len(terms) != 3 or terms[1] not in ("0", "1", "2", "3"):
@@ -331,21 +434,10 @@ async def dispatch(view, sender, store, command, text):
             slot, brief = int(terms[1]), terms[2]
             if not collection.image_for(store, owner, card_id, card, slot):
                 raise ValueError("参考立绘暂不可用")
-        if not brief:
-            raise ValueError("请输入想创作的画面")
         reference = await growth_reference.capture(store, view, brief) if command == "/生图" else ""
-        token = secrets.token_urlsafe(10)
         try:
             expanded = await _expand(brief, anchored=bool(card_id or reference))
-            deadline = time.time() + 900
-            with store.db() as db:
-                db.execute("BEGIN IMMEDIATE")
-                _available(growth._config(db, scope))
-                db.execute("DELETE FROM growth_media_offers WHERE expires<? AND reference=''", (time.time() - PREVIEW_TTL,))
-                db.execute("INSERT INTO growth_media_offers VALUES (?,?,?,?,?,?,?,?)",
-                           (token, scope, actor, card_id, slot, expanded, deadline, reference))
-                handle = receipts.record(db, scope, actor, "image", token, "waiting",
-                                         {"预览": "等待本人确认", "生图配额": "尚未预留"}, deadline=deadline)
+            token, handle = _create_offer(store, scope, actor, expanded, item=card_id, slot=slot, reference=reference)
         except BaseException:
             if reference:
                 growth_reference.path_for(store, reference).unlink(missing_ok=True)
@@ -353,18 +445,7 @@ async def dispatch(view, sender, store, command, text):
         await _preview(store, handle, sender, token, expanded, scope, actor, owner, item=card_id, reference=reference)
         return
     if command == "/取消生图":
-        token = text.strip()
-        with store.db() as db:
-            db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT 1 FROM growth_media WHERE id=? AND scope=? AND actor=?", (token, scope, actor)).fetchone():
-                raise ValueError("这个生图作业已经提交")
-            row = db.execute("DELETE FROM growth_media_offers WHERE id=? AND scope=? AND actor=? AND expires>=? "
-                             "RETURNING reference", (token, scope, actor, time.time())).fetchone()
-            if not row:
-                raise ValueError("生图预览已过期或不属于当前成员")
-            handle = receipts.record(db, scope, actor, "image", token, "cancelled", {"预览": "已取消"})
-        if row["reference"]:
-            growth_reference.path_for(store, row["reference"]).unlink(missing_ok=True)
+        handle = _cancel_offer(store, scope, actor, text.strip())
         await receipts.send(store, handle, GroupReply("已取消生图预览"), sender)
         return
     if command in ("/立绘改词", "/确认生图"):
@@ -407,12 +488,16 @@ async def dispatch(view, sender, store, command, text):
             reference = own_input = growth_reference.path_for(store, offer["reference"])
             if not reference.is_file():
                 raise ValueError("参考图暂不可用，请重新上传并发起预览")
-        job, fresh = _reserve(store, scope, actor, offer, owner)
+        try:
+            job, fresh = _reserve(store, scope, actor, offer, owner)
+        except ImageQuotaRequired as exc:
+            rows = [_quota_navigation(store.group(scope)["config"])]
+            reply = GroupReply("暂时无法生图", [str(exc)], rows, command_fallback=True)
+            await receipts.reject(store, view, "image", reply, sender, exc)
+            return
         if fresh:
-            task = asyncio.create_task(_generate(store, job, card.get("name", "参考图主体"), offer["prompt"],
-                                                 reference, temporary_reference=own_input))
-            _tasks.add(task)
-            task.add_done_callback(_tasks.discard)
+            _launch(store, job, offer["prompt"], reference, label=card.get("name", "参考图主体"),
+                    temporary_reference=own_input)
         await _deliver(store, sender, job)
         return
     terms = text.split()
@@ -468,12 +553,18 @@ async def _preview(store, handle, sender, token, prompt, scope, actor, owner, *,
     else:
         source = "文生图"
     lines = [f"参考来源 · {source}", prompt,
-             f"确认使用 1 次配额 · 已兑换 {balance} 次 · 今天还可生成 {remaining} 次"]
+             f"确认使用 1 次配额 · 已兑换 {balance} 次 · 今日限额还剩 {remaining} 次"]
+    config = store.group(scope)["config"]
     if balance == 0:
-        lines.append("发送 /兑换生图 查看配额报价。")
+        if config.get("features", {}).get("wallet"):
+            lines.append("配额不足。兑换后回到这张预览卡确认。")
+        else:
+            lines.append("当前没有配额，本群尚未开启群币。")
     rows = [[Btn("确认生图", confirm, reply=True), Btn("修改描述", edit, enter=False, reply=True),
-             Btn("取消", cancel, reply=True)]]
-    reply = GroupReply("生图预览", lines + [confirm, edit + "新描述", cancel], rows)
+             Btn("取消", cancel, reply=True)],
+            _quota_navigation(config) if balance == 0 else [Btn("群商店", "/群商店", reply=True)]]
+    lines.append(f"如需修改描述，发送 {edit}<新描述>。")
+    reply = GroupReply("生图预览", lines, rows, command_fallback=True)
     await receipts.send(store, handle, reply, sender)
 
 
@@ -490,12 +581,14 @@ async def _deliver(store, sender, job):
         state = job["state"]
         handle = _job_receipt(db, job, state)
     if state == "failed":
-        reply = GroupReply("生成未完成", ["已返还预留配额"])
+        lines = ["已返还预留配额。重新图生图时，请再次上传或引用原图。"]
+        reply = GroupReply("生成未完成", lines, [_image_navigation("重新生图")], command_fallback=True)
     elif state == "running":
         reply = GroupReply("生图已排队", rows=[[Btn("查看进度", f"/立绘结果 {token}", reply=True)]],
                            command_fallback=True)
     elif state == "expired" or time.time() - job["created"] > PREVIEW_TTL:
-        await GroupReply("预览已过期").send(sender)
+        await GroupReply("预览已过期", ["可以重新发起生图。"],
+                         [_image_navigation()], command_fallback=True).send(sender)
         return
     else:
         if store.group(job["scope"])["config"]["features"].get("image", True):
@@ -504,6 +597,6 @@ async def _deliver(store, sender, job):
         buttons = [Btn("查看结果", f"/立绘结果 {token}", reply=True)]
         if job["item"]:
             buttons.insert(0, Btn("保存立绘", f"/保存立绘 {token}", reply=True))
-        reply = GroupReply("图片已生成", rows=[buttons], command_fallback=True)
+        reply = GroupReply("图片已生成", rows=[buttons, _image_navigation("再画一张")], command_fallback=True)
     await receipts.send(store, handle, reply, sender)
 

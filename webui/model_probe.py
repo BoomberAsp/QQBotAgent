@@ -104,11 +104,11 @@ def _grade_media(code, body, elapsed):
         return {"ok": False, "status": "auth_failed",
                 "elapsed_ms": elapsed,
                 "detail": f"API Key 无效或权限不足 (HTTP {code})"}
-    if code == 404:
+    if code == 404 or (code == 400 and "url error" in body.casefold()):
         return {"ok": False, "status": "bad_path",
                 "elapsed_ms": elapsed,
                 "detail": "端点 URL 不存在，请检查 api_base 是否为完整"
-                          f"端点地址 (HTTP 404): {body}"}
+                          f"端点地址 (HTTP {code}): {body}"}
     if code in (400, 422, 429):
         # Auth passed, the deliberately-empty input got rejected
         # before any generation → credentials + endpoint proven,
@@ -162,16 +162,20 @@ async def probe_model(api_key: str, api_base: str, model: str,
     headers = {"Authorization": f"Bearer {api_key}",
                "Content-Type": "application/json"}
 
+    if endpoint_kind == "dashscope-image" or (not endpoint_kind and section == "IMAGE_GEN_MODEL"):
+        from lib.media_gen import image_endpoint
+
+        api_base = image_endpoint(api_base)
+
     if endpoint_kind in _KIND_PROBES:
-        # 模型广场目录条目：api_base 即完整端点 URL，零成本空输入探测。
+        # 模型广场目录条目使用原生端点做空输入探测。
         body, extra_headers = _KIND_PROBES[endpoint_kind]
         return await _post(api_base, {**headers, **extra_headers},
                            {"model": model, **body}, timeout, _grade_media,
                            client=client)
 
     if section in MEDIA_SECTIONS:
-        # api_base IS the full endpoint URL (lib/media_gen.py POSTs to it
-        # verbatim) — never append /chat/completions here.
+        # The image and speech APIs both take a full native endpoint.
         url = api_base
         payload = {"model": model, **_MEDIA_PROBE_BODIES[section]}
         return await _post(url, headers, payload, timeout, _grade_media, client=client)

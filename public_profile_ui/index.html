@@ -62,6 +62,42 @@
             </div>
           </fieldset>
         </section>
+        <section class="panel settings" aria-labelledby="generation-title">
+          <div class="section-heading"><h2 id="generation-title">生成立绘</h2><button id="gen-refresh" class="quiet" type="button">刷新状态</button></div>
+          <p id="gen-balance" class="hint">正在读取本群生图设置…</p>
+          <p id="gen-disabled" class="hint" hidden></p>
+          <div id="gen-input" class="gen-form" hidden>
+            <label for="gen-description">画面描述</label>
+            <textarea id="gen-description" rows="3" maxlength="700" placeholder="例如：雨夜的书店，人物站在暖色橱窗前"></textarea>
+            <label for="gen-reference">参考图（可选，限 10 MB）</label>
+            <input id="gen-reference" type="file" accept="image/png,image/jpeg,image/webp">
+            <div class="gen-actions">
+              <button id="gen-preview" type="button" disabled>预览提示词</button>
+              <button id="gen-quote" class="quiet" type="button">兑换配额</button>
+            </div>
+            <div id="gen-quote-panel" class="gen-box" hidden>
+              <p id="gen-price"></p>
+              <div class="gen-actions">
+                <button id="gen-purchase" type="button">确认兑换</button>
+                <button id="gen-close-quote" class="quiet" type="button">取消兑换</button>
+              </div>
+            </div>
+            <div id="gen-offer" class="gen-box" hidden>
+              <p id="gen-prompt"></p>
+              <div class="gen-actions">
+                <button id="gen-confirm" type="button">确认生图 · 1 次配额</button>
+                <button id="gen-cancel" class="quiet" type="button">取消预览</button>
+              </div>
+            </div>
+          </div>
+          <output id="gen-feedback" class="hint" role="status" aria-live="polite"></output>
+          <div id="gen-results" class="gen-form" hidden>
+            <label for="gen-jobs">最近生图结果</label>
+            <select id="gen-jobs"></select>
+            <img id="gen-image" alt="已生成的主页立绘" hidden>
+            <button id="gen-review" type="button" hidden>提交立绘审核</button>
+          </div>
+        </section>
         <section class="panel settings">
           <div class="section-heading"><h2>上传审核</h2><button id="refresh-uploads" class="quiet" type="button">刷新状态</button></div>
           <p class="hint">自定义立绘可直接用于主页画框。也可以选择已收藏的角色。单张限 10 MB，支持静态 PNG、JPEG、WebP。</p>

@@ -2,7 +2,9 @@
 
 import io
 import json
+import time
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -240,3 +242,155 @@ def test_qq_publish_wins_over_stale_web_draft_but_coin_updates_do_not(group):
                                    json.loads(pending["badges"]), json.loads(pending["art"]))
         assert client.post("/api/publish", json={"token": stale["token"]}, headers=WRITE).status_code == 409
         assert growth.profile(store, scope, actor)["badges_layout"][1] == "checkin"
+
+
+def test_web_generation_uses_shared_quota_and_review(group, monkeypatch):
+    from agent import growth_media as media, growth_policy as policy
+
+    store, view, owner, *_ = group
+    scope, actor = scope_for(view), identity_for(view)
+    other = replace(view, user_id="other", sender_name="另一位成员")
+    growth.reward(store, other, "checkin")
+    policy.set_global(store, {"account_daily": 1, "concurrency": 4}, 0)
+    with store.db() as db:
+        price = policy.group_prices(growth._config(db, scope))["image"]
+        growth._wallet(db, scope, actor, "grant", "test", price + 5, time.time())
+    monkeypatch.setattr(media.media_gen, "is_image_available", lambda: True)
+    expand = AsyncMock(return_value="雨夜书店，暖光映在湿润的街道上。")
+    monkeypatch.setattr(media, "_expand", expand)
+    calls = []
+
+    async def generate(prompt, *, out_path, **kwargs):
+        calls.append((prompt, kwargs))
+        if kwargs["require_reference"]:
+            with Image.open(kwargs["reference_image_path"]) as reference:
+                assert reference.getpixel((0, 0)) == (255, 0, 0, 255)
+            with Image.new("RGB", (320, 480), "gold") as image:
+                image.save(out_path, format="PNG")
+            return out_path
+        return None
+
+    monkeypatch.setattr(media.media_gen, "generate_image", generate)
+    app = create_app(origin=ORIGIN, store=store)
+    with TestClient(app, base_url=ORIGIN) as client, TestClient(app, base_url=ORIGIN) as stranger:
+        assert client.get("/api/generation").status_code == 401
+        for browser, member in ((client, view), (stranger, other)):
+            _, code = open_pair(browser, store, member)
+            editor.confirm_pair(store, member, code)
+
+        endpoint = "/api/generation"
+        assert "生成立绘" in client.get("/").text
+        before = client.get(endpoint).json()
+        assert before["coins"] >= price and before["quota"] == 0
+        assert client.post(f"{endpoint}/quotes").status_code == 403
+        assert client.post(f"{endpoint}/references", content=png("red")).status_code == 403
+        raw = client.post(f"{endpoint}/references", headers=WRITE, content=png("red"))
+        assert raw.status_code == 200, raw.text
+        body = {"description": "在雨夜的书店", **raw.json()}
+        assert stranger.post(f"{endpoint}/preview", headers=WRITE, json=body).status_code == 400
+        expand.assert_not_called()
+        preview = client.post(f"{endpoint}/preview", headers=WRITE, json=body)
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["prompt"] == expand.return_value
+        expand.assert_awaited_once_with("在雨夜的书店", anchored=True, standalone=True)
+        payload = {"id": preview.json()["id"]}
+        assert stranger.post(f"{endpoint}/jobs", headers=WRITE, json=payload).status_code == 400
+        assert client.post(f"{endpoint}/jobs", headers=WRITE, json=payload).status_code == 400
+        assert client.get(endpoint).json() == before
+
+        quote = client.post(f"{endpoint}/quotes", headers=WRITE).json()
+        assert quote["price"] == price and client.get(endpoint).json()["coins"] == before["coins"]
+        purchase = {"id": quote["id"]}
+        assert stranger.post(f"{endpoint}/purchase", headers=WRITE, json=purchase).status_code == 400
+        for _ in range(2):
+            assert client.post(f"{endpoint}/purchase", headers=WRITE, json=purchase).json() == {"quota": 1}
+        assert client.get(endpoint).json()["coins"] == before["coins"] - price
+        assert media._capacity(store, scope, actor, owner)[0] == 1
+
+        for _ in range(2):
+            started = client.post(f"{endpoint}/jobs", headers=WRITE, json=payload)
+            assert started.status_code == 200, started.text
+            assert started.json()["id"] == payload["id"]
+        job = f"{endpoint}/jobs/{payload['id']}"
+
+        def finished(expected):
+            for _ in range(100):
+                current = client.get(endpoint).json()
+                if current["jobs"][0]["state"] == expected:
+                    return current
+                time.sleep(.01)
+            pytest.fail(f"Expected {expected}, got {current}")
+
+        success = finished("ready")
+        assert success["quota"] == 0 and success["remaining"] == before["remaining"] - 1
+        assert len(calls) == 1 and calls[0][1]["require_reference"]
+        staged = Path(calls[0][1]["reference_image_path"])
+        assert staged.parent == store.root / "growth_image_inputs"
+        assert client.get(job + "/image").content.startswith(b"\x89PNG")
+        assert stranger.get(job + "/image").status_code == 404
+        assert stranger.post(job + "/review", headers=WRITE).status_code == 404
+        uploaded = client.post(job + "/review", headers=WRITE)
+        assert uploaded.status_code == 200, uploaded.text
+        assert uploaded.json()["state"] == "pending"
+        assert editor.list_uploads(store, scope)[0]["id"] == uploaded.json()["id"]
+        assert not growth.profile(store, scope, actor)["art_layout"]
+
+        text_preview = client.post(f"{endpoint}/preview", headers=WRITE, json={"description": "新场景"}).json()
+        text_payload = {"id": text_preview["id"]}
+        with store.db() as db:
+            media._add_quota(db, scope, actor)
+        store.configure(scope, features={"wallet": True, "gacha": True, "image": False})
+        assert client.get(endpoint).json()["unavailable"] == "本群已关闭生图"
+        assert client.post(f"{endpoint}/jobs", headers=WRITE, json=text_payload).status_code == 400
+        assert client.post(f"{endpoint}/quotes", headers=WRITE).status_code == 400
+        assert client.get(job + "/image").status_code == 400
+        store.configure(scope, features={"wallet": True, "gacha": True, "image": True})
+        capped = client.post(f"{endpoint}/jobs", headers=WRITE, json=text_payload)
+        assert capped.status_code == 400 and "上限" in capped.json()["error"]
+        policy.set_global(store, {"account_daily": 2, "concurrency": 4}, 1)
+        remaining = client.get(endpoint).json()["remaining"]
+        submitted = client.post(f"{endpoint}/jobs", headers=WRITE, json=text_payload)
+        assert submitted.status_code == 200, submitted.text
+        failure = finished("failed")
+        assert failure["quota"] == 1 and failure["remaining"] == remaining
+        assert not calls[1][1]["require_reference"]
+        assert not staged.exists()
+
+
+@pytest.mark.asyncio
+async def test_token_plan_image_config_uses_native_endpoint(tmp_path, monkeypatch):
+    import httpx
+
+    from lib import media_gen
+    from webui import config_editor, model_probe
+
+    legacy = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+    endpoint = "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
+    config = {"api_base": legacy, "api_key": "mock-key", "model": "qwen-image-3.0-pro"}
+    settings = tmp_path / "models_settings.json"
+    settings.write_text(json.dumps({"IMAGE_GEN_MODEL": config}))
+    monkeypatch.setattr(config_editor, "MODELS_FILE", settings)
+    prepared = config_editor.models_section_prepare("IMAGE_GEN_MODEL", config)
+    assert prepared["section_data"]["api_base"] == endpoint and prepared["needs_probe"]
+    assert media_gen.image_endpoint("https://dashscope.aliyuncs.com/image/custom") == "https://dashscope.aliyuncs.com/image/custom"
+
+    probes = []
+
+    def probe(request):
+        probes.append(str(request.url))
+        assert json.loads(request.content)["input"]["messages"] == []
+        return httpx.Response(400, json={"code": "InvalidParameter", "message": "missing messages"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(probe)) as client:
+        result = await model_probe.probe_model("mock-key", legacy, config["model"], section="IMAGE_GEN_MODEL", client=client)
+    assert result["ok"] and probes == [endpoint]
+    assert not model_probe._grade_media(400, '{"message":"url error"}', 10)["ok"]
+
+    client = AsyncMock()
+    client.__aenter__.return_value.post.return_value = httpx.Response(
+        200, json={"output": {"choices": [{"message": {"content": [{"image": "https://example.test/image.png"}]}}]}})
+    monkeypatch.setattr(media_gen.httpx, "AsyncClient", lambda: client)
+    monkeypatch.setattr(media_gen, "_atomic_download", AsyncMock(return_value=True))
+    path = str(tmp_path / "fake.png")
+    assert await media_gen.generate_image("测试", out_path=path, section_override=config) == path
+    assert client.__aenter__.return_value.post.await_args.args == (endpoint,)

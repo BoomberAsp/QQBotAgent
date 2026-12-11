@@ -239,6 +239,135 @@ function flush() {
   return saving;
 }
 
+let generation, genOffer, genQuote, genJob, genTimer, genBusy = false, genLoading;
+const reviewedJobs = new Set();
+const jobLabels = {running: '生成中', ready: '已完成', failed: '生成失败，配额已返还', expired: '预览已过期'};
+const jobTime = new Intl.DateTimeFormat('zh-CN', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'});
+
+function generationFeedback(message, error = false) {
+  $('gen-feedback').textContent = message;
+  $('gen-feedback').dataset.error = String(error);
+}
+
+function renderGeneration() {
+  if (!generation) return;
+  const {unavailable, coins, price, quota, remaining, jobs} = generation;
+  $('gen-balance').textContent = `${coins === null ? '本群群币未开启' : `群币 ${coins}`} · 可用配额 ${quota} 次 · 今日限额剩余 ${remaining} 次`;
+  $('gen-input').hidden = Boolean(unavailable);
+  $('gen-disabled').hidden = !unavailable;
+  $('gen-disabled').textContent = unavailable;
+  $('gen-description').disabled = $('gen-reference').disabled = genBusy || Boolean(genOffer);
+  $('gen-preview').disabled = genBusy || Boolean(genOffer) || !$('gen-description').value.trim();
+  $('gen-quote').hidden = price === null;
+  $('gen-quote').disabled = genBusy || Boolean(genQuote);
+  $('gen-quote-panel').hidden = !genQuote || price === null;
+  $('gen-price').textContent = genQuote ? `花费 ${genQuote.price} 群币兑换 1 次生图配额。` : '';
+  $('gen-purchase').disabled = genBusy || Boolean(genQuote && coins < genQuote.price);
+  $('gen-close-quote').disabled = genBusy;
+  $('gen-offer').hidden = !genOffer;
+  $('gen-prompt').textContent = genOffer?.prompt || '';
+  $('gen-confirm').disabled = genBusy || !quota || !remaining;
+  $('gen-cancel').disabled = genBusy;
+
+  const selected = jobs.find(job => job.id === genJob) || jobs[0];
+  genJob = selected?.id;
+  $('gen-results').hidden = !selected;
+  const select = $('gen-jobs');
+  const version = jobs.map(job => `${job.id}.${job.state}`).join(',');
+  if (select.dataset.version !== version) {
+    select.replaceChildren(...jobs.map(job =>
+      new Option(`${jobTime.format(job.created * 1000)} · ${jobLabels[job.state]}`, job.id)));
+    select.dataset.version = version;
+  }
+  select.value = genJob || '';
+  const image = $('gen-image');
+  const imageUrl = selected?.image ? `/api/generation/jobs/${genJob}/image` : '';
+  image.hidden = $('gen-review').hidden = !imageUrl;
+  if (imageUrl && image.getAttribute('src') !== imageUrl) image.src = imageUrl;
+  if (!imageUrl) image.removeAttribute('src');
+  const reviewed = reviewedJobs.has(genJob);
+  $('gen-review').disabled = genBusy || reviewed;
+  $('gen-review').textContent = reviewed ? '已提交审核' : '提交立绘审核';
+}
+
+function refreshGeneration({fresh = false} = {}) {
+  if (genLoading) return fresh ? genLoading.catch(() => {}).then(() => refreshGeneration()) : genLoading;
+  clearTimeout(genTimer);
+  genLoading = (async () => {
+    generation = await api('generation');
+    renderGeneration();
+    if (generation.jobs.some(job => job.state === 'running')) {
+      genTimer = setTimeout(() => refreshGeneration().catch(error => generationFeedback(error.message, true)), 2000);
+    }
+  })().finally(() => { genLoading = null; });
+  return genLoading;
+}
+
+function generationAction(action) {
+  return async () => {
+    if (genBusy) return;
+    genBusy = true;
+    generationFeedback('');
+    renderGeneration();
+    try { await action(); }
+    catch (error) { generationFeedback(error.message, true); }
+    finally { genBusy = false; renderGeneration(); }
+  };
+}
+
+$('gen-description').oninput = renderGeneration;
+$('gen-refresh').onclick = generationAction(refreshGeneration);
+$('gen-jobs').onchange = event => { genJob = event.target.value; renderGeneration(); };
+$('gen-preview').onclick = generationAction(async () => {
+  const description = $('gen-description').value.trim();
+  const file = $('gen-reference').files[0];
+  if (file?.size > maxUploadBytes) throw Error('参考图不能超过 10 MB。');
+  generationFeedback('正在扩写提示词…');
+  const uploaded = file ? await api('generation/references', {method: 'POST', raw: file}) : null;
+  genOffer = await api('generation/preview', {method: 'POST', body: {description, reference: uploaded?.reference}});
+  generationFeedback(generation.quota ? '预览已就绪，确认后使用配额。' : '预览已就绪，请先兑换配额。');
+});
+$('gen-cancel').onclick = generationAction(async () => {
+  const {id} = genOffer;
+  try {
+    await api('generation/preview', {method: 'DELETE', body: {id}});
+  } finally {
+    genOffer = null;
+  }
+});
+$('gen-confirm').onclick = generationAction(async () => {
+  const submitted = await api('generation/jobs', {method: 'POST', body: {id: genOffer.id}});
+  genJob = submitted.id;
+  genOffer = null;
+  $('gen-reference').value = '';
+  generationFeedback('已提交生图。可继续编辑主页。');
+  await refreshGeneration({fresh: true});
+});
+$('gen-quote').onclick = generationAction(async () => {
+  genQuote = await api('generation/quotes', {method: 'POST'});
+  generation.coins = genQuote.coins;
+});
+$('gen-close-quote').onclick = () => { genQuote = null; renderGeneration(); };
+$('gen-purchase').onclick = generationAction(async () => {
+  const purchased = await api('generation/purchase', {method: 'POST', body: {id: genQuote.id}});
+  genQuote = purchased.quote;
+  if (genQuote) {
+    generation.coins = genQuote.coins;
+    generationFeedback('兑换价格已变更，请确认新报价。');
+  } else {
+    generation.quota = purchased.quota;
+    generationFeedback('已兑换 1 次生图配额。');
+  }
+  await refreshGeneration({fresh: true});
+});
+$('gen-review').onclick = generationAction(async () => {
+  const selected = genJob;
+  await api(`generation/jobs/${selected}/review`, {method: 'POST'});
+  reviewedJobs.add(selected);
+  generationFeedback('已提交审核。通过后可在「上传审核」应用到画框。');
+  await refreshUploads();
+});
+
 async function loadEditor() {
   model = await api('editor');
   dirty = false;
@@ -256,6 +385,7 @@ async function loadEditor() {
   renderBadges(); renderSlots(); renderPortrait(); renderUploads();
   $('workspace').hidden = $('logout').hidden = false;
   $('pairing').hidden = true;
+  refreshGeneration().catch(error => generationFeedback(error.message, true));
   feedback(conflict ? '已发布布局发生变更。可恢复已发布布局后继续编辑。' : '', conflict);
 }
 

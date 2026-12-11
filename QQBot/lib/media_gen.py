@@ -32,6 +32,7 @@ import mimetypes
 import os
 import sys
 from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -71,6 +72,24 @@ def _load_section(name: str) -> Optional[dict]:
 def _configured(section: Optional[dict]) -> bool:
     return bool(section and section.get("api_key") and section.get("api_base")
                 and section.get("model"))
+
+
+_TOKEN_PLAN_HOST = "token-plan.cn-beijing.maas.aliyuncs.com"
+_IMAGE_API_PATH = "/api/v1/services/aigc/multimodal-generation/generation"
+
+
+def image_endpoint(endpoint: str) -> str:
+    """Use the Token Plan native image endpoint for the commonly pasted text Base URL."""
+    endpoint = endpoint.strip()
+    try:
+        parsed = urlsplit(endpoint)
+    except ValueError:
+        return endpoint
+    if (parsed.scheme == "https" and parsed.hostname == _TOKEN_PLAN_HOST
+            and not (parsed.username or parsed.password or parsed.query or parsed.fragment)
+            and parsed.path.rstrip("/") in ("", "/compatible-mode/v1", "/compatible-mode/v1/chat/completions")):
+        return urlunsplit(parsed._replace(path=_IMAGE_API_PATH))
+    return endpoint
 
 
 def is_image_available() -> bool:
@@ -253,13 +272,13 @@ async def generate_image(
         "Content-Type": "application/json",
     }
 
+    endpoint = image_endpoint(section["api_base"])
     async with _sem("image"):
         for attempt in range(max_retries + 1):
             try:
                 async with httpx.AsyncClient() as client:
                     resp = await client.post(
-                        section.get("api_base"), headers=headers,
-                        json=body, timeout=timeout,
+                        endpoint, headers=headers, json=body, timeout=timeout,
                     )
                 if resp.status_code >= 500 and attempt < max_retries:
                     _log(f"image gen HTTP {resp.status_code}; retrying once")

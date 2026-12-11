@@ -47,7 +47,11 @@ def _snapshot(store, attachment, workspace):
         raw = source.read(UPLOAD_LIMIT + 1)
     if len(raw) > UPLOAD_LIMIT:
         raise ValueError("参考图不能超过 10 MB")
-    ident = ("quote-" if attachment.quoted else "upload-") + secrets.token_hex(16)
+    return save_input(store, raw, quoted=attachment.quoted)
+
+
+def save_input(store, raw, *, quoted=False):
+    ident = ("quote-" if quoted else "upload-") + secrets.token_hex(16)
     with normalize_upload(raw) as image:
         save_png(image, path_for(store, ident))
     return ident

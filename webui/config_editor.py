@@ -430,6 +430,10 @@ def models_section_prepare(section: str, data: dict) -> dict:
     cleaned = _unmask_merge(cleaned, old_section)
     # preserve any extra section fields (e.g. provider-specific keys)
     merged_section = {**old_section, **cleaned}
+    if section == "IMAGE_GEN_MODEL":
+        from lib.media_gen import image_endpoint
+
+        merged_section["api_base"] = image_endpoint(merged_section["api_base"])
 
     # Fully-empty credentials = section intentionally unconfigured (bot
     # falls back to .env / disables the capability) — nothing to probe.
