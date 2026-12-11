@@ -859,7 +859,10 @@ async def test_custom_reference_is_scoped_recoverable_and_deleted_after_generati
         with Image.open(reference) as opened:
             assert opened.size == (320, 480)
         assert kwargs["require_reference"] and "雨夜" in prompt
-        assert "沿用参考图的绘制媒介" in prompt and "除非用户明确要求换画风" in prompt
+        scene, constraints = prompt.split("\n", maxsplit=1)
+        assert scene == "雨夜，用暖色灯光"
+        assert "重绘人物姿态、手势" in constraints and "沿用参考图的绘制媒介" in constraints
+        assert "除非用户明确要求换画风" in constraints
         assert kwargs["size"] == "1536*864"
         Image.new("RGB", (320, 480), "red").save(kwargs["out_path"])
         provider_called.set()
@@ -987,7 +990,7 @@ async def test_reference_prompt_uses_vision_to_describe_visible_style(tmp_path, 
     with Image.new("RGB", (320, 480), "blue") as image:
         image.save(reference)
     vision = SimpleNamespace(supports_vision=True, chat_completion=AsyncMock(
-        return_value="沿用原图的干净墨线和平涂色块，以相同技法表现雨夜店窗。"))
+        return_value="背景换成雨夜店窗，窗内暖光在玻璃上形成倒影。沿用原图的干净墨线和平涂色块。"))
     flash = SimpleNamespace(supports_vision=False, chat_completion=AsyncMock(return_value="清晨橱窗。"))
     router = SimpleNamespace(_reasoning_client=vision, _multimodal_client=None, flash_client=flash, reasoning_client=vision)
     monkeypatch.setattr(model_router, "ModelRouter", lambda: router)
@@ -998,9 +1001,10 @@ async def test_reference_prompt_uses_vision_to_describe_visible_style(tmp_path, 
     assert user_text == {"type": "text", "text": "把背景换成雨夜，35mm视角"}
     assert part["type"] == "image_url" and part["image_url"]["url"].startswith("data:image/png;base64,")
     system = request["history"][0]["content"]
-    assert "先看参考图" in system and "绘制媒介、线条、上色" in system
+    assert "观察参考图" in system and "绘制媒介、线条、上色" in system
+    assert "把新场景和所需改动放在提示词开头" in system and "把保留的角色特征和画风放在场景描述之后" in system
     assert "焦段、机位和景深对应的构图" in system and "除非用户明确要求换画风" in system
-    assert expanded == "沿用原图的干净墨线和平涂色块，以相同技法表现雨夜店窗。"
+    assert expanded == "背景换成雨夜店窗，窗内暖光在玻璃上形成倒影。沿用原图的干净墨线和平涂色块。"
     flash.chat_completion.assert_not_called()
 
     assert await growth_media._expand("清晨的书店", standalone=True) == "清晨橱窗。"
@@ -1010,7 +1014,7 @@ async def test_reference_prompt_uses_vision_to_describe_visible_style(tmp_path, 
     # Configured vision can fail while the reference remains available for generation.
     vision.chat_completion.return_value = "响应超时"
     fallback = await growth_media._expand("雨夜书店", reference=reference, standalone=True)
-    assert "沿用参考图画风" in fallback and "雨夜书店" in fallback
+    assert fallback.startswith("雨夜书店") and "沿用参考图画风" in fallback
     assert "墨线" not in fallback
 
     vision.supports_vision = False

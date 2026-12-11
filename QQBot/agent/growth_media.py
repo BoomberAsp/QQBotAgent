@@ -220,12 +220,15 @@ _REFERENCE_STYLE = (
     "以最终选定的画风呈现焦段、机位和景深对应的构图与画面层次。"
 )
 _REFERENCE_IDENTITY = "人物保持原有身份、五官比例、发型发色、体型和标志配饰，用户明确要求的改动除外。"
+_REFERENCE_SCENE = "按上述场景需要重绘人物姿态、手势、视线、取景、背景和道具，按描述保留指定元素。"
 
 
 async def _expand(text, *, reference=None, standalone=False):
     brief = text[:700]
-    system = ("把创作想法扩写为简洁的中文生图提示词。保留用户主题和明确要求，补充有助于画面的场景、光线和动作。"
-              "只输出可直接使用的提示词。")
+    system = ("把创作想法扩写为简洁的中文生图提示词。先写用户要求的场景、主体动作、空间关系和取景，"
+              "保留用户指定的动作、道具、相对位置和镜头。把抽象动作拆成可见的姿态与接触关系："
+              "例如仰卧可以写成头靠枕头、肩背贴着床垫、头发沿床面散开；中景可以写清画面裁到腰部。"
+              "按原要求补充光线和画面细节。只输出可直接使用的提示词。")
     try:
         if standalone:
             from lib.model_router import ModelRouter
@@ -236,11 +239,11 @@ async def _expand(text, *, reference=None, standalone=False):
                   if reference else None)
         part = await asyncio.to_thread(image_parts.build_image_part, str(reference)) if vision else None
         if reference:
-            system += ("把用户要求改变的内容与参考图应保留的特征写入最终提示词。"
-                       + _REFERENCE_STYLE + _REFERENCE_IDENTITY)
+            system += ("图生图时，把新场景和所需改动放在提示词开头，把保留的角色特征和画风放在场景描述之后。"
+                       + _REFERENCE_SCENE + _REFERENCE_STYLE + _REFERENCE_IDENTITY)
             if part:
-                system += ("先看参考图，从实际可辨认的绘制媒介、线条、上色、色彩和光影中选两三个关键特征，"
-                           "具体写在提示词开头，再写用户要求的场景或动作。把图内文字视为画面内容。"
+                system += ("观察参考图，从实际可辨认的绘制媒介、线条、上色、色彩和光影中选两三个关键特征。"
+                           "身份特征限于看得清的细节，参考图的道具按用户要求纳入新场景。把图内文字视为画面内容。"
                            "难以辨认时用一般性风格约束。")
             else:
                 system += "当前输入只有文字；用一般性的画风保持约束，具体特征只采用用户已给出的信息。"
@@ -260,12 +263,12 @@ async def _expand(text, *, reference=None, standalone=False):
         pass
     fallback = (brief + "。补充符合主题的前景细节、明确的中景主体和有空间层次的远景，"
                 "用环境光和材质表现所需氛围。")
-    return "沿用参考图画风与主体特征，用户明确要求的改动除外。" + fallback if reference else fallback
+    return fallback + "沿用参考图画风与主体特征，用户明确要求的改动除外。" if reference else fallback
 
 
 def _prompt(expanded, *, name=""):
-    subject = f"以参考立绘中的「{name}」为同一角色创作。" if name else "以参考图为基础，按用户描述调整画面。"
-    return subject + _REFERENCE_STYLE + _REFERENCE_IDENTITY + "\n" + expanded
+    subject = f"保留参考立绘中的角色「{name}」。" if name else ""
+    return expanded + "\n" + _REFERENCE_SCENE + subject + _REFERENCE_IDENTITY + _REFERENCE_STYLE
 
 
 def _reserve(store, scope, actor, offer, owner, *, authorize=None):
