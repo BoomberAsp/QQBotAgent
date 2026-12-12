@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block head %}<link rel="stylesheet" href="/static/css/image-logs.css">{% endblock %}
+{% block content %}
+<section id="image-history">
+  <form class="card" id="log-filters">
+    <label>群聊<select id="log-group"><option value="">全部群聊</option></select></label>
+    <label>生成状态<select id="log-state">
+      <option value="">全部状态</option><option value="running">生成中</option><option value="ready">已生成</option>
+      <option value="failed">生成失败</option><option value="expired">已过期</option>
+    </select></label>
+    <label>查找任务<input id="log-search" type="search" maxlength="80" placeholder="任务编号或成员昵称"></label>
+    <button class="btn btn-primary">查询</button>
+    <button class="btn" type="button" id="log-refresh">刷新</button>
+  </form>
+  <p class="muted">仅列出已确认的群聊和主页编辑器任务。提示词与图片可查看 48 小时。时间为北京时间。</p>
+  <p id="log-message" role="status"></p>
+  <div id="log-grid" hidden>
+    <section class="card" id="log-index">
+      <h2>任务记录</h2>
+      <div id="log-items"></div>
+      <div class="row" id="log-pages">
+        <button class="btn btn-sm" id="log-back">上一页</button>
+        <span id="log-page"></span>
+        <button class="btn btn-sm" id="log-next">下一页</button>
+      </div>
+    </section>
+    <section class="card" id="log-detail" aria-label="任务详情"></section>
+  </div>
+  <dialog id="log-lightbox" aria-label="查看大图">
+    <form method="dialog"><button class="btn">关闭</button></form>
+    <img alt="">
+  </dialog>
+</section>
+{% endblock %}
+{% block scripts %}<script src="/static/image_logs.js"></script>{% endblock %}

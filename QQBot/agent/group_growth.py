@@ -114,6 +114,12 @@ def init(db):
         created REAL NOT NULL, size TEXT NOT NULL DEFAULT '1024*1536'
     );
     CREATE INDEX IF NOT EXISTS growth_media_owner_day ON growth_media(owner, day, state);
+    CREATE INDEX IF NOT EXISTS growth_media_time ON growth_media(created DESC, id);
+    CREATE TABLE IF NOT EXISTS growth_image_log (
+        id TEXT PRIMARY KEY, created REAL NOT NULL, channel TEXT NOT NULL, kind TEXT NOT NULL,
+        model TEXT, prompt TEXT, negative TEXT, thumbnail BLOB, http_status INTEGER, failure TEXT
+    );
+    CREATE INDEX IF NOT EXISTS growth_image_log_expiry ON growth_image_log(created);
     """)
     receipts.init(db)
     growth_policy.init(db)
@@ -127,6 +133,8 @@ def init(db):
         db.execute("ALTER TABLE growth_edits ADD COLUMN layout_version INTEGER NOT NULL DEFAULT 0")
     if "reference" not in {row[1] for row in db.execute("PRAGMA table_info(growth_media_offers)")}:
         db.execute("ALTER TABLE growth_media_offers ADD COLUMN reference TEXT NOT NULL DEFAULT ''")
+    if "brief" not in {row[1] for row in db.execute("PRAGMA table_info(growth_media_offers)")}:
+        db.execute("ALTER TABLE growth_media_offers ADD COLUMN brief TEXT NOT NULL DEFAULT ''")
     for table in ("growth_media_offers", "growth_media"):
         if "size" not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
             db.execute(f"ALTER TABLE {table} ADD COLUMN size TEXT NOT NULL DEFAULT '1024*1536'")

@@ -72,9 +72,16 @@ class ImageProbe:
 
     def __init__(self, job_id: str):
         self.job_id = job_id
+        self.on_prepared = None
+        self.http_status = None
+        self.failure = ""
         self.started = time.monotonic()
 
     def mark(self, phase: str, **fields) -> None:
+        if phase == "model_response":
+            self.http_status = fields["status"]
+        elif phase == "generation_failed":
+            self.failure = fields["reason"]
         entry = {"ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                  "job": self.job_id, "phase": phase,
                  "ms": round((time.monotonic() - self.started) * 1000), **fields}
@@ -327,6 +334,7 @@ async def generate_image(
     wan_27 = model in _WAN_27_IMAGE
     content: list = []
     reference_bytes = 0
+    raw = None
     if reference_image_path and os.path.isfile(reference_image_path):
         try:
             with open(reference_image_path, "rb") as f:
@@ -335,7 +343,6 @@ async def generate_image(
                 raw = _opaque_png(raw)
             reference_bytes = len(raw)
             encoded = base64.b64encode(raw).decode("utf-8")
-            del raw
             mime = mimetypes.guess_type(reference_image_path)[0] or "image/png"
             if encoded or not require_reference:
                 content.append({"image": f"data:{mime};base64,{encoded}"})
@@ -361,6 +368,13 @@ async def generate_image(
         "Content-Type": "application/json",
     }
 
+    if callback := getattr(probe, "on_prepared", None):
+        try:
+            await asyncio.to_thread(callback, model, prompt[:4000], parameters.get("negative_prompt"),
+                                    raw if reference_bytes else None)
+        except Exception:
+            logger.warning("Image request diagnostics unavailable")
+    del raw
     endpoint = image_endpoint(section["api_base"])
     if probe:
         probe.mark("model_gate_wait", reference_bytes=reference_bytes, input_images=int(bool(reference_bytes)),

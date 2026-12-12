@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
-<p><a class="btn" id="profile-review-link" href="/profile-reviews">主页立绘审核</a></p>
+<p><a class="btn" id="profile-review-link" href="/profile-reviews">主页立绘审核</a> <a class="btn" id="image-log-link" href="/image-logs">生图日志</a></p>
 <div class="row" style="align-items:flex-start;gap:16px;flex-wrap:wrap">
 <div class="card" style="min-width:240px;flex:1"><h2>群列表</h2><input id="group-search" placeholder="备注、群号、openid"><button class="btn" id="reload-groups">刷新</button><div id="group-list"></div></div>
 <div class="card" style="flex:3;min-width:350px"><h2 id="group-title">选择一个群</h2><pre id="group-status" role="status"></pre>

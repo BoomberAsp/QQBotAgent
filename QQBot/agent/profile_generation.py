@@ -108,14 +108,14 @@ def check_preview(store, current, brief, reference):
     return brief.strip(), reference_path
 
 
-def prepare(store, current, prompt, reference):
+def prepare(store, current, prompt, reference, brief=""):
     def authorize(db):
         editor._recheck(db, current)
         if reference:
             _staged(db, store, current, reference, consume=True)
 
     ident, _ = media._create_offer(store, current.scope, current.actor, prompt,
-                                   reference=reference or "", authorize=authorize)
+                                   reference=reference or "", brief=brief, authorize=authorize)
     return {"id": ident, "prompt": prompt}
 
 
@@ -163,7 +163,7 @@ def reserve(store, current, ident):
             raise ValueError("参考图不可用，请重新上传。")
     if offer["item"]:
         raise ValueError("此藏品生图预览请回 QQ 群确认。")
-    job, fresh = media._reserve(store, current.scope, current.actor, offer, current.owner,
+    job, fresh = media._reserve(store, current.scope, current.actor, offer, current.owner, channel="web",
                                authorize=partial(editor._recheck, current=current))
     return job, (offer["prompt"], reference) if fresh else None
 

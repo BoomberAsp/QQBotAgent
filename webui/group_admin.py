@@ -13,10 +13,14 @@ from agent.growth_profiles import LayoutConflict
 from lib.paths import user_data_root
 router=APIRouter(prefix='/api/groups')
 
-def service():
+def data_roots():
     users = Path(os.environ.get("USER_DATA_ROOT") or config.bot_env("USER_DATA_ROOT") or user_data_root())
     groups = os.environ.get("GROUP_DATA_ROOT") or config.bot_env("GROUP_DATA_ROOT") or users.parent / "groups_store"
-    return GroupService(GroupStore(groups))
+    return users, Path(groups)
+
+
+def service():
+    return GroupService(GroupStore(data_roots()[1]))
 
 async def call(fn,*args,**kwargs):
     try:return await run_in_threadpool(fn,*args,**kwargs)

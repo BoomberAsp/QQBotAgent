@@ -221,7 +221,7 @@ def create_app(*, origin=None, store=None):
         reference = body.get("reference")
         brief, reference_path = await call(generation.check_preview, current, body.get("description"), reference)
         prompt = await growth_media._expand(brief, reference=reference_path, standalone=True)
-        return await call(generation.prepare, current, prompt, reference)
+        return await call(generation.prepare, current, prompt, reference, brief)
 
     @app.delete("/api/generation/preview")
     async def generation_cancel(request: Request):

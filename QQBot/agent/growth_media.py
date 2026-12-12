@@ -1,5 +1,6 @@
 """Member-owned img2img offers, paid extra quota, recoverable previews and saved art."""
 import asyncio
+import io
 import logging
 import re
 import secrets
@@ -198,18 +199,41 @@ def _valid_image(path):
         return False
 
 
+def preview_path(job, *, users=None):
+    """Only accept this job's canonical collection preview, including during recovery."""
+    if not job["owner"] or not re.fullmatch(r"[a-zA-Z0-9_-]{14}", job["id"]):
+        return None
+    try:
+        if users is None:
+            home = collection.user_home(job["owner"])
+        else:
+            home = users / collection.user_home(job["owner"]).name
+        root = home.parent.resolve()
+        expected = home / "collection" / "previews" / (job["id"] + ".png")
+        if (Path(job["path"]).absolute() == expected.absolute()
+                and expected.resolve() == root / expected.relative_to(home.parent)):
+            return expected
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
 def _recover(store):
     with store.db() as db:
-        jobs = db.execute("SELECT id,path FROM growth_media WHERE state='running' AND created<?",
+        db.execute("DELETE FROM growth_image_log WHERE created<?", (time.time() - PREVIEW_TTL,))
+        jobs = db.execute("SELECT id,owner,path FROM growth_media WHERE state='running' AND created<?",
                           (time.time() - LEASE,)).fetchall()
-        old = db.execute("SELECT id,path FROM growth_media WHERE state='ready' AND created<?",
+        old = db.execute("SELECT id,owner,path FROM growth_media WHERE state='ready' AND created<?",
                          (time.time() - PREVIEW_TTL,)).fetchall()
         db.executemany("UPDATE growth_media SET state='expired' WHERE id=?", [(job["id"],) for job in old])
     for job in jobs:
-        _finish(store, job["id"], _valid_image(job["path"]))
-        Path(job["path"]).with_suffix(".part.png").unlink(missing_ok=True)
+        path = preview_path(job)
+        _finish(store, job["id"], bool(path and _valid_image(path)))
+        if path:
+            path.with_suffix(".part.png").unlink(missing_ok=True)
     for job in old:
-        Path(job["path"]).unlink(missing_ok=True)
+        if path := preview_path(job):
+            path.unlink(missing_ok=True)
     with store.db() as db:
         db.execute("BEGIN IMMEDIATE")
         expired = db.execute("SELECT id,reference FROM growth_media_offers WHERE expires<? AND reference<>'' "
@@ -302,7 +326,7 @@ def _prompt(expanded, *, name=""):
     return expanded + "\n" + _REFERENCE_SCENE + subject + _REFERENCE_IDENTITY + _REFERENCE_STYLE
 
 
-def _reserve(store, scope, actor, offer, owner, *, authorize=None):
+def _reserve(store, scope, actor, offer, owner, *, authorize=None, channel="qq"):
     now = time.time()
     day = str(growth_policy.day_at(now))
     output = collection.user_home(owner) / "collection" / "previews" / (offer["id"] + ".png")
@@ -335,8 +359,28 @@ def _reserve(store, scope, actor, offer, owner, *, authorize=None):
                       VALUES (?,?,?,?,?,?,?,?,?,?)""",
                    (offer["id"], scope, actor, owner, day, "running", str(output), offer["item"], now, offer["size"]))
         job = db.execute("SELECT * FROM growth_media WHERE id=?", (offer["id"],)).fetchone()
+        kind = ("collection" if offer["item"] else "quote" if offer["reference"].startswith("quote-")
+                else "upload" if offer["reference"] else "text")
+        db.execute("INSERT INTO growth_image_log(id,created,channel,kind) VALUES (?,?,?,?)",
+                   (job["id"], now, channel, kind))
         _job_receipt(db, job, "running")
         return dict(job), True
+
+
+def _log_request(store, ident, model, prompt, negative, raw):
+    # Use the exact input after provider-specific conversion. Never keep the full upload.
+    thumbnail = None
+    if raw:
+        try:
+            with Image.open(io.BytesIO(raw)) as image, io.BytesIO() as out:
+                image.thumbnail((960, 960))
+                image.convert("RGB").save(out, "JPEG", quality=87)
+                thumbnail = out.getvalue()
+        except (OSError, ValueError, Image.DecompressionBombError):
+            log.warning("Reference thumbnail unavailable for %s", ident)
+    with store.db() as db:
+        db.execute("UPDATE growth_image_log SET model=?,prompt=?,negative=?,thumbnail=? WHERE id=?",
+                   (model, prompt, negative, thumbnail, ident))
 
 
 async def _generate(store, job, label, expanded, reference, temporary_reference=None):
@@ -344,6 +388,7 @@ async def _generate(store, job, label, expanded, reference, temporary_reference=
     temporary = output.with_suffix(".part.png")
     size = job.get("size", DEFAULT_SIZE)
     probe = media_gen.ImageProbe(job["id"])
+    probe.on_prepared = lambda *args: _log_request(store, job["id"], *args)
     probe.mark("job_start", source="reference" if reference else "text", deadline_s=RUN_LIMIT, size=size or "auto")
     success = False
     try:
@@ -356,18 +401,28 @@ async def _generate(store, job, label, expanded, reference, temporary_reference=
         if produced:
             valid = await asyncio.to_thread(_valid_image, temporary)
             probe.mark("image_validation", valid=valid)
+            if not valid:
+                probe.failure = "invalid_image"
             if valid:
                 temporary.replace(output)
                 success = True
     except asyncio.CancelledError:
+        probe.failure = "cancelled"
         probe.mark("job_cancelled")
         raise
     except (OSError, RuntimeError, ValueError, TimeoutError) as exc:
+        probe.failure = type(exc).__name__
         probe.mark("job_error", error=type(exc).__name__)
         log.warning("QQ collection generation failed", exc_info=True)
     finally:
         try:
             committed = _finish(store, job["id"], success)
+            try:
+                with store.db() as db:
+                    db.execute("UPDATE growth_image_log SET http_status=?,failure=? WHERE id=?",
+                               (probe.http_status, "" if success else probe.failure, job["id"]))
+            except Exception:
+                log.warning("Could not save generation diagnostics for %s", job["id"])
             probe.mark("job_end", state=("ready" if success else "failed") if committed else "already_finalized",
                        quota_refunded=committed and not success)
         finally:
@@ -395,7 +450,7 @@ def _save(store, scope, actor, owner, job, slot, replace, revision=""):
         growth._badge(db, scope, actor, "art", time.time(), job["id"])
 
 
-def _create_offer(store, scope, actor, prompt, *, item="", slot=0, reference="", size=DEFAULT_SIZE, authorize=None):
+def _create_offer(store, scope, actor, prompt, *, brief="", item="", slot=0, reference="", size=DEFAULT_SIZE, authorize=None):
     token, now = secrets.token_urlsafe(10), time.time()
     deadline = now + 900
     with store.db() as db:
@@ -404,15 +459,15 @@ def _create_offer(store, scope, actor, prompt, *, item="", slot=0, reference="",
             authorize(db)
         _available(growth._config(db, scope))
         db.execute("DELETE FROM growth_media_offers WHERE expires<? AND reference=''", (now - PREVIEW_TTL,))
-        db.execute("""INSERT INTO growth_media_offers(id,scope,actor,item,slot,prompt,expires,reference,size)
-                      VALUES (?,?,?,?,?,?,?,?,?)""", (token, scope, actor, item, slot, prompt, deadline, reference, size))
+        db.execute("""INSERT INTO growth_media_offers(id,scope,actor,item,slot,prompt,expires,reference,size,brief)
+                      VALUES (?,?,?,?,?,?,?,?,?,?)""", (token, scope, actor, item, slot, prompt, deadline, reference, size, brief))
         handle = receipts.record(db, scope, actor, "image", token, "waiting",
                                  {"预览": "等待本人确认", "生图配额": "尚未预留", "输出尺寸": display_size(size)},
                                  deadline=deadline)
     return token, handle
 
 
-def _replace_offer(store, scope, actor, offer, prompt, size, change):
+def _replace_offer(store, scope, actor, offer, prompt, size, change, *, brief=None):
     updated = secrets.token_urlsafe(10)
     deadline = time.time() + 900
     token = offer["id"]
@@ -421,9 +476,9 @@ def _replace_offer(store, scope, actor, offer, prompt, size, change):
         _available(growth._config(db, scope))
         if db.execute("SELECT 1 FROM growth_media WHERE id=?", (token,)).fetchone():
             raise ValueError("该作业已提交，请发起新的预览")
-        if not db.execute("""UPDATE growth_media_offers SET id=?,prompt=?,expires=?,size=?
+        if not db.execute("""UPDATE growth_media_offers SET id=?,prompt=?,expires=?,size=?,brief=coalesce(?,brief)
             WHERE id=? AND scope=? AND actor=? AND expires>=?""",
-            (updated, prompt, deadline, size, token, scope, actor, time.time())).rowcount:
+            (updated, prompt, deadline, size, brief, token, scope, actor, time.time())).rowcount:
             raise ValueError("这份生图预览已被更新")
         receipts.record(db, scope, actor, "image", token, "superseded",
                         {"预览": f"{change}已更新，请使用新版预览"})
@@ -533,7 +588,7 @@ async def dispatch(view, sender, store, command, text):
             if reference:
                 reference_path = growth_reference.path_for(store, reference)
             expanded = await _expand(brief, reference=reference_path)
-            token, handle = _create_offer(store, scope, actor, expanded, item=card_id, slot=slot,
+            token, handle = _create_offer(store, scope, actor, expanded, brief=brief, item=card_id, slot=slot,
                                           reference=reference, size=size)
         except BaseException:
             if reference:
@@ -553,6 +608,7 @@ async def dispatch(view, sender, store, command, text):
             raise ValueError(f"用法 {command} 预览编号 {example}")
         _available(store.group(scope)["config"])
         offer = _offer_for(store, scope, actor, terms[0])
+        brief = None
         if command == "/生图尺寸":
             size = normalize_size(terms[1])
             expanded, changed = offer["prompt"], "尺寸"
@@ -569,7 +625,7 @@ async def dispatch(view, sender, store, command, text):
                     raise ValueError("参考图暂不可用，请重新上传并发起预览")
             expanded = await _expand(brief, reference=reference_path)
             changed = "提示词"
-        updated, handle = _replace_offer(store, scope, actor, offer, expanded, size, changed)
+        updated, handle = _replace_offer(store, scope, actor, offer, expanded, size, changed, brief=brief)
         await _preview(store, handle, sender, updated, expanded, scope, actor, owner,
                        item=offer["item"], reference=offer["reference"], size=size)
         return
