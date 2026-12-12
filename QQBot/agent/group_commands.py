@@ -15,36 +15,54 @@ class GroupCommand:
     who:str='group_or_bot'
     usage:str=''
     aliases:tuple=()
+    # Presentation only. Execution still checks permissions, switches and live orders.
+    requires: tuple[str, ...] = ()
+    requires_any: tuple[str, ...] = ()
+    agent_visible: bool = True
+    requires_confirmation: bool = False
+    example: str = ""
+
+    def description(self, *, for_agent=False):
+        line = f"{self.name} {self.usage}".rstrip()
+        if for_agent:
+            aliases = [name for name in self.aliases if name.startswith("/") and not name.isascii()]
+            if aliases:
+                line += "（也可用 " + "、".join(aliases) + "）"
+            if self.example:
+                line += f"。示例 {self.name} {self.example}"
+            if self.requires_confirmation:
+                line += "（需本人确认）"
+        return line
 
 IMAGE_JOB_COMMANDS = (
-    GroupCommand('/搜图', 'any', '[张数] 关键词，搜索并发送图片'),
-    GroupCommand('/图片进度', 'any', '[编号]，查询自己的搜图进度'),
-    GroupCommand('/发送已通过', 'any', '[编号]，发送自己的搜图结果'),
+    GroupCommand('/搜图', 'any', '[张数] 关键词，搜索并发送图片', requires=('image',)),
+    GroupCommand('/图片进度', 'any', '[编号]，查询自己的搜图进度', requires=('image',)),
+    GroupCommand('/发送已通过', 'any', '[编号]，发送自己的搜图结果', requires=('image',)),
 )
 
 GROWTH_COMMANDS = (
- GroupCommand('/抽卡','any','[卡池] [UP角色]，单抽',('/单抽',)),
- GroupCommand('/十连抽','any','[卡池] [UP角色]'),
- GroupCommand('/群签到','any','领取本群每日养成奖励（群币或好感经验）'),
- GroupCommand('/群好感','any','查看当前群人格的好感',('/好感度',)),
+ GroupCommand('/抽卡','any','[卡池] [UP角色]，单抽',('/单抽',), requires=('wallet','gacha')),
+ GroupCommand('/十连抽','any','[卡池] [UP角色]', requires=('wallet','gacha')),
+ GroupCommand('/群签到','any','领取本群每日养成奖励（群币或好感经验）', requires_any=('wallet','bond')),
+ GroupCommand('/群好感','any','查看当前群人格的好感',('/好感度',), requires=('bond',)),
  GroupCommand('/抽卡记录','any','查看本群最近抽卡'),
- GroupCommand('/确认抽卡','any','<订单>，提交抽卡'),
- GroupCommand('/抽卡预览','any','<1|10> <卡池> [UP角色]'),
+ GroupCommand('/确认抽卡','any','<订单>，提交抽卡', requires=('wallet','gacha')),
+ GroupCommand('/抽卡预览','any','<1|10> <卡池> [UP角色]', requires=('wallet','gacha'), requires_confirmation=True),
  GroupCommand('/主页','any','[昵称或 @成员]，查看群主页',('/徽章墙',)),
  GroupCommand('/主页确认','any','<候选编号>，确认同名成员'),
- GroupCommand('/主页编辑','any','编辑徽章和展示立绘',('/编辑徽章墙',)),
- GroupCommand('/主页授权','any','<网页配对码>，授权正在打开的浏览器'),
+ GroupCommand('/主页编辑','any','编辑徽章和展示立绘',('/编辑徽章墙',), requires_confirmation=True),
+ GroupCommand('/主页授权','any','<网页配对码>，授权正在打开的浏览器', requires=('editor',), requires_confirmation=True),
  GroupCommand('/发布主页','any','<预览编号>'),
  GroupCommand('/群榜','any','[余额|累计|好感|收藏|好运] [页码]',('/排行榜',)),
  GroupCommand('/收藏','any','[分类 页码 星级] 或 [藏品名称 立绘槽位]'),
  GroupCommand('/收藏编辑','any','<藏品名称> <槽位> <改名|封面|删除> [名称]'),
  GroupCommand('/群商店','any','查看媒体配额和价格'),
- GroupCommand('/兑换生图','any','[确认 报价编号]，兑换一次生图配额'),
- GroupCommand('/生图','any','<描述> [尺寸=比例或宽x高]，预览后确认扣配额'),
- GroupCommand('/立绘生成','any','<藏品名称> <参考槽位> <场景>'),
- GroupCommand('/立绘改词','any','<预览编号> <新提示词>'),
- GroupCommand('/生图尺寸','any','<预览编号> <比例或宽x高>'),
- GroupCommand('/确认生图','any','<预览编号>，使用追加配额'),
+ GroupCommand('/兑换生图','any','[确认 报价编号]，兑换一次生图配额', requires=('generation','wallet'), requires_confirmation=True),
+ GroupCommand('/生图','any','[描述] [尺寸=比例或宽x高]，留空看指引，预览免费，确认扣配额', requires=('generation',), requires_confirmation=True, example='尺寸=16:9 雨夜书店'),
+ GroupCommand('/立绘生成','any','<藏品名称> <参考槽位> <场景>', requires=('generation',), requires_confirmation=True, example='藏品名 0 雨夜书店'),
+ GroupCommand('/立绘改词','any','<预览编号> <新提示词>', requires=('generation',)),
+ GroupCommand('/生图尺寸','any','<预览编号> <比例或宽x高>', requires=('generation',)),
+ GroupCommand('/确认生图','any','<预览编号>，使用 1 次配额', requires=('generation',)),
  GroupCommand('/取消生图','any','<预览编号>，取消待确认生图'),
  GroupCommand('/立绘结果','any','<作业编号>'),
  GroupCommand('/保存立绘','any','<作业编号> [槽位]，可先查看槽位'),
@@ -61,27 +79,29 @@ COMMANDS = (*IMAGE_JOB_COMMANDS, *GROWTH_COMMANDS,
  GroupCommand('/群接收',usage='开|关'),GroupCommand('/群安静',usage='22:00-08:00|关'),
  GroupCommand('/群卡片预览',usage='开|关，全量群自动附上原站和预览'),
  GroupCommand('/卡片','any','引用分享卡片并 @ 机器人，查看原站和预览'),
- GroupCommand('/群主动贴图',usage='开|关'),
- GroupCommand(SUBMIT_COMMAND,'any','[用途] [描述：文字]，附一张图或引用自己发的图投稿'),
+ GroupCommand('/群主动贴图',usage='开|关', requires=('image',)),
+ GroupCommand(SUBMIT_COMMAND,'any','[用途] [描述：文字]，附一张图或引用自己发的图投稿', requires=('image',)),
  GroupCommand(GUIDE_COMMAND,'any','查看表情包投稿用法'),
  GroupCommand('/撤回表情','any','<投稿编号>，撤回本人投稿'),
  GroupCommand('/我的表情','any','查看本人在本群的最近投稿编号和状态'),
- GroupCommand('/群自动收表情',usage='开|关，群成员还需各自同意'),
- GroupCommand('/表情投稿','any','开|关，允许自动投稿本人发送的平台表情包'),
- GroupCommand('/群记忆',usage='[添加 内容|清空 确认]'),GroupCommand('/群重置',usage='重置历史（确认后执行）'),
- GroupCommand('/群清除数据',usage='清除群历史、记忆和来源事实（确认后执行）'),
- GroupCommand('/取消','any','取消自己的当前任务',('/结束',)),GroupCommand('/群操作','any','操作令牌'),
- GroupCommand('/问卷答案','any','查看当前问卷草稿'),
- GroupCommand('/问卷详情','any','查看问卷审阅卡'),
- GroupCommand('/确认提交','any','提交当前问卷'),
- GroupCommand('/取消问卷','any','放弃当前问卷草稿',('/退出问卷',)),
- GroupCommand('/重试提交','any','[确认] 重试提交'),
- GroupCommand('/问卷选','any','<草稿> <题号> <选项号>'),
- GroupCommand('/问卷跳过','any','[草稿] [题号]'),
- GroupCommand('/问卷释放','admin','释放本群问卷锁'),
+ GroupCommand('/群自动收表情',usage='开|关，群成员还需各自同意', requires=('image',)),
+ GroupCommand('/表情投稿','any','开|关，允许自动投稿本人发送的平台表情包', requires=('image',)),
+ GroupCommand('/群记忆',usage='[添加 内容|清空 确认]'),GroupCommand('/群重置',usage='重置历史（确认后执行）', requires_confirmation=True),
+ GroupCommand('/群清除数据',usage='清除群历史、记忆和来源事实（确认后执行）', requires_confirmation=True),
+ GroupCommand('/取消','any','取消自己的当前任务',('/结束',)),GroupCommand('/群操作','any','操作令牌', agent_visible=False),
+ GroupCommand('/问卷答案','any','查看当前问卷草稿', requires=('survey',)),
+ GroupCommand('/问卷详情','any','查看问卷审阅卡', requires=('survey',)),
+ GroupCommand('/确认提交','any','提交当前问卷', requires=('survey',)),
+ GroupCommand('/取消问卷','any','放弃当前问卷草稿',('/退出问卷',), requires=('survey',)),
+ GroupCommand('/重试提交','any','[确认] 重试提交', requires=('survey',)),
+ GroupCommand('/问卷选','any','<草稿> <题号> <选项号>', requires=('survey',)),
+ GroupCommand('/问卷跳过','any','[草稿] [题号]', requires=('survey',)),
+ GroupCommand('/问卷释放','admin','释放本群问卷锁', requires=('survey',)),
  GroupCommand('/问卷诊断','any','问卷命令诊断'),
 )
-COMMANDS += tuple(GroupCommand(c.name,'any',c.usage,c.aliases) for c in PUBLIC_COMMANDS)
+COMMANDS += tuple(GroupCommand(c.name, 'any', c.usage, c.aliases,
+                               requires=('survey',) if c.name == '/问卷' else ())
+                  for c in PUBLIC_COMMANDS)
 IDENTITY_COMMANDS=('/绑定身份','/绑定群身份','/确认绑定','/解除身份绑定','/个人记忆','/记住','/删除记忆','/公开记忆')
 
 # QQ can leave the mention in event.content even on a genuine group-@ event.
@@ -115,6 +135,42 @@ def parse(text):
     return None,'',False
 
 def authorized(who,role,actor_role):return who=='any' or role=='admin' or (who=='group_or_bot' and actor_role in ('owner','admin'))
+
+def command_prompt(config, role, actor_role):
+    """Describe the current sender's commands without granting any tool access."""
+    from . import growth_media, profile_editor, survey_flow
+    from .group_state import DEFAULTS
+
+    flags = {**DEFAULTS["features"], **config.get("features", {})}
+    flags["survey"] = survey_flow.enabled()
+    try:
+        flags["editor"] = bool(profile_editor.editor_origin())
+    except ValueError:
+        flags["editor"] = False
+    image_error = growth_media.image_unavailable_reason(config)
+    flags["generation"] = not image_error
+    lines = [
+        "本群系统命令由成员在原群 @ 机器人发送。以下仅供说明，用法咨询不代为执行。"
+        "确认编号、金额和状态以实际预览、报价或回执为准，不能编造或代确认。"
+        "不要把命令当成已调用的工具。只说明与问题相关的用法。",
+        "本群功能 " + "、".join(label + ("开" if flags.get(key) else "关") for key, label in (
+            ("image", "图片"), ("wallet", "群币"), ("bond", "群好感"), ("gacha", "抽卡"), ("voice", "语音"))),
+    ]
+    for command in COMMANDS:
+        if not command.agent_visible or not authorized(command.who, role, actor_role):
+            continue
+        if not all(flags.get(key) for key in command.requires):
+            continue
+        if command.requires_any and not any(flags.get(key) for key in command.requires_any):
+            continue
+        lines.append(command.description(for_agent=True))
+    if not flags.get("wallet"):
+        lines.append("群币未开启，不能进行群币抽卡或兑换。")
+    if flags["editor"]:
+        lines.append("发送 /主页编辑 可打开网页编辑器。")
+    lines.append(growth_media.image_help_prompt(config, image_error))
+    return "\n".join(lines)
+
 
 def status(config):
     return [f"人格：{config['persona']}",f"参与：{dict(mention='仅召唤',follow='跟随',natural='自然')[config['mode']]}",
@@ -273,14 +329,14 @@ async def dispatch(view,sender,role,store):
     try:
         if name == '/群帮助':
             if rest == '养成':
-                lines = [f'{c.name} {c.usage}' for c in GROWTH_COMMANDS]
+                lines = [c.description() for c in GROWTH_COMMANDS]
                 lines.extend(['/排行榜 同 /群榜', '/群功能 群币|群好感 开|关（群管理员）',
                               '看群友主页时发送 @机器人 /主页 @群成员。'])
                 reply = GroupReply('群聊养成命令', lines)
             else:
                 lines = ['/群帮助 养成 · 签到、抽卡、主页、收藏、排行及生图',
                          '/群榜 或 /排行榜 · 查看本群排行榜']
-                lines.extend(c.name + ' ' + c.usage + ('（仅机管）' if c.who == 'admin' else '')
+                lines.extend(c.description() + ('（仅机管）' if c.who == 'admin' else '')
                              for c in COMMANDS if c not in GROWTH_COMMANDS and c.name != '/群操作')
                 lines.append('身份与个人事实可用 /绑定身份 和 /记住 我……。管理个人记忆请私聊。')
                 reply = GroupReply('群命令', lines)

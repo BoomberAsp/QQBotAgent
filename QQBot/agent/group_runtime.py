@@ -150,6 +150,9 @@ class GroupRun:
     battle_paths: tuple[str, ...] = ()
     document_paths: dict[str, Path] = field(default_factory=dict)
 
+    command_help: str = ""
+    image_enabled: bool = True
+
     def messages(self, agent, text, images=None):
         from .context import _delegate_depth
         # No legacy MEMORY/profile/workspace/special-session or personal bond
@@ -164,7 +167,7 @@ class GroupRun:
             "查看自己或本群成员的群主页时，使用可用的 group_growth_profile，或引导使用 /主页。"
             "「我的工作区」是本人私聊中管理的文件空间，查询上传、仓库、输出或磁盘用量时，引导私聊发送 /管理工作区。"
             "如果只说「我的空间」且没有线索，先确认是群主页还是工作区。"
-            "群签到是本群养成，领取群币或好感经验时引导在本群 @ 机器人发送 /群签到。"
+            "群签到是本群养成，仅在本群开启群币或好感时可领取相应奖励。"
             "星陨签到是璐茜玛已绑定游戏账号的日常任务，命令为 /璐茜玛 签到，按确认卡执行。"
             "成员只说「签到」或「我签到了吗」且上下文不清楚时，先问是群签到还是星陨签到。"
             "成员追问本人群签到、抽卡扣币、发布主页、兑换配额或生图进度时，用可用的 group_growth_receipt 查原群回执。"
@@ -182,7 +185,10 @@ class GroupRun:
                 "拿到实际结果后再说，群里无需播报内部委派。用户明确要网上找图时，可用可用的 "
                 "search_images 按关键词找来源；用户问图片内容或查此前图片的出处时，先确认所指图片。"
             )))
-            messages.append(dict(role="system", content=GROUP_PROMPT))
+            if self.image_enabled:
+                messages.append(dict(role="system", content=GROUP_PROMPT))
+            if self.command_help:
+                messages.append(dict(role="system", content=self.command_help))
         if "parse_battle_screenshots" in self.tools:
             messages.append(dict(role="system", content=(
                 "成员明确请求《星陨计划》团战测速时，用 parse_battle_screenshots 处理已绑定的本人截图，"
@@ -196,8 +202,8 @@ class GroupRun:
         if rule:
             messages.append(dict(role="system", content=rule))
         try:
-            from .survey_flow import prompt_static
-            _survey_card = prompt_static()
+            from .survey_flow import enabled as survey_enabled, prompt_static
+            _survey_card = prompt_static() if survey_enabled() else ""
         except Exception:
             _survey_card = ""
         if _survey_card:
@@ -490,7 +496,7 @@ async def handle_group_image_request(view, sender, store, scope, state, ident, p
 async def run_group_turn(view, sender=None):
     from tools import image_source_followup, image_source_tools
     from . import turn, context as ctx, image_jobs
-    from .group_commands import command_text, without_mention_prefix
+    from .group_commands import command_prompt, command_text, without_mention_prefix
     from .character_registry import get_character_registry
     sender = sender or ctx._turn_sender.get() or turn.default_sender
     store = get_store()
@@ -604,8 +610,11 @@ async def run_group_turn(view, sender=None):
                     reply_reserved = store.reserve_auto(scope, store.group(scope)["config"])
                 return reply_reserved
 
+            from . import growth_media, growth_reference, growth_receipts
             if reason == "direct":
-                from . import growth_media, growth_reference, growth_receipts
+                if growth_reference.is_image_help(question):
+                    await growth_media.send_image_guide(state["config"], sender)
+                    return
                 brief = growth_reference.natural_request(question)
                 if brief:
                     try:
@@ -756,6 +765,8 @@ async def run_group_turn(view, sender=None):
                            scope=scope, game_intent=intent,
                            story_query=story_query if story_query != question else "",
                            card=card_session)
+            run.command_help = command_prompt(state["config"], role, view.actor_role)
+            run.image_enabled = features.get("image", True)
             run.actor=ident["canonical"]; run.event=view.message_id
             run.battle_key = ("group", scope, identity_for(view), generation)
             run.growth_view, run.growth_sender = view, sender

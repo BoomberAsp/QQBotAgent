@@ -67,17 +67,48 @@ def _quota_navigation(config):
     return buttons
 
 
-def _image_guide(config):
+def _image_instructions(config):
     lines = [
-        "文生图：发送 /生图 加画面描述，也可以说「帮我画一张雨夜书店」。",
+        "在群里 @ 机器人发 /生图 查看指引，发 /生图 雨夜书店 或说「帮我画一张雨夜书店」即可预览。",
         "参考图：把图片和描述放在同一条 @ 消息里，或引用原图后 @ 机器人说「把这张图改成雨夜」。",
         "收藏立绘：发 /立绘生成，再填写藏品名、参考槽位和场景。槽位 0 是原画。",
         "可以在描述前后加 尺寸=16:9，或指定像素如 尺寸=1536x1024。默认竖图 1024×1536。",
-        "预览免费，点确认才使用 1 次生图配额。",
+        "预览免费，可改词、调整尺寸。点确认才使用 1 次生图配额。",
+        "发送 /群商店 查看价格、已兑换配额和今日限额。",
     ]
+    if config.get("features", {}).get("wallet"):
+        lines.append("发送 /兑换生图 查看报价，确认后使用群币兑换配额。")
+    else:
+        lines.append("本群未开启群币，已有配额仍可使用，暂时无法兑换。")
+    return lines
+
+
+def image_unavailable_reason(config):
+    try:
+        _available(config)
+    except ValueError as exc:
+        return str(exc)
+    return ""
+
+
+def image_help_prompt(config, image_error):
+    rule = ("群聊生图由系统直接处理。咨询用法时只讲解，不发起生成或查询主页。"
+            "群主页用于展示，不能据此推断配额。网页主页编辑器开通时是可选入口，无需先打开主页。")
+    if image_error:
+        return rule + image_error + "。不要建议发起生图或兑换。"
+    return rule + "".join(_image_instructions(config)) + "不要编造价格、余额或确认编号。"
+
+
+def _image_guide(config):
     rows = [[Btn("填写描述", "/生图 ", enter=False, reply=True),
              Btn("藏品生图", "/立绘生成 ", enter=False, reply=True)], _quota_navigation(config)]
-    return GroupReply("群聊生图指引", lines, rows, command_fallback=True)
+    return GroupReply("群聊生图指引", _image_instructions(config), rows, command_fallback=True)
+
+
+async def send_image_guide(config, sender):
+    if error := image_unavailable_reason(config):
+        return await GroupReply("群聊生图指引", [error]).send(sender)
+    return await _image_guide(config).send(sender)
 
 
 def _quota_offer(store, scope, actor, *, replaced="", authorize=None):
@@ -479,12 +510,12 @@ async def dispatch(view, sender, store, command, text):
         return
     if command in ("/立绘生成", "/生图"):
         config = store.group(scope)["config"]
-        _available(config)
         card_id, slot, brief = "", 0, text.strip()
         reference_path = None
         if not brief:
-            await _image_guide(config).send(sender)
+            await send_image_guide(config, sender)
             return
+        _available(config)
         if command == "/立绘生成":
             terms = text.split(maxsplit=2)
             if len(terms) != 3 or terms[1] not in ("0", "1", "2", "3"):

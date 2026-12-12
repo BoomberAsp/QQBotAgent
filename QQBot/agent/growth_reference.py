@@ -13,7 +13,8 @@ from .growth_render import save_png
 
 REFERENCE_ID = re.compile(r"(?:upload|quote)-[a-f0-9]{32}")
 REQUEST = re.compile(
-    r"^(?:(?:请|麻烦|能不能|能否|可以|帮我|给我|请你|帮忙|我想让你)[\s，,]*)*"
+    r"^(?:(?:你能不能|你能否|你可以|你能)(?=帮我|给我))?"
+    r"(?:(?:请|麻烦|能不能|能否|可以|帮我|给我|请你|帮忙|我想让你)[\s，,]*)*"
     r"(?:画(?:一(?:张|幅)|个|一下)?|绘制|生图|生成(?:[一两二三四五六七八九十0-9]+\s*(?:张|幅)|\s*(?:图片|图像|插画|立绘|海报|头像|壁纸|照片))|"
     r"(?:把|将|给)(?:这|那)(?:一)?(?:张|幅)(?:图|图片|照片|参考图)[^。！？]{0,18}?(?:改|换|重画)|"
     r"(?:根据|参考|用|照着|按照)(?:这|那)(?:一)?(?:张|幅)(?:参考图|图片|照片|图)[，,\s]*(?:帮我|给我|重新)?(?:画|生成|改|换|重画))",
@@ -27,9 +28,42 @@ WANTS_REFERENCE = re.compile(
 IMAGE_SUFFIXES = frozenset({".png", ".jpeg", ".jpg", ".webp"})
 
 
+# Explicit help and bare capability questions only. Keep the subject of a real
+# drawing request, receipt queries and unrelated conversations out of this path.
+_HELP_TOPIC = (r"(?:文生图|图生图|生图|画图|绘图|画画|生成图片|生成图像|生成立绘|立绘生成|"
+               r"(?:上传|添加|用)(?:一张|自定义)?参考图)")
+_IMAGE_HELP = re.compile(
+    r"(?:请问|请|麻烦|能不能|可以|能否|想问一下|我想知道|你能不能|你能|你可以|你会不会|你会|你能否)*"
+    r"(?:教(?:教)?(?:我|我们|大家|群友)?|介绍(?:一下)?|说说|讲讲)?"
+    r"(?:在群里|群里|群聊|你们?的?|机器人|这个|一下|怎么|怎样|如何|咋|哪里|在哪儿?|使用|用|开启|调用|让你|帮我|给我|帮忙)*"
+    + _HELP_TOPIC +
+    r"(?:工具|功能|命令|指令|入口|教程|帮助|用法|使用说明|的方法)?"
+    r"(?:怎么用|如何用|怎么使用|如何使用|怎么操作|怎么弄|在哪里|在哪儿?|有哪些|是什么|可以吗)?"
+    r"[呀啊呢吗嘛么吧]?[？?！!。～~]*"
+)
+
+
+def is_image_help(text):
+    if not text or len(text) > 120:
+        return False
+    question = re.sub(r"[\s，,]", "", text)
+    return bool(_IMAGE_HELP.fullmatch(question) and re.search(
+        r"怎么|怎样|如何|咋|哪|教|介绍|说说|讲讲|说明|帮助|用法|入口|命令|指令|能|可以|会|吗|么|[?？]", question
+    ))
+
+
+_IMAGE_FOLLOWUP = re.compile(
+    r"^(?:生图|画图|绘图)\s*(?:必须|是不是|是否|只能|需要|要从|能不能|可以|在哪|从哪|"
+    r"进度|状态|结果|失败|报错|卡住|成功|完成|好了|扣费|扣币|还没|为什么|为啥|有问题|"
+    r"多少钱|多少币|多少群币|要多少|收费|配额|限额|价格|次数|尺寸怎么|尺寸如何)"
+)
+
+
 def natural_request(text):
     text = text.strip()
-    return text if REQUEST.match(text) and not HELP.search(text) else ""
+    if not REQUEST.match(text) or HELP.search(text) or _IMAGE_FOLLOWUP.match(text) or is_image_help(text):
+        return ""
+    return text
 
 
 def path_for(store, ident):

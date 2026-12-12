@@ -873,6 +873,12 @@ async def test_custom_reference_is_scoped_recoverable_and_deleted_after_generati
     assert growth_reference.natural_request("把这张图改成雨夜")
     assert not growth_reference.natural_request("帮我找一张书店图片")
     assert not growth_reference.natural_request("如何使用生图")
+    for text in ("我的生图完成了吗", "生图失败了怎么办", "怎么画图表", "教我画一张猫的素描",
+                 "画图软件怎么用", "怎么上传表情包", "怎么查生图配额", "你能帮我画一张猫吗？"):
+        assert not growth_reference.is_image_help(text)
+    assert growth_reference.natural_request("可以帮我画一张猫吗？")
+    for text in ("画图怎么用？", "生图完成了吗？", "生图必须从群主页进入吗？", "生图失败怎么办", "画图多少钱？"):
+        assert not growth_reference.natural_request(text)
     with store.db() as db:
         growth_media._add_quota(db, scope, actor)
 

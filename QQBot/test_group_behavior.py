@@ -298,6 +298,44 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         for name in ('_locks','_buffers','_follow','_jobs','_confirmations'):
             getattr(runtime,name).clear()
 
+    async def test_command_catalog_uses_registry_and_group_permissions(self):
+        from agent import group_commands as commands, growth_media
+        extra = commands.GroupCommand("/示例测试", "any", "注册即显示", example="输入", requires_confirmation=True)
+        flags = {"image": True, "wallet": True, "bond": False, "gacha": False}
+        with patch.object(commands, "COMMANDS", (*commands.COMMANDS, extra)), \
+                patch.object(growth_media.media_gen, "is_image_available", return_value=True), \
+                patch.dict("os.environ", {"PROFILE_EDITOR_URL": "", "SURVEY_ENABLED": "0"}):
+            def catalog(role="regular", actor_role="member"):
+                return commands.command_prompt({"features": flags}, role, actor_role)
+
+            member = catalog()
+            self.assertIn("/示例测试 注册即显示。示例 /示例测试 输入（需本人确认）", member)
+            self.assertIn("/生图 尺寸=16:9 雨夜书店", member)
+            self.assertIn("/排行榜", member)
+            self.assertIn("/群签到 ", member)
+            self.assertIn("/抽卡记录 ", member)
+            for name in ("/群操作", "/群功能", "/群人格", "/抽卡 ", "/抽卡预览", "/十连抽",
+                         "/确认抽卡", "/群好感", "/主页授权", "/问卷 ", "/问卷答案", "/邮件"):
+                self.assertNotIn(name, member)
+            self.assertIn("/群功能 ", catalog(actor_role="owner"))
+            self.assertNotIn("/群人格 ", catalog(actor_role="admin"))
+            self.assertIn("/群人格 ", catalog(role="admin"))
+            flags.update(gacha=True)
+            self.assertIn("/抽卡 ", catalog())
+            flags.update(wallet=False)
+            self.assertNotIn("/群签到 ", catalog())
+            self.assertNotIn("/抽卡 ", catalog())
+            self.assertNotIn("/兑换生图", catalog())
+            flags.update(bond=True, image=False)
+            self.assertIn("/群签到 ", catalog())
+            self.assertIn("/群好感 ", catalog())
+            for name in ("/生图 ", "/立绘生成", "/搜图", "/收表情", "/确认生图", "/生图尺寸"):
+                self.assertNotIn(name, catalog())
+            self.assertIn("/立绘结果", catalog())
+            with patch.dict("os.environ", {"PROFILE_EDITOR_URL": "https://example.org", "SURVEY_ENABLED": "1"}):
+                self.assertIn("/问卷 ", catalog())
+                self.assertIn("/主页授权 ", catalog())
+
     async def test_group_growth_help_lists_all_commands(self):
         from agent.group_commands import GROWTH_COMMANDS
 
@@ -918,6 +956,72 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         await runtime.run_group_turn(ask, self.sender)
         self.assertNotIn("lookup_character_rating", self.calls[-1].tools)
 
+    async def test_image_usage_question_returns_guide_without_tools_or_preview(self):
+        from agent import growth_media
+        from lib.button_spec import validate
+
+        self.sender.send_group_keyboard = AsyncMock(return_value="sent")
+        scope = scope_for(view())
+        self.store.configure(scope, features={"wallet": True, "image": True})
+        with patch.object(growth_media.media_gen, "is_image_available", return_value=True), \
+                patch.object(growth_media, "dispatch", new_callable=AsyncMock) as dispatch, \
+                patch("agent.growth_profiles.schedule"):
+            for i, text in enumerate(("教大家怎么使用你的画图工具", "怎么画图？", "怎么上传参考图？",
+                                      "你能帮我画画吗？", "画图功能怎么用", "如何使用图生图",
+                                      "你会画画吗？", "怎么上传一张参考图")):
+                request = view(message=f"guide-{i}")
+                request.text = "<@bot> " + text
+                await runtime.run_group_turn(request, self.sender)
+                self.assertEqual(self.sender.send_group_keyboard.await_count, i + 1, text)
+                _, rows, plain = self.sender.send_group_keyboard.await_args.args
+                self.assertFalse(validate(rows))
+                self.assertEqual([b.data.strip() for row in rows for b in row],
+                                 ["/生图", "/立绘生成", "/兑换生图", "/群商店"])
+                self.assertIn("预览免费", plain)
+                self.assertIn("引用原图", plain)
+            before = self.sender.send_group_keyboard.await_count
+            reply = view(message="guide-reply", reply_to_bot=True)
+            reply.mentioned = False
+            reply.text = "你能帮我画画吗？"
+            await runtime.run_group_turn(reply, self.sender)
+            self.assertEqual(self.sender.send_group_keyboard.await_count, before + 1)
+            other = view(message="guide-elsewhere", other_mentions=("朋友",), explicit_mention=False)
+            other.mentioned = False
+            other.text = reply.text
+            await runtime.run_group_turn(other, self.sender)
+            self.assertEqual(self.sender.send_group_keyboard.await_count, before + 1)
+            dispatch.assert_not_awaited()
+            self.assertEqual(self.calls, [])
+            with self.store.db() as db:
+                for table in ("growth_media_offers", "growth_media", "growth_quota", "growth_receipts"):
+                    self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
+
+    async def test_image_help_respects_switches_and_group_prompt(self):
+        from agent import growth_media
+        scope = scope_for(view())
+        for i, (image, configured, wallet, marker) in enumerate((
+            (False, True, True, "本群已关闭生图"), (True, False, True, "生图服务当前未配置"),
+            (True, True, False, "暂时无法兑换"), (True, True, True, "/兑换生图"),
+        )):
+            self.store.configure(scope, features={"image": image, "wallet": wallet})
+            with patch.object(growth_media.media_gen, "is_image_available", return_value=configured), \
+                    patch("agent.growth_profiles.schedule"):
+                request = view(message=f"guide-disabled-{i}")
+                request.text = "怎么画图"
+                await runtime.run_group_turn(request, self.sender)
+                plain = self.sender.send_group_text.await_args.args[0]
+                other = view(message=f"ask-image-{i}")
+                other.text = "生图必须从群主页进入吗？"
+                await runtime.run_group_turn(other, self.sender)
+                messages = self.calls[-1].messages(None, other.text)
+                system = "".join(m["content"] for m in messages if m["role"] == "system")
+                for output in (plain, system):
+                    self.assertIn(marker, output)
+                    self.assertEqual("/兑换生图" in output, image and configured and wallet)
+                    self.assertEqual("/生图 " in output, image and configured)
+                self.assertIn("无需先打开主页", system)
+                self.assertIn("不发起生成或查询主页", system)
+
     async def test_group_natural_image_request_only_opens_preview_when_summoned(self):
         from agent import growth_media
 
@@ -939,6 +1043,10 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             route.assert_not_awaited()
             await runtime.run_group_turn(direct, self.sender)
             route.assert_awaited_once_with(direct, self.sender, self.store, "/生图", direct.text)
+            polite = view(message="generation-polite")
+            polite.text = "你能帮我画一张猫吗？"
+            await runtime.run_group_turn(polite, self.sender)
+            route.assert_awaited_with(polite, self.sender, self.store, "/生图", polite.text)
 
 
     async def test_group_document_tools_read_current_attachments_and_reject_other_paths(self):
@@ -1197,8 +1305,19 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                     setattr(self.fake,command.handler,mock)
                     v=view(message=spelling);v.text='<@123> '+spelling+' 3'
                     self.store.configure(scope_for(v),features={'image':False})
-                    await runtime.run_group_turn(v,self.sender)
-                    mock.assert_awaited_once()
+                    if command.name == "/问卷":
+                        # A survey needs the full inbound view and owns its own dispatch.
+                        # Stop before creating a pending link or accessing SurveyCake.
+                        with patch("agent.survey_flow.enabled", return_value=True), \
+                                patch("agent.survey_flow._cmd_start", new_callable=AsyncMock, return_value=True) as start:
+                            await runtime.run_group_turn(v, self.sender)
+                            start.assert_awaited_once()
+                            self.assertEqual(start.await_args.args[:2], (v, "3"))
+                            self.assertIs(start.await_args.args[-1], self.sender)
+                            mock.assert_not_awaited()
+                    else:
+                        await runtime.run_group_turn(v,self.sender)
+                        mock.assert_awaited_once()
         self.assertEqual(self.calls,[])
         self.assertEqual(self.store.history(scope_for(v)),[])
         for spelling in ('/反馈','/邮件','/清除形象','/刷新角色数据'):
