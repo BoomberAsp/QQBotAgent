@@ -214,7 +214,7 @@ def has_sent_images(context=None):
         return False
 
 
-def prompt(text, context=None):
+def prompt(text, context=None, *, limit=5):
     context = context or current.get()
     if not context:
         return ""
@@ -226,7 +226,7 @@ def prompt(text, context=None):
     if re.search(r"图片|那张|第.{1,2}张|刚才.{0,6}图", text):
         rows.sort(key=lambda row: {"image": 0, "image_search": 1}.get(row[3], 2))
     result = []
-    for ref, actor, name, kind, summary, _, when, latest_name in rows[:5]:
+    for ref, actor, name, kind, summary, _, when, latest_name in rows[:limit]:
         if kind == "shared_card_focus":
             continue
         event = {"发起者": _tag(actor), "当时昵称": name, "当前昵称": latest_name or name,

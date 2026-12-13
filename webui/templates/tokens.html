@@ -1,16 +1,19 @@
 {% extends "base.html" %}
 
 {% block content %}
-<div class="row">
+<div class="row" style="flex-wrap:wrap">
   <h2 class="card-title" style="margin:0">Token 消耗</h2>
   <span class="spacer"></span>
+  <label for="tok-days">趋势、主循环与用户排行</label>
   <select id="tok-days">
     <option value="7" selected>近 7 天</option>
     <option value="14">近 14 天</option>
     <option value="30">近 30 天</option>
+    <option value="90">近 90 天</option>
   </select>
 </div>
 
+<div class="muted">以下四项为全部历史累计</div>
 <div class="card-grid">
   <div class="card stat-card">
     <div class="stat-label">总请求数</div>
@@ -33,23 +36,39 @@
 </div>
 
 <div class="card">
+  <div class="row" style="flex-wrap:wrap">
+    <h2 class="card-title" style="margin:0">主循环缓存 · 群聊与私聊</h2>
+    <span class="spacer"></span>
+    <label>版本 <select id="cache-version"><option value="">全部版本</option></select></label>
+    <label>起始时间 <input id="cache-since" type="datetime-local"></label>
+    <button id="cache-reset" type="button" class="btn btn-ghost btn-sm">清除筛选</button>
+  </div>
+  <p id="cache-period" class="muted" aria-live="polite"></p>
+  <div style="overflow-x:auto">
+    <table class="data-table" id="tbl-cache" style="white-space:nowrap"></table>
+  </div>
+  <p class="muted">仅统计有输入的 agent_loop 请求，命中率按输入 Token 加权。均值、中位数和 P90 均指每次请求的未命中 Token 数。
+    指纹列依次为不同的提示词、工具集和群聊历史窗口数量。旧记录缺少的字段显示为“未标记”或“—”。</p>
+</div>
+
+<div class="card">
   <h2 class="card-title">每日趋势</h2>
   <div id="chart-daily" style="height:300px"></div>
 </div>
 
 <div class="row" style="align-items:stretch">
   <div class="card" style="flex:1;min-width:300px">
-    <h2 class="card-title">按模型</h2>
+    <h2 class="card-title">按模型（累计）</h2>
     <div id="chart-model" style="height:220px"></div>
   </div>
   <div class="card" style="flex:1;min-width:300px">
-    <h2 class="card-title">按用途</h2>
+    <h2 class="card-title">按用途（累计）</h2>
     <table class="data-table" id="tbl-purpose"></table>
   </div>
 </div>
 
 <div class="card">
-  <h2 class="card-title">按模型命中率（提供商分离口径）</h2>
+  <h2 class="card-title">按模型命中率（累计，提供商分离口径）</h2>
   <table class="data-table" id="tbl-model"></table>
   <p class="muted">前缀缓存是提供商侧、按模型隔离的：DeepSeek 与阿里云 dashscope 的缓存互不可见，命中率不可混算。
   qwen 系多模态/音频/OCR 请求以图片音频为主，命中率天然偏低属正常，不作为优化目标；

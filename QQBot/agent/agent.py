@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from uuid import uuid4
 
+from lib.token_ledger import cache_probe
 from .tool_registry import ToolRegistry
 from .tool_budget import WEB_LIMITS, ToolBudget, delegated_budget, tool_outcome
 from .session import Session, SessionManager
@@ -432,6 +433,10 @@ class Agent:
             role_hint=user_role, images=images,
         )
 
+        # Delegation reuses GroupRun. Snapshot before a child builds its own prompt.
+        prefix_length = group_run.prefix_length if group_run else 1
+        history_head = group_run.history[0] if group_run and group_run.history else None
+
         # Track tool names for deduplication across iterations
         _last_reported_tools: Optional[frozenset] = None
 
@@ -526,21 +531,27 @@ class Agent:
                 getattr(llm_client, "chat_completion_with_tools_stream", None)
                 if content_callback is not None else None
             )
-            if stream_fn is not None:
-                response = await stream_fn(
-                    messages=messages,
-                    tools=request_tools,
-                    timeout=self.thinking_timeout,
-                    purpose="agent_loop",
-                    content_callback=content_callback,
-                )
-            else:
-                response = await llm_client.chat_completion_with_tools(
-                    messages=messages,
-                    tools=request_tools,
-                    timeout=self.thinking_timeout,
-                    purpose="agent_loop",
-                )
+            has_history = (history_head is not None and len(messages) > prefix_length
+                           and messages[prefix_length] is history_head)
+            with cache_probe(
+                messages, request_tools, iteration, prefix_length=prefix_length,
+                anchor=group_run.history_anchor if has_history else "",
+            ):
+                if stream_fn is not None:
+                    response = await stream_fn(
+                        messages=messages,
+                        tools=request_tools,
+                        timeout=self.thinking_timeout,
+                        purpose="agent_loop",
+                        content_callback=content_callback,
+                    )
+                else:
+                    response = await llm_client.chat_completion_with_tools(
+                        messages=messages,
+                        tools=request_tools,
+                        timeout=self.thinking_timeout,
+                        purpose="agent_loop",
+                    )
 
             if final_only and (response.get("tool_calls") or response.get("finish_reason") == "error"
                                or not (response.get("content") or "").strip()):

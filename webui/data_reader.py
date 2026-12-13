@@ -15,6 +15,8 @@ result, never an exception.
 """
 
 import json
+import math
+import statistics
 import os
 import random
 import re
@@ -136,6 +138,61 @@ def tokens_summary(days: int = 7) -> dict:
         "by_purpose": s.get("by_purpose", {}),
         "updated_at": s.get("updated_at"),
     }
+
+
+def tokens_cache(days: int = 7, version: str = "", since: str = "") -> dict:
+    """Windowed agent_loop metrics. The original summary API remains cumulative."""
+    today = datetime.now().date()
+    start = today - timedelta(days=min(90, max(1, days)) - 1)
+    buckets = defaultdict(list)
+    versions = set()
+    for offset in range((today - start).days + 1):
+        day = (start + timedelta(days=offset)).isoformat()
+        for entry in _read_jsonl(TOKEN_DIR / f"usage_{day}.jsonl"):
+            if not isinstance(entry, dict) or entry.get("purpose") != "agent_loop":
+                continue
+            if since and str(entry.get("timestamp") or day) < since:
+                continue
+            try:
+                inp = int(entry.get("input_tokens") or 0)
+                hit = int(entry.get("cached_input_tokens") or 0)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not 0 <= hit <= inp or not inp:
+                continue
+            release = str(entry.get("cache_version") or "未标记")
+            versions.add(release)
+            if version and release != version:
+                continue
+            scene = entry.get("chat_type")
+            if scene not in ("group", "private"):
+                scene = "unknown"
+            stage = entry.get("cache_stage")
+            if stage not in ("first", "tool", "retry"):
+                stage = "unknown"
+            model = str(entry.get("model") or "未知模型")
+            sample = (inp, inp - hit, str(entry.get("prompt_hash") or ""),
+                      str(entry.get("tools_hash") or ""), str(entry.get("window_hash") or ""))
+            for key in ((scene, "", ""), (scene, model, stage)):
+                buckets[key].append(sample)
+
+    rows = []
+    for (scene, model, stage), samples in sorted(buckets.items()):
+        total = sum(x[0] for x in samples)
+        misses = sorted(x[1] for x in samples)
+        uncached = sum(misses)
+        n = len(samples)
+        rows.append(dict(
+            scene=scene, model=model, stage=stage, requests=n, input_tokens=total,
+            hit_rate=(total - uncached) / total, uncached_input_tokens=uncached,
+            mean=round(uncached / n, 1), median=statistics.median(misses),
+            p90=misses[math.ceil(.9 * n) - 1],
+            prompts=len({x[2] for x in samples if x[2]}),
+            tool_sets=len({x[3] for x in samples if x[3]}),
+            windows=len({x[4] for x in samples if x[4]}),
+        ))
+    return {"rows": rows, "versions": sorted(versions), "start": start.isoformat(),
+            "end": today.isoformat()}
 
 
 def tokens_daily(date_str: str) -> dict:

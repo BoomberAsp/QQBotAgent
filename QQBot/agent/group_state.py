@@ -16,6 +16,22 @@ from pathlib import Path
 from .inbound import QQ_MEMBER_MENTION
 
 
+# Keep the storage cap independent of the prompt window. After warm-up the
+# prompt grows from 33 to 40 turns, with a fixed 13-turn digest at its head.
+_HISTORY_CAP = 40
+_HISTORY_STEP = 8
+_FULL_TURNS = 20
+
+
+def _history_sizes(count, phase):
+    visible = count if count < _HISTORY_CAP else count - (-phase % _HISTORY_STEP)
+    # Align the early digest boundaries with the steady state (25, 33).
+    oldest = _HISTORY_CAP - _HISTORY_STEP + 1
+    boundary = visible - (visible - oldest) % _HISTORY_STEP
+    digest = max(1, boundary - _FULL_TURNS) if visible > _FULL_TURNS else 0
+    return visible - digest, digest
+
+
 _IMAGE_HISTORY_EVENT = "群聊历史事件：机器人在该轮发送了图片。"
 _MEDIA_RECEIPT = re.compile(
     r"(?:\[{1,2}|【)\s*已投递图片\s*[:：][^\]】\r\n]*(?:\]{1,2}|】)"
@@ -106,6 +122,8 @@ class GroupStore:
             if 'source_persona' not in {r[1] for r in db.execute('PRAGMA table_info(facts)')}:
                 db.execute("ALTER TABLE facts ADD COLUMN source_persona TEXT NOT NULL DEFAULT ''")
             db.execute("CREATE INDEX IF NOT EXISTS facts_scope_persona ON facts(scope,source_persona,identity)")
+            if 'history_phase' not in {r[1] for r in db.execute('PRAGMA table_info(groups)')}:
+                db.execute('ALTER TABLE groups ADD COLUMN history_phase INTEGER NOT NULL DEFAULT 0')
             if 'config_revision' not in {r[1] for r in db.execute('PRAGMA table_info(groups)')}:
                 db.execute('ALTER TABLE groups ADD COLUMN config_revision INTEGER NOT NULL DEFAULT 0')
             # Retire only story-progress configuration; preserve history and other settings.
@@ -203,18 +221,33 @@ class GroupStore:
             db.execute("DELETE FROM events WHERE created<?", (time.time()-7*86400,))
             return result.rowcount == 1
 
-    def history(self, scope, limit=20, *, names=None):
+    def history(self, scope, limit=None, *, names=None):
+        return self.history_snapshot(scope, limit, names=names)[0]
+
+    def history_snapshot(self, scope, limit=None, *, names=None):
+        """Read messages and their event IDs together for scoped deduplication.
+
+        Explicit limits retain the exact historical inspection semantics.
+        No cached copy of any conversation survives a reset.
+        """
         query = """
             SELECT t.event, t.actor, t.user_text, t.answer, t.created,
                    EXISTS (
                        SELECT 1 FROM deliveries d
                        WHERE d.scope=t.scope AND d.event=t.event || ':media' AND d.status='sent'
                    ) AS media_sent
-            FROM turns t WHERE t.scope=? ORDER BY t.created DESC LIMIT ? OFFSET ?
+            FROM turns t WHERE t.scope=? ORDER BY t.created DESC, t.rowid DESC LIMIT ?
         """
         with self.db() as db:
-            rows = db.execute(query, (scope, limit, 0)).fetchall()
-            older = db.execute(query, (scope, 20, limit)).fetchall()
+            db.execute("BEGIN")
+            turns = db.execute(query, (scope, _HISTORY_CAP)).fetchall()
+            if limit is None:
+                group = db.execute("SELECT history_phase FROM groups WHERE scope=?", (scope,)).fetchone()
+                limit, digest_count = _history_sizes(len(turns), group[0] if group else 0)
+            else:
+                digest_count = 20
+            rows = turns[:limit]
+            older = turns[limit:limit + digest_count]
             notices = db.execute(
                 "SELECT created,text FROM notices WHERE scope=? ORDER BY created DESC LIMIT 10", (scope,),
             ).fetchall()
@@ -243,7 +276,7 @@ class GroupStore:
                 result.append(dict(role="assistant", content=answer.rstrip()))
             if row["media_sent"]:
                 result.append(dict(role="system", content=_IMAGE_HISTORY_EVENT))
-        return result
+        return result, tuple(row["event"] for row in reversed(rows + older))
 
     def topic_anchor(self, scope, generation, *, actor, event, replied_event, since, now):
         """Return a quoted user turn, or this speaker's latest adjacent turn."""
@@ -276,9 +309,18 @@ class GroupStore:
             row = db.execute("SELECT generation FROM groups WHERE scope=?", (scope,)).fetchone()
             if row is None or row[0] != generation:
                 return False
-            db.execute("INSERT OR IGNORE INTO turns VALUES (?,?,?,?,?,?,?)",
-                       (scope,generation,event,actor,text[:4000],answer[:6000],time.time()))
-            db.execute("DELETE FROM turns WHERE scope=? AND event NOT IN (SELECT event FROM turns WHERE scope=? ORDER BY created DESC LIMIT 40)", (scope,scope))
+            inserted = db.execute(
+                "INSERT OR IGNORE INTO turns VALUES (?,?,?,?,?,?,?)",
+                (scope, generation, event, actor, text[:4000], answer[:6000], time.time()))
+            if inserted.rowcount:
+                removed = db.execute(
+                    "DELETE FROM turns WHERE rowid IN (SELECT rowid FROM turns WHERE scope=? "
+                    "ORDER BY created DESC, rowid DESC LIMIT -1 OFFSET ?)", (scope, _HISTORY_CAP))
+                # Duplicate deliveries must not advance the window. A fresh
+                # history after reset automatically starts at phase zero.
+                db.execute("UPDATE groups SET history_phase=CASE WHEN ? THEN "
+                           "(history_phase+1) % ? ELSE 0 END WHERE scope=?",
+                           (removed.rowcount, _HISTORY_STEP, scope))
             return True
 
     def identity(self, view):

@@ -139,6 +139,12 @@ def authorized(who,role,actor_role):return who=='any' or role=='admin' or (who==
 
 def command_prompt(config, role, actor_role):
     """Describe the current sender's commands without granting any tool access."""
+    return "\n".join(filter(None, command_prompt_parts(config, role, actor_role)))
+
+
+def command_prompt_parts(config, role, actor_role):
+    """Separate common help from the current speaker's authorized extras."""
+    restricted = []
     from . import growth_media, profile_editor, survey_flow
     from .group_state import DEFAULTS
 
@@ -164,13 +170,14 @@ def command_prompt(config, role, actor_role):
             continue
         if command.requires_any and not any(flags.get(key) for key in command.requires_any):
             continue
-        lines.append(command.description(for_agent=True))
+        target = lines if command.who == "any" else restricted
+        target.append(command.description(for_agent=True))
     if not flags.get("wallet"):
         lines.append("群币未开启，不能进行群币抽卡或兑换。")
     if flags["editor"]:
         lines.append("发送 /主页编辑 可打开网页编辑器。")
     lines.append(growth_media.image_help_prompt(config, image_error))
-    return "\n".join(lines)
+    return "\n".join(lines), "\n".join(restricted)
 
 
 def status(config):

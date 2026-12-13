@@ -298,6 +298,28 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         for name in ('_locks','_buffers','_follow','_jobs','_confirmations'):
             getattr(runtime,name).clear()
 
+    async def test_group_cache_greeting_and_followup_keep_reference_context(self):
+        first = view(message="first")
+        self.store.configure(scope_for(first), receive_all=True)
+        self.fake._perm_manager.get_allowed_tools = lambda role: {"story_search"}
+        with (patch("lib.story_router.make_scope", return_value=None),
+              patch("agent.group_resources.retrieve", return_value="reference") as search):
+            await runtime.run_group_turn(first, self.sender)
+            search.assert_not_called()
+            self.assertEqual(self.calls[-1].event_limit, 1)
+            followup = view(message="second", reply_message_id="first", actor_role="owner")
+            followup.text = "刚才那条说了什么？"
+            await runtime.run_group_turn(followup, self.sender)
+            search.assert_called_once()
+        run = self.calls[-1]
+        self.assertEqual(run.event_limit, 5)
+        self.assertIn("reference", run.context)
+        self.assertIn("你好", str(run.history))
+        self.assertNotIn("你好", run.context)
+        self.assertEqual(run.command_help, self.calls[0].command_help)
+        self.assertNotIn("/群功能 ", self.calls[0].restricted_help)
+        self.assertIn("/群功能 ", run.restricted_help)
+
     async def test_command_catalog_uses_registry_and_group_permissions(self):
         from agent import group_commands as commands, growth_media
         extra = commands.GroupCommand("/示例测试", "any", "注册即显示", example="输入", requires_confirmation=True)

@@ -504,6 +504,11 @@ async def api_tokens_summary(days: int = 7):
     return await asyncio.to_thread(data_reader.tokens_summary, min(max(days, 1), 90))
 
 
+@app.get("/api/tokens/cache")
+async def api_tokens_cache(days: int = 7, version: str = "", since: str = ""):
+    return await asyncio.to_thread(data_reader.tokens_cache, days, version, since)
+
+
 @app.get("/api/tokens/daily")
 async def api_tokens_daily(date: str = ""):
     date = date or time.strftime("%Y-%m-%d")

@@ -23,6 +23,8 @@ Token Usage Ledger — 全量 LLM 调用的 token 计量总表.
 """
 
 import contextvars
+import hashlib
+from contextlib import contextmanager
 import json
 import os
 from datetime import datetime, timedelta
@@ -39,6 +41,37 @@ _RETENTION_DAYS = 90
 usage_context: contextvars.ContextVar[Dict[str, str]] = (
     contextvars.ContextVar("token_usage_context", default={})
 )
+
+
+_cache_context = contextvars.ContextVar("agent_cache_context", default=None)
+
+
+def _fingerprint(value):
+    # Preserve request order, including schema property order.
+    data = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(data.encode()).hexdigest()[:16]
+
+
+@contextmanager
+def cache_probe(messages, tools, iteration, *, prefix_length=1, anchor=""):
+    """Tag only the actual LLM call, including streaming and retry paths."""
+    try:
+        stage = "first" if iteration == 0 else (
+            "tool" if any(m.get("role") == "tool" for m in messages) else "retry")
+        metadata = {
+            "cache_version": os.getenv("QQBOT_CACHE_VERSION") or "group-window-v1",
+            "cache_stage": stage,
+            "prompt_hash": _fingerprint(messages[:prefix_length]),
+            "tools_hash": _fingerprint(tools),
+            "window_hash": _fingerprint(anchor) if anchor else "",
+        }
+    except Exception:
+        metadata = None  # Telemetry must never block model calls.
+    token = _cache_context.set(metadata)
+    try:
+        yield
+    finally:
+        _cache_context.reset(token)
 
 
 def set_usage_context(
@@ -172,6 +205,8 @@ class TokenLedger:
                 "cached_input_tokens": usage.get("cached_input_tokens", 0),
                 "uncached_input_tokens": usage.get("uncached_input_tokens", 0),
             }
+            if purpose == "agent_loop":
+                entry.update(_cache_context.get() or {})
             if extra:
                 entry.update(extra)
 
