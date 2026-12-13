@@ -59,14 +59,16 @@ COMMANDS = {
     "技能模块": "tesseract", "查看幻境": "account_view", "幻境扫荡": "sweep_illusion", "购买团店": "member_purchase",
     "讨伐扫荡": "sweep_hunt", "元素扫荡": "sweep_elf", "元素探索扫荡": "sweep_elf", "活动扫荡": "sweep_activity",
     "查看竞技场": "account_view", "查看投票": "account_view", "查看装备活动": "account_view",
-    "查看援助": "account_view", "查看团长店": "account_view", "查看星源商店": "account_view",
+    "查看援助": "account_view", "查看团长店": "account_view", "查看星源商店": "account_view", "商店报价": "account_view",
+    "刷新报价": "account_view",
     "保存装备方案": "filter_save", "复制装备方案": "filter_copy", "导出装备方案": "filter_export",
     "预览装备方案": "filter_preview", "删除装备方案": "filter_drop",
 }
 VIEW_NAMES = {"刷新信息": "profile", "查看资源": "resources", "查看团员": "heroes", "查看物品": "items",
               "查看队伍": "teams", "查看团概况": "guild", "查看团周任务": "weekly", "查看团店": "guild_shop",
               "查看幻境": "abyss_sweep", "幻境扫荡": "abyss_sweep", "查看竞技场": "arena", "查看投票": "vote", "查看装备活动": "equip_event",
-              "查看援助": "guild_aid", "查看团长店": "guild_captain", "查看星源商店": "star_source"}
+              "查看援助": "guild_aid", "查看团长店": "guild_captain", "查看星源商店": "star_source",
+              "商店报价": "shop_quote", "刷新报价": "shop_quote"}
 SCHEDULE_ALIASES = {label: task for task, label in SCHEDULE_TASKS.items()}
 SHORTCUTS = {"捐赠金币": ("donate", "gold"), "捐赠证明": ("donate", "courage"),
              "讨伐关卡": ("stages", "hunt"), "元素关卡": ("stages", "elf")}
@@ -113,6 +115,8 @@ LONG_HELP = (
     "/璐茜玛 讨伐扫荡 <关卡ID> <队伍ID> <次数> <体力上限>，元素/活动扫荡同格式\n"
     "/璐茜玛 虚构深渊 <关卡ID> <上半角色ID列表> <下半角色ID列表>，队内用逗号分隔，空位填 -\n"
     "/璐茜玛 批量购买 <商品ID:数量:货币ID:单价>，多档用空格隔开\n"
+    "/璐茜玛 商店报价\n"
+    "/璐茜玛 托管 刷新秘密商店 每小时 [方案名] [目标=招募契约,神秘契约]\n"
     "/璐茜玛 托管 <签到|领邮件|领基地> <北京时间HH:MM>\n"
     "/璐茜玛 状态 · 取消 · 回执 [编号]"
 )
@@ -261,7 +265,7 @@ async def call_service(text: str, platform: str, bot: str, user: str, event: str
         task, when = (arg.split(maxsplit=1) + ["", ""])[:2]
         task = SCHEDULE_ALIASES.get(task, task)
         arg = f"{task} {when.strip()}"
-        valid = 0 < len(arg) <= 24
+        valid = 0 < len(arg) <= 96
     elif action == "schedule_stop":
         arg = SCHEDULE_ALIASES.get(arg, arg)
         valid = not arg or arg in SCHEDULE_TASKS
@@ -432,6 +436,12 @@ async def watch_login(bot, event, actor: Actor, notice: str, image_segment) -> N
 
 
 async def reply(bot, event, result: dict, image_segment, actor: Actor) -> None:
+    if notice := result.get("shop_notice"):
+        try:
+            await bot.send(event, notice)
+        except Exception:
+            # The notice remains available until acknowledged. Do not swallow the command reply.
+            pass
     if trial_url := result.get("trial_url"):
         await bot.send(event, "请用输入邀请码的浏览器打开。核对命令只由发起人在原会话发送。\n" + trial_url)
         return

@@ -43,7 +43,7 @@ PERSONAL_QUERIES = {"draw_history", "gear_list", "gear_fit"}
 READ_TASKS = {"long_info", "account_view", "stages", "equipment"} | PERSONAL_QUERIES
 SHOP_ACTIONS = {"refresh_secret", "refresh_star_source"}
 ACCOUNT_VIEWS = {"summary", "resources", "heroes", "items", "teams", "guild", "weekly", "guild_shop",
-                 "abyss_sweep", "arena", "vote", "equip_event", "guild_aid", "guild_captain", "star_source"}
+                 "abyss_sweep", "arena", "vote", "equip_event", "guild_aid", "guild_captain", "star_source", "shop_quote"}
 ACCOUNT_PAGE = re.compile(r"([a-z_]+)(?: ([1-9][0-9]{0,2})(?: ([^\x00-\x1f]{1,32}))?)?\Z")
 GUILD_ORDER = re.compile(r"([A-Za-z0-9_]{1,32}) ([1-9]|10) (29|30) ([1-9][0-9]{0,6})\Z")
 # QQ Official message IDs can exceed the limits for member and group IDs.
@@ -439,11 +439,21 @@ def execute_operation(bridge, owner: str, action: str, arg: str, event: str, cat
     return bridge.submit(owner, action, arg, event)
 
 
+def hourly_order(action, arg):
+    if action != "schedule_set" or not isinstance(arg, str):
+        return False
+    parts = arg.split()
+    return len(parts) >= 2 and parts[0] == "refresh_secret" and parts[1] in ("每小时", "hourly")
+
+
 def shop_plan(bridge, scope, action, arg, event, *, propose=False):
+    hourly = hourly_order(action, arg)
+    if hourly:
+        action = "refresh_secret"
     owner = bridge.accounts.active(scope)
     scheme = None
     scheme_name = ""
-    targets = list(SHOP_TARGETS)
+    targets = [] if hourly else list(SHOP_TARGETS)
     target_flag = ""
     words = arg.split()
     if words and words[-1].startswith("目标="):
@@ -461,6 +471,24 @@ def shop_plan(bridge, scope, action, arg, event, *, propose=False):
         else:
             return {"message": "普通购买目标可选招募契约、神秘契约、下级强化芯片，用逗号分隔，也可填目标=无。"}
 
+    if hourly:
+        if len(words) > 3:
+            return {"message": "每小时仅用免费额度。可追加一个装备方案名和目标=招募契约,神秘契约。"}
+        if len(words) == 3:
+            scheme_name = words[2]
+            payload = bridge.filters.get(owner, scheme_name) if FILTER_NAME.fullmatch(scheme_name) else None
+            if not payload:
+                return {"message": "请指定当前账号已保存的装备方案。每小时托管不支持钻石。"}
+            scheme = json.loads(payload)
+        code = json.dumps({"order": "1 free", "scheme": scheme, "targets": targets},
+                          ensure_ascii=False, separators=(",", ":"))
+        if len(code) > 2400:
+            return {"message": "方案过长，请精简后重试。"}
+        preview = ("立即检查秘密商店，之后按实际冷却每小时免费刷新，绝不使用钻石。替换原商店计划和统计。"
+                   "需记住登录。每轮检查当前和新货架。" + bridge.purchase_notice(targets))
+        if scheme_name:
+            preview += f" 使用方案「{scheme_name}」，命中后暂停，下次使用璐茜玛时在原会话提醒。装备仅手动购买。"
+        return bridge.prepare(owner, "schedule_set", code, preview=preview, event=event)
     order = shop_arguments(action, " ".join(words))
     if order is None and len(words) >= 2 and FILTER_NAME.fullmatch(words[-1]):
         order = shop_arguments(action, " ".join(words[:-1]))
@@ -505,12 +533,12 @@ async def prepare_proposal(request: Request, *, group: bool):
     if action not in ALLOWED_OPERATIONS:
         return answer("操作或参数无效。", 400)
     owner = bridge.accounts.active(scope)
-    if action in SHOP_ACTIONS and isinstance(arg, str) and len(arg) <= 96:
+    if isinstance(arg, str) and len(arg) <= 96 and (action in SHOP_ACTIONS or hourly_order(action, arg)):
         return shop_plan(bridge, scope, action, arg, event, propose=True)
     preview = operation_preview(action, arg)
     if preview is None:
         return answer("操作或参数无效。", 400)
-    if group and action in PERSONAL_QUERIES:
+    if group and (action in PERSONAL_QUERIES or (action, arg) == ("account_view", "shop_quote")):
         preview += " 确认后结果会显示在本群。"
     if group and action == "login":
         preview = "在原群生成扫码登录链接。账号密码在登录网页填写。"
@@ -539,12 +567,22 @@ async def render_profile_receipt(response, root, *, group=False, current_account
 
 @app.post("/internal/command")
 async def command(request: Request):
-    return await run_command(request, group=False)
+    return await command_with_notice(request, group=False)
 
 
 @app.post("/internal/group-command")
 async def group_command(request: Request):
-    return await run_command(request, group=True)
+    return await command_with_notice(request, group=True)
+
+
+async def command_with_notice(request: Request, *, group: bool):
+    result = await run_command(request, group=group)
+    owner = getattr(request.state, "shop_owner", None)
+    if owner and isinstance(result, dict) and not result.get("approval"):
+        notice = request.app.state.bridge.shop_notice(owner)
+        if notice and notice not in result.get("message", ""):
+            result["shop_notice"] = notice
+    return result
 
 
 async def run_command(request: Request, *, group: bool):
@@ -557,6 +595,9 @@ async def run_command(request: Request, *, group: bool):
     if action == "manual" and not arg:
         return answer(f"{MANUAL_INDEX}\n完整版\n{bridge.public_origin}{MANUAL_PATH}")
     owner = bridge.accounts.active(scope)
+    if action not in {"receipt", "approve", "discard", "switch_account", "login_notice", "confirm_shop_hit",
+                      "buy_shop_hit", "logout", "unbind", "login", "schedule_status"} and bridge.auth_for(owner):
+        request.state.shop_owner = owner
     if group and action == "luck_board":
         return bridge.luck.command(bridge, scope, request.state.luck_room, request.state.luck_member, arg, event)
     if action == "trial_issue" and not arg:
@@ -668,11 +709,11 @@ async def run_command(request: Request, *, group: bool):
         return bridge.confirm_shop_hit(owner, arg)
     if action == "buy_shop_hit" and (pick := SHOP_PICK.fullmatch(arg)):
         return bridge.buy_shop_hit(owner, pick.group(1), int(pick.group(2)), event)
-    if action in SHOP_ACTIONS and len(arg) <= 96:
+    if len(arg) <= 96 and (action in SHOP_ACTIONS or hourly_order(action, arg)):
         return shop_plan(bridge, scope, action, arg, event)
     preview = operation_preview(action, arg)
     if preview is not None:
-        if group and action in PERSONAL_QUERIES:
+        if group and (action in PERSONAL_QUERIES or (action, arg) == ("account_view", "shop_quote")):
             return bridge.prepare(owner, action, arg, preview=preview + " 确认后结果会显示在本群。", event=event)
         if (action in CONFIRMED_OPERATIONS or action in {"logout", "unbind", "clear_logs"}
                 or action in TASK_NAMES and action not in READ_TASKS):

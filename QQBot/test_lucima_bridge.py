@@ -721,7 +721,8 @@ class WebAuthorizationTests(unittest.TestCase):
         self.command("confirm", arg=pin, **scope)
         self.assertEqual(self.post("/api/login", {"account": "stub", "password": "stub"}).status_code, 200)
         self.worker.reset_mock()
-        quote = {"gameVersion": "5.0.0.116271", "catalog": "catalog_116310", "currency": "2", "unitPrice": 3}
+        self.assertIn("approval", self.command("account_view", arg="shop_quote", **scope))
+        quote = {"gameVersion": "5.0.0.116271", "catalog": "catalog_116943", "currency": "2", "unitPrice": 3}
         self.client.portal.call(setattr, app.state.bridge, "secret_shop_quote", quote)
         self.assertNotIn("approval", self.command("refresh_secret", arg="201 diamond", proposal=True, **scope))
         plan = self.command("refresh_secret", arg="90 diamond", event="prepare", proposal=True, **scope)
@@ -1165,6 +1166,47 @@ class WebAuthorizationTests(unittest.TestCase):
                 payload, timeout = self.worker.await_args.args
                 self.assertEqual((payload["task"], payload["code"], timeout), ("buy_batch", "FriendShip3:2:24:100", TASK_TIMEOUT))
 
+    def test_hourly_shop_freezes_filters_is_private_and_never_defaults_to_purchase(self):
+        self.assertNotIn("approval", self.command("schedule_set", arg="refresh_secret 每小时"))
+        self.command("confirm", arg=self.open_ticket())
+        self.post("/api/login", {"account": "stub", "password": "stub", "remember": True})
+        self.worker.reset_mock()
+        self.assertIn("approval", self.command("account_view", arg="shop_quote", proposal=True))
+        self.assertIn("登录", self.command("account_view", arg="shop_quote", group="room")["message"])
+        for invalid in ("hourly 钻石", "hourly 目标=装备", "hourly 方案不存在", "hourly x y"):
+            self.assertNotIn("approval", self.command("schedule_set", arg="refresh_secret " + invalid))
+        preview = self.command("schedule_set", arg="refresh_secret 每小时")
+        self.assertIn("自动购买上限 0", preview["message"])
+        self.assertIn("没有有效", self.command("schedule_status")["message"])
+        self.worker.assert_not_awaited()
+        self.command("filter_save", arg='{"name":"筛选","slots":{"ring":[{"sets":["Speed"]}]}}')
+        plan = self.command("schedule_set", arg="refresh_secret hourly 筛选 目标=招募契约,神秘契约",
+                            event="plan", proposal=True)
+        self.assertIn("招募契约", plan["message"])
+        self.command("filter_save", arg='{"name":"筛选","slots":{"ring":[{"sets":["Attack"]}]}}')
+        self.worker.return_value = {"status": "shop_hit", "auth": AUTH, "details": ["第 2 档 · 极速戒指"],
+                                    "shopReport": {"refreshes": 1, "items": {"5": 5}, "costs": {"1": 184000},
+                                                   "hitShelf": "abc"}}
+        self.assertIn("已启用", self.command("approve", arg=plan["approval"], event="enable")["message"])
+        for _ in range(50):
+            status = self.command("schedule_status")["message"]
+            if "命中装备" in status:
+                break
+            time.sleep(.02)
+        self.assertIn("命中装备", status)
+        self.assertIn("金币 184000", status)
+        self.assertIn("招募契约 5", status)
+        self.assertNotIn("命中装备", self.command("schedule_status", user="bob")["message"])
+        payload = self.worker.await_args.args[0]
+        self.assertTrue(payload["shopAuto"])
+        self.assertEqual(json.loads(payload["code"])["order"], "1 free")
+        self.assertIn("Speed", payload["code"])
+        self.assertIn("极速戒指", self.command("status")["shop_notice"])
+        job = self.command("receipt")["receipt"]["id"]
+        self.command("confirm_shop_hit", arg=job)
+        self.assertNotIn("已暂停", self.command("schedule_status")["message"])
+        self.assertNotIn("shop_notice", self.command("status"))
+
     def test_schedule_changes_require_confirmation_and_remembered_login(self):
         self.command("confirm", arg=self.open_ticket())
         self.post("/api/login", {"account": "stub", "password": "stub", "remember": True})
@@ -1267,6 +1309,49 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("超时", restarted.receipt("alice", job_id)["message"])
             self.assertIn("job", restarted.submit("alice", "refresh_secret", "1 free", "next"))
         worker.assert_awaited_once()
+
+    async def test_hourly_claim_cooldown_restart_and_replacement(self):
+        vault = Vault(":memory:", Fernet.generate_key().decode())
+        self.addCleanup(vault.db.close)
+        vault.bind("alice", AUTH, True)
+        bridge = Bridge(vault, AsyncMock(), ORIGIN)
+        config = {"order": "1 free", "targets": [], "scheme": None}
+        bridge.set_schedule("alice", json.dumps(config))
+        now = int(time.time())
+        bridge.enqueue_due(now)
+        bridge.enqueue_due(now)
+        self.assertEqual(len(bridge.queue), 1)
+        job = bridge.queue.popleft()
+        self.assertEqual(json.loads(job.code), config)
+        bridge.result(job, "冷却", "skipped", shop_report={"nextFreeMs": (now + 80)*1000 + 1})
+        restarted = Bridge(vault, AsyncMock(), ORIGIN)
+        self.assertFalse(restarted.long_tasks.due(now + 80, 5))
+        self.assertEqual(len(restarted.long_tasks.due(now + 81, 5)), 1)
+        restarted.set_schedule("alice", "refresh_secret 23:59")
+        self.assertIsNone(restarted.long_tasks.shop("alice"))
+        self.assertEqual(len(restarted.long_tasks.schedules("alice")), 1)
+        restarted.set_schedule("alice", json.dumps(config))
+        restarted.enqueue_due(int(time.time()))
+        current = restarted.queue.popleft()
+        restarted.result(current, "异常", "unexpected_cost")
+        self.assertIn("异常暂停", restarted.schedule_status("alice"))
+        self.assertFalse(restarted.long_tasks.due(now + 7200, 5))
+        restarted.stop_schedule("alice", "refresh_secret")
+        self.assertIsNone(restarted.long_tasks.shop("alice"))
+
+    async def test_hourly_crash_never_replays_uncertain_purchases(self):
+        vault = Vault(":memory:", Fernet.generate_key().decode())
+        self.addCleanup(vault.db.close)
+        vault.bind("alice", AUTH, True)
+        bridge = Bridge(vault, AsyncMock(), ORIGIN)
+        bridge.set_schedule("alice", json.dumps({"order": "1 free", "targets": ["chip"], "scheme": None}))
+        now = int(time.time())
+        bridge.enqueue_due(now)
+        job = bridge.queue.popleft()
+        bridge.long_tasks.progress(job.id, "准备", now)
+        restarted = Bridge(vault, AsyncMock(), ORIGIN)
+        self.assertIn("异常暂停", restarted.schedule_status("alice"))
+        self.assertFalse(restarted.long_tasks.due(now + 7200, 5))
 
     async def test_legacy_schedule_migrates_and_retains_every_independent_rule(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -1490,6 +1575,14 @@ class SweepCommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def call(self, text, group=None):
         return await self.plugin.call_service(text, "onebot", "bot", "u", "e", group)
+
+    async def test_hourly_shop_and_price_commands(self):
+        for text, action, arg in (("商店报价", "account_view", "shop_quote"),
+                                  ("托管 刷新秘密商店 每小时 极速 目标=招募契约,神秘契约", "schedule_set",
+                                   "refresh_secret 每小时 极速 目标=招募契约,神秘契约"),
+                                  ("停止托管 刷新秘密商店", "schedule_stop", "refresh_secret")):
+            await self.call("/璐茜玛 " + text)
+            self.assertEqual(self.request.await_args.args[1:], (action, arg))
 
     async def test_history_and_gear_commands(self):
         for command, task, arg in (("抽卡记录", "draw_history", ""), ("同步抽卡", "draw_history", "同步"),

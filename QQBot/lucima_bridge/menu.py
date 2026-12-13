@@ -47,7 +47,7 @@ PAGES = {
     "teams": Page("队伍", "info", "查看游戏中保存的队伍名称和 ID。", (("查看队伍", "查看队伍 1"),)),
     "auto": Page("自动任务", "home", "查看任务选项，设置托管或执行一次。",
                  page_links(("签到体力", "daily"), ("基地生产", "base"), ("日常循环", "routine"),
-                            ("活动奖励", "rewards"), ("每日托管", "schedule"))),
+                            ("活动奖励", "rewards"), ("托管计划", "schedule"))),
     "daily": Page("签到与体力", "auto", "月历、月卡与活动签到、助战好友奖励和每日体力。",
                   page_links(("星陨签到", "auto_signin"), ("助战好友", "auto_friend_support"), ("每日体力", "auto_send_meal"))),
     "base": Page("基地生产", "auto", "到点领取生产资源。", (
@@ -59,21 +59,22 @@ PAGES = {
     "rewards": Page("活动与奖励", "auto", "领取日／周成就、查看投票与兑换码。",
                     page_links(("成就奖励", "auto_achievement"), ("活动投票", "vote"), ("兑换码", "redeem"))),
     "redeem": Page("兑换码领取", "rewards", "发送 /璐茜玛 兑换 <兑换码>，核对后执行。"),
-    "schedule": Page("每日托管", "auto",
+    "schedule": Page("托管计划", "auto",
                      "发送 /璐茜玛 托管 <任务> <HH:MM>。计划按北京时间运行，需记住登录。",
-                     (("托管状态", "托管状态"), ("停止托管", "停止托管"))),
+                     (("每小时免费", "托管 刷新秘密商店 每小时"), ("托管状态", "托管状态"), ("停止托管", "停止托管"))),
     "manual": Page("主动任务", "home", "选定任务后查看参数和结果。", page_links(("日常商店", "shops"), ("关卡战斗", "combat"))),
     "shops": Page("日常与商店", "manual", "领取邮件、查询货架或准备刷新。",
                   (("领邮件", "领邮件"), *page_links(("商店购买", "purchase"), ("秘密商店", "secret"),
                                                     ("星源商店", "starshop"), ("装备活动", "equip_event")))),
     "purchase": Page("商店购买", "shops",
                      "先查参考价，再发送 /璐茜玛 批量购买 <商品ID:数量:货币ID:单价>。多个商品用空格分隔。",
-                     (("查询报价", "长任务查询 商店"),)),
+                     (("商品参考价", "长任务查询 商店"), ("刷新报价", "商店报价"))),
     "secret": Page("秘密商店刷新", "shops",
                    "发送 /璐茜玛 刷新秘密商店 <次数> [免费|钻石] [方案名]。普通目标按金币价自动购买，装备命中时确认。",
-                   (("免费 1 次", "刷新秘密商店 1 免费"), ("申请 5 次", "刷新秘密商店 5"))),
+                   (("刷新报价", "商店报价"), ("免费 1 次", "刷新秘密商店 1 免费"), ("申请 5 次", "刷新秘密商店 5"),
+                    ("每小时免费", "托管 刷新秘密商店 每小时"), ("托管收益", "托管状态"))),
     "starshop": Page("星源商店", "shops", "星源商店免费刷新。请选装备筛选方案，命中后由本人按档确认，每件 5 个彩虹星源。",
-                     (("查询刷新计数", "查看星源商店"),)),
+                     (("查询刷新计数", "查看星源商店"), ("刷新报价", "商店报价"))),
     "combat": Page("关卡与战斗", "manual", "查看已解锁关卡和支持的执行方式。",
                    page_links(("讨伐扫荡", "hunt"), ("元素探索", "elf"), ("活动关卡", "activity"), ("虚构深渊", "abyss"))),
     "hunt": Page("讨伐扫荡", "combat",
@@ -163,11 +164,12 @@ for action, parent in (
     title = "星陨签到" if action == "signin" else command
     options = "派遣可领取已完成的奖励。" if action == "dispatch" else ""
     if action == "refresh_secret":
-        options = "托管按免费额度刷新，自动购买 0 件。"
+        options = "每小时按免费冷却运行。默认不买，可追加方案名和目标=招募契约,神秘契约。"
     if action == "send_meal":
         options = "游戏指定的体力投递窗口内执行。"
     PAGES["auto_" + action] = Page(title, parent,
         options + f"\n发送 /璐茜玛 托管 {command} <HH:MM> 设置每日执行时间。",
+        ((("每小时免费", "托管 刷新秘密商店 每小时"), ("刷新报价", "商店报价")) if action == "refresh_secret" else ()) +
         (("执行一次", command), ("08:00", f"托管 {command} 08:00"), ("20:00", f"托管 {command} 20:00"),
          ("托管状态", "托管状态"), ("关闭托管", f"停止托管 {command}")))
 

@@ -33,7 +33,7 @@ MANUAL_TOOL = "lucima_manual"
 
 GROUP_PROMPT = (
     "璐茜玛（Lucima、璐西玛、露西玛）是星陨账号工具，支持扫码绑定、账号快照、星陨签到和其他游戏内奖励、装备筛选、"
-    "商店刷新、活动、虚构深渊和每日托管。用法、可用功能、绑定规则可以直接解释。"
+    "商店报价与刷新、活动、虚构深渊、每日和每小时托管。用法、可用功能、绑定规则可以直接解释。"
     "同一游戏账号只能绑定一个 QQ 会话里的一个槽位，群内按发起成员隔离；换群或转私聊须先在原会话解绑。"
     "群内操作和回执会显示在原群。账号密码只在登录网页填写，门户令牌由系统处理。"
     "群内发起登录后，网页会生成一次性核对命令。请明确告诉发起人回到原群 @ 机器人，"
@@ -80,13 +80,13 @@ TOOLS = {
         "gear_list 列出本人装备短码，可填 85 命中 戒指 史诗 第1页。gear_fit 必须用用户给出的10位短码，"
         "可追加综合、利用率、适配或换装，默认持有，非换装可追加全部。无短码时先用 gear_list。"
         "群聊执行会在群内展示结果。"
-        "account_view 填 summary、resources、heroes 1、items 1、teams 1、guild、weekly、guild_shop 或 star_source（星源商店计数）。其他留空。",
+        "account_view 填 summary、resources、heroes 1、items 1、teams 1、guild、weekly、guild_shop、shop_quote（商店刷新报价、剩余次数、下次免费时间）或 star_source（星源商店计数）。其他留空。",
     ),
     "lucima_long": (
         LONG,
-        "处理长任务：long_info=查询活动、深渊、活动扫荡或商店报价，activity=活动推进，abyss=单层虚构深渊，"
+        "处理长任务：long_info=查询活动、深渊、活动扫荡或批量购买参考价，查刷新报价用 account_view shop_quote，activity=活动推进，abyss=单层虚构深渊，"
         "buy_batch=批量购买，refresh_secret=秘密商店刷新，refresh_star_source=星源商店刷新，"
-        "schedule_set=启用每日托管，schedule_status=查看托管，schedule_stop=停止托管，"
+        "schedule_set=启用每日或秘密商店每小时托管，schedule_status=查看托管，schedule_stop=停止托管，"
         "sweep_illusion=虚拟幻境扫荡，member_purchase=团员商店购买，"
         "sweep_hunt=讨伐扫荡，sweep_elf=元素探索扫荡，sweep_activity=活动关卡扫荡（均为付体力正常扫荡）。"
         "缺少关卡、队伍、角色或报价时询问用户或先查询，不猜测 ID、数量、预算或价格。",
@@ -101,7 +101,8 @@ TOOLS = {
         "不指定目标时按预设自动购买普通道具，目标=无只刷新筛选。钻石报价由系统展示。"
         "refresh_star_source 填‘次数 方案名’，刷新免费，缺少方案请询问用户。"
         "次数为 1–200 的整数。命中装备后由发起人用结果卡按档确认，星源装备每件消耗 5 个彩虹星源。"
-        "schedule_set 填‘任务ID HH:MM’（北京时间）；"
+        "schedule_set 填‘任务ID HH:MM’（北京时间），每小时免费刷新填‘refresh_secret hourly [方案名] [目标=招募契约,神秘契约]’。"
+        "每小时模式只用免费额度，默认不买，明确指定才按金币价购买。装备命中暂停，schedule_status 查收益和命中。"
         "schedule_stop 可填单项任务ID，留空停止全部。sweep_illusion 填意识同步器上限（1–999）；"
         "member_purchase 填‘商品ID 数量 货币ID 单价’，报价应来自团员商店。",
     ),
@@ -180,7 +181,7 @@ def proposal_tool(allowed: tuple[str, ...], max_length: int = 64):
 def register_lucima_tools(registry) -> None:
     registry.register(
         MANUAL_TOOL, read_manual,
-        "按需查阅公开的 Lucima QQ 使用手册，回答登录、命令、每日托管、商店和回执等用法问题。"
+        "按需查阅公开的 Lucima QQ 使用手册，回答登录、命令、托管、商店和回执等用法问题。"
         "可选一个相关章节，省略则查看总览。无需账号授权，也不会准备或提交任务。"
         "用户想查看完整版时，只给简短概览，并引导用户发 /lucima 使用手册 打开网页。",
         {"type": "object", "properties": {

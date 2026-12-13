@@ -25,6 +25,7 @@ from .luck import LuckBoard
 from .menu import PAGES, THEME_NAMES, menu_data
 
 from .long_tasks import (
+    LOCAL,
     BATTLE_IDS, ILLUSION_SWEEP_ORDER, LONG_NAMES, LONG_QUEUE_TTL, SCHEDULE_TASKS, SHOP_HIT_TTL, SHOP_REFRESHES,
     SWEEP_IDS, TASK_TIMEOUT, LongTasks, schedule_arguments,
 )
@@ -261,6 +262,8 @@ class Job:
 
     @property
     def label(self) -> str:
+        if self.task == "account_view" and self.code == "shop_quote":
+            return "商店刷新报价"
         if self.task == "account_view" and self.code in PROFILE_VIEWS:
             return "账号信息"
         return ("托管·" if self.schedule else "") + TASK_NAMES[self.task]
@@ -319,6 +322,9 @@ class Worker:
                 "PATH", "LANG", "LC_ALL", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR",
             ) if key in os.environ}
             env.update(ARK_PLATFORM="linux", ARK_DATA_DIR=directory, PYTHONDONTWRITEBYTECODE="1")
+            if self.game_lock is not None and payload.get("task") in (
+                    "refresh_secret", "refresh_secret_paid", "refresh_star_source", "buy_shop_equipment", "account_view"):
+                env["ARK_BOT_SHOP_DIR"] = str(self.game_lock.parent / "shop-policy")
             if payload.get("task") == "draw_history" and self.history_dir is not None:
                 # Only the archive survives. Credentials and other state stay in the one-shot directory.
                 env["ARK_BOT_HISTORY_DIR"] = str(self.history_dir)
@@ -713,6 +719,8 @@ class Bridge:
             rule = self.long_tasks.schedule(owner, page.removeprefix("auto_"))
             enabled = rule and self.vault.candidate(owner) and not self.accounts.is_signed_out(owner)
             status = f"托管已启用 · 每天 {rule[2]}" if enabled else "托管未启用"
+            if enabled and rule[2] == "hourly":
+                status = self.shop_status(owner)
             summary = f"{status}。\n{PAGES[page].body}"
         elif page == "filter":
             names = self.filters.names(owner)
@@ -817,6 +825,8 @@ class Bridge:
         binding = self.vault.record(owner)
         if task in TASK_NAMES and (task, code) != ("long_info", "shop") and not self.auth_for(owner):
             return {"message": "请先用 /璐茜玛 登录 完成扫码。"}
+        if task == "schedule_set" and self.accounts.is_signed_out(owner):
+            return {"message": "账号已退出，请重新登录后设置托管。"}
         if task == "schedule_set" and not self.vault.candidate(owner):
             return {"message": "请在登录网页勾选记住 30 天，再设置托管。"}
         if task == "cancel":
@@ -869,6 +879,10 @@ class Bridge:
         if (task, code) != ("long_info", "shop") and not self.auth_for(owner):
             return {"message": "请先用 /璐茜玛 登录 完成扫码。"}
         if task in SHOP_REFRESHES:
+            if task in ("refresh_secret", "refresh_secret_paid"):
+                rule = self.long_tasks.shop(owner)
+                if rule and rule[2] and not rule[2].startswith("error:"):
+                    return {"message": self.shop_notice(owner)}
             pending = self.long_tasks.pending_shop_hit(owner, TASK_NAMES[task], int(time.time()))
             if pending:
                 return self.receipt(owner, pending)
@@ -957,14 +971,47 @@ class Bridge:
         return "已解除绑定并清除本服务的登录授权。"
 
     def set_schedule(self, owner: str, code: str) -> str:
-        binding, args = self.vault.record(owner), schedule_arguments(code)
+        shop = json.loads(code) if code.startswith("{") else None
+        args = ("refresh_secret", "hourly") if shop else schedule_arguments(code)
+        binding = self.vault.record(owner)
         if not binding or not args or not self.vault.candidate(owner):
             return "记住的登录授权不可用，请重新扫码。"
         task, hhmm = args
         self.cancel_queued_schedule(owner, task)
-        self.long_tasks.replace_schedule(owner, binding[0], task, hhmm, secrets.token_urlsafe(12), int(time.time()))
+        self.long_tasks.replace_schedule(owner, binding[0], task, hhmm, secrets.token_urlsafe(12),
+                                         int(time.time()), shop=shop)
         self.wake.set()
+        if shop:
+            return "每小时免费刷新托管已启用，首次检查已安排。\n" + self.shop_status(owner)
         return f"托管已启用。每天北京时间 {hhmm} 执行{SCHEDULE_TASKS[task]}。"
+
+    def shop_notice(self, owner):
+        shop = self.long_tasks.shop(owner)
+        if not shop or not shop[2]:
+            return ""
+        key = shop[2]
+        if key.startswith("error:"):
+            return f"商店托管异常暂停，请查 /璐茜玛 回执 {key[6:]}，核对后重新设置托管。"
+        matches = "、".join(shop[3].get("matches", []))
+        return (f"秘密商店命中装备，托管已暂停。{matches}\n查看 /璐茜玛 回执 {key}。"
+                f"处理后发送 /璐茜玛 确认命中 {key} 继续。")
+
+    def shop_status(self, owner):
+        from datetime import datetime
+
+        row = self.long_tasks.shop(owner)
+        if not row:
+            return "每小时托管未启用"
+        order, due, paused, stats = row
+        scheme = (order["scheme"] or {}).get("name", "未设置")
+        names = "、".join(SHOP_TARGETS[key] for key in order["targets"]) or "无"
+        when = datetime.fromtimestamp(due, LOCAL).strftime("%m-%d %H:%M:%S")
+        status = self.shop_notice(owner) if paused else f"下次检查 {when}（北京时间）"
+        chips = sum(stats.get(f"EC{i}1", 0) for i in range(1, 7))
+        return (f"秘密商店 · 每小时免费 · {status}\n方案 {scheme} · 购买 {names}\n"
+                f"本计划免费刷新 {stats.get('refreshes', 0)} 次，装备命中 {stats.get('hits', 0)} 轮，"
+                f"获得招募契约 {stats.get('5', 0)}、神秘契约 {stats.get('6', 0)}、下级芯片 {chips}，"
+                f"花费金币 {stats.get('1', 0)}。")
 
     def schedule_status(self, owner: str) -> str:
         records = self.long_tasks.schedules(owner)
@@ -974,9 +1021,10 @@ class Bridge:
             return "当前没有有效的托管计划。" + result
         if self.accounts.is_signed_out(owner):
             return "账号已退出，托管暂停。" + result
-        rows = [f"{hhmm} {SCHEDULE_TASKS[task]} · 自 {first} 起" + (f" · 上次 {last}" if last else "")
+        rows = [self.shop_status(owner) if hhmm == "hourly" else
+                f"{hhmm} {SCHEDULE_TASKS[task]} · 自 {first} 起" + (f" · 上次 {last}" if last else "")
                 for _, task, hhmm, first, last, _ in records]
-        return "每日托管（北京时间）\n" + "\n".join(rows) + result
+        return "托管计划（北京时间）\n" + "\n".join(rows) + result
 
     def cancel_queued_schedule(self, owner: str, task: str | None = None) -> None:
         for job in tuple(self.queue):
@@ -998,12 +1046,18 @@ class Bridge:
             if not self.vault.candidate(owner):
                 self.stop_schedule(owner)
                 continue
-            self.submit(owner, task, "", f"schedule:{revision}:{day}", scheduled=(day, revision))
+            code = ""
+            if day.startswith("free:"):
+                shop = self.long_tasks.shop(owner)
+                if not shop or shop[2]:
+                    continue
+                code = json.dumps(shop[0], ensure_ascii=False, separators=(",", ":"))
+            self.submit(owner, task, code, f"schedule:{revision}:{day}", scheduled=(day, revision))
             if len(self.queue) >= QUEUE_SIZE:
                 break
 
     def result(self, job: Job, message: str, status: str, details=None, *, shop_options=None,
-               battle_options=None, illusion_quote=None, profile=None, sweep_options=None) -> None:
+               battle_options=None, illusion_quote=None, profile=None, sweep_options=None, shop_report=None) -> None:
         if isinstance(job, WebJob):
             if not job.outcome.done():
                 job.outcome.set_result((409, {"detail": message}))
@@ -1050,13 +1104,15 @@ class Bridge:
         if status == "shop_hit" and job.task in SHOP_REFRESHES:
             expires = payload["completed_at"] + SHOP_HIT_TTL
             payload["shop_confirm_until"] = expires
+            if job.schedule and job.code and job.task == "refresh_secret":
+                payload["hourly"] = True
             shop = "star" if job.task == "refresh_star_source" else "secret"
             options = self.valid_shop_options(shop, shop_options)
             if options and job.game:
                 self.shop_hits[job.id] = ShopHit(job.owner, job.game, shop, expires, options)
                 payload["shop_choices"] = self.shop_choices(shop, options)
         if job.durable:
-            self.long_tasks.finish(job.id, payload)
+            self.long_tasks.finish(job.id, payload, job=job, report=shop_report)
         self.last[job.owner] = (time.monotonic() + 3600, message)
         self.save_receipt(job.owner, payload)
 
@@ -1097,7 +1153,10 @@ class Bridge:
             return payload
         visible = {key: value for key, value in payload.items() if key != "shop_choices"}
         if payload.get("shop_confirm_until", 0) <= time.time():
-            return {**visible, "status": "ok", "message": f"{payload['task']}：命中确认已超时，本轮已结束。"}
+            message = f"{payload['task']}：命中确认已超时，本轮已结束。"
+            if payload.get("hourly"):
+                message = (f"购买按钮已过期，请在游戏中核对装备。处理后使用 /璐茜玛 确认命中 {payload['id']} 恢复托管。")
+            return {**visible, "status": "ok", "message": message}
         if "shop_choices" in payload:
             hit = self.shop_hits.get(payload["id"])
             if hit:
@@ -1126,11 +1185,19 @@ class Bridge:
             return {"message": "请回到原会话并选择发起刷新的账号。"}
         now = int(time.time())
         receipt = self.long_tasks.receipt(owner, job_id, now)
+        active = self.long_tasks.shop(owner)
+        if active and active[2] == job_id and not purchased:
+            self.long_tasks.acknowledge(owner, job_id)
+            self.wake.set()
+            if not receipt or receipt.get("status") != "shop_hit" or receipt.get("shop_confirm_until", 0) <= now:
+                return {"message": "已结束命中处理，托管将在免费额度就绪后继续。"}
         if not receipt or receipt.get("status") != "shop_hit" or receipt.get("shop_confirm_until", 0) <= now:
             return {"message": "此命中确认无效、已处理或已过期。可输入回执编号查询结果。"}
         self.shop_hits.pop(job_id, None)
         finished = {key: value for key, value in receipt.items() if key not in {"shop_choices", "shop_confirm_until"}}
         summary = "购买任务已提交，请查看购买回执。" if purchased else "命中已确认，本轮已结束。"
+        if active and active[2] == job_id:
+            summary += f"核对购买结果后发送 /璐茜玛 确认命中 {job_id} 恢复托管。" if purchased else "托管已恢复。"
         finished.update(status="ok", message=f"{receipt['task']}：{summary}")
         self.long_tasks.finish(job_id, finished)
         self.save_receipt(owner, finished)
@@ -1219,6 +1286,11 @@ class Bridge:
                 self.result(job, "托管授权已失效或计划已变化，本次任务已取消。", "cancelled")
                 return
         payload = {"action": "run", "task": job.task, "code": job.code}
+        if job.schedule and job.task == "refresh_secret" and job.code:
+            payload["shopAuto"] = True
+            settings = self.long_tasks.shop(job.owner)
+            if settings:
+                payload["seenShelf"] = settings[3].get("seen")
         if job.task == "draw_history" and self.luck.enrolled(job.owner, job.game):
             payload["rateLuck"] = True
         if auth is not None:
@@ -1272,4 +1344,4 @@ class Bridge:
         self.result(job, f"{job.label}：{outcome}", status, details,
                     shop_options=result.get("shopOptions"), battle_options=result.get("battleOptions"),
                     illusion_quote=result.get("illusionQuote"), profile=profile,
-                    sweep_options=result.get("sweepOptions"))
+                    sweep_options=result.get("sweepOptions"), shop_report=result.get("shopReport"))

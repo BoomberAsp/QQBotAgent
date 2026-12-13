@@ -92,6 +92,12 @@ def preview(action, arg):
 class LongTasks:
     def __init__(self, db, now: int):
         self.db = db
+        # Keep the existing schedule schema and its (owner, task) uniqueness.
+        db.execute("""CREATE TABLE IF NOT EXISTS lucima_shop_auto (
+            owner TEXT PRIMARY KEY, revision TEXT NOT NULL, config TEXT NOT NULL,
+            due INTEGER NOT NULL, paused TEXT NOT NULL DEFAULT '', stats TEXT NOT NULL DEFAULT '{}',
+            pending TEXT NOT NULL DEFAULT ''
+        )""")
         db.executescript("""
             CREATE TABLE IF NOT EXISTS lucima_task_receipt (
                 id TEXT PRIMARY KEY, owner TEXT NOT NULL, task TEXT NOT NULL,
@@ -108,7 +114,12 @@ class LongTasks:
             details = [json.loads(payload)] if state == "running" and payload else []
             receipt = {"id": job_id, "task": task, "status": status, "message": message,
                        "details": details, "completed_at": now}
-            self.finish(job_id, receipt)
+            # Interrupted purchases may already have settled. Pause instead of replaying them.
+            with self.db:
+                self.db.execute("""UPDATE lucima_shop_auto SET pending='', paused=?, due=?
+                    WHERE pending=?""", ("error:" + job_id if state == "running" else "", now, job_id))
+                self.db.execute("""UPDATE lucima_task_receipt SET state='done',updated=?,payload=? WHERE id=?""",
+                                (now, json.dumps(receipt), job_id))
         self.prune(now)
 
     def _migrate_schedule(self):
@@ -131,8 +142,14 @@ class LongTasks:
         with self.db:
             if scheduled:
                 day, revision = scheduled
-                changed = self.db.execute("""UPDATE lucima_schedule SET last_day = ?
-                    WHERE owner = ? AND revision = ? AND last_day < ?""", (day, job.owner, revision, day))
+                if day.startswith("free:"):
+                    # Claim the observed deadline atomically. A crash must never replay a purchase.
+                    changed = self.db.execute("""UPDATE lucima_shop_auto SET due = ?, pending = ?
+                        WHERE owner = ? AND revision = ? AND due = ? AND paused = '' AND pending = '' AND due <= ?""",
+                        (now + 3601, job.id, job.owner, revision, int(day[5:]), now))
+                else:
+                    changed = self.db.execute("""UPDATE lucima_schedule SET last_day = ?
+                        WHERE owner = ? AND revision = ? AND last_day < ?""", (day, job.owner, revision, day))
                 if not changed.rowcount:
                     return False
             self.db.execute("INSERT INTO lucima_task_receipt VALUES (?, ?, ?, 'queued', ?, '')",
@@ -144,8 +161,10 @@ class LongTasks:
             self.db.execute("UPDATE lucima_task_receipt SET state = 'running', updated = ?, payload = ? WHERE id = ?",
                             (now, json.dumps(message), job_id))
 
-    def finish(self, job_id, receipt):
+    def finish(self, job_id, receipt, *, job=None, report=None):
         with self.db:
+            if job and job.schedule and job.task == "refresh_secret":
+                self.settle_shop(job, receipt, report)
             self.db.execute("UPDATE lucima_task_receipt SET state = 'done', updated = ?, payload = ? WHERE id = ?",
                             (receipt["completed_at"], json.dumps(receipt), job_id))
 
@@ -166,8 +185,8 @@ class LongTasks:
 
     def pending_shop_hit(self, owner, task_label, now):
         rows = self.db.execute("""SELECT payload FROM lucima_task_receipt
-            WHERE owner = ? AND task = ? AND state = 'done' AND updated > ?
-            ORDER BY updated DESC, rowid DESC""", (owner, task_label, now - SHOP_HIT_TTL))
+            WHERE owner = ? AND task IN (?, '托管·' || ?) AND state = 'done' AND updated > ?
+            ORDER BY updated DESC, rowid DESC""", (owner, task_label, task_label, now - SHOP_HIT_TTL))
         for (payload,) in rows:
             receipt = json.loads(payload)
             if receipt.get("status") == "shop_hit" and receipt.get("shop_confirm_until", 0) > now:
@@ -189,10 +208,15 @@ class LongTasks:
         return self.db.execute("""SELECT game, task, hhmm, first_day, last_day, revision FROM lucima_schedule
             WHERE owner = ? ORDER BY hhmm, task""", (owner,)).fetchall()
 
-    def replace_schedule(self, owner, game, task, hhmm, revision, now):
+    def replace_schedule(self, owner, game, task, hhmm, revision, now, *, shop=None):
         local = datetime.fromtimestamp(now, LOCAL)
-        first = local.date() + timedelta(days=int(local.strftime("%H:%M") >= hhmm))
+        first = local.date() + timedelta(days=int(shop is None and local.strftime("%H:%M") >= hhmm))
         with self.db:
+            if task == "refresh_secret":
+                self.db.execute("DELETE FROM lucima_shop_auto WHERE owner = ?", (owner,))
+                if shop is not None:
+                    self.db.execute("INSERT INTO lucima_shop_auto(owner, revision, config, due) VALUES (?,?,?,?)",
+                                    (owner, revision, json.dumps(shop, ensure_ascii=False), now))
             self.db.execute("""INSERT INTO lucima_schedule VALUES (?, ?, ?, ?, ?, '', ?)
                 ON CONFLICT(owner, task) DO UPDATE SET game = excluded.game,
                 hhmm = excluded.hhmm, first_day = excluded.first_day, revision = excluded.revision""",
@@ -215,10 +239,62 @@ class LongTasks:
                       ORDER BY s.hhmm, s.owner LIMIT ?""",
                 (day, day, earliest, latest, now, limit - len(result))).fetchall()
             result.extend((owner, task, day, revision) for owner, task, revision in rows)
+        rows = self.db.execute("""SELECT s.owner, s.task, h.due, s.revision
+            FROM lucima_shop_auto h JOIN lucima_schedule s ON s.owner=h.owner AND s.revision=h.revision
+            JOIN binding b ON b.owner=s.owner AND b.game=s.game
+            LEFT JOIN lucima_account_slot a ON a.owner=s.owner
+            WHERE s.task='refresh_secret' AND s.hhmm='hourly' AND h.paused='' AND h.pending='' AND h.due<=?
+              AND b.credential IS NOT NULL AND b.expires>? AND COALESCE(a.signed_out,0)=0
+            ORDER BY h.due, h.owner LIMIT ?""", (now, now, max(0, limit - len(result))))
+        result.extend((owner, task, f"free:{due}", revision) for owner, task, due, revision in rows)
         return result
+
+    def shop(self, owner):
+        row = self.db.execute("""SELECT config,due,paused,stats FROM lucima_shop_auto
+            WHERE owner=?""", (owner,)).fetchone()
+        if row:
+            return json.loads(row[0]), row[1], row[2], json.loads(row[3])
+
+    def settle_shop(self, job, receipt, report):
+        row = self.db.execute("SELECT stats FROM lucima_shop_auto WHERE owner=? AND revision=?",
+                              (job.owner, job.schedule)).fetchone()
+        if not row:
+            return
+        now, status = receipt["completed_at"], receipt["status"]
+        stats = json.loads(row[0])
+        report = report if isinstance(report, dict) else {}
+        due = report.get("nextFreeMs")
+        refreshed = report.get("refreshes") == 1
+        if type(due) is int and now * 1000 < due <= (now + 3660) * 1000:
+            deadline = (due + 999) // 1000
+        else:
+            deadline = now + (300 if status == "skipped" and not refreshed else 3601)
+        paused = ""
+        if status == "shop_hit":
+            paused = job.id
+            stats["seen"] = report.get("hitShelf")
+            stats["matches"] = [line for line in receipt.get("details", []) if re.match(r"第 [1-6] 档", line)][:6]
+            stats["hits"] = stats.get("hits", 0) + 1
+        elif status not in {"ok", "skipped", "cancelled", "auth_unavailable", "deferred"}:
+            paused = "error:" + job.id
+        stats["refreshes"] = stats.get("refreshes", 0) + int(refreshed)
+        for field, pattern in (("items", r"5|6|EC[1-6]1"), ("costs", "1")):
+            amounts = report.get(field)
+            if isinstance(amounts, dict):
+                for sid, count in amounts.items():
+                    if type(count) is int and count > 0 and isinstance(sid, str) and re.fullmatch(pattern, sid):
+                        stats[sid] = stats.get(sid, 0) + count
+        self.db.execute("""UPDATE lucima_shop_auto SET due=?, paused=?, stats=?, pending='' WHERE owner=? AND revision=?""",
+                        (deadline, paused, json.dumps(stats), job.owner, job.schedule))
+
+    def acknowledge(self, owner, job_id):
+        with self.db:
+            self.db.execute("UPDATE lucima_shop_auto SET paused='' WHERE owner=? AND paused=?", (owner, job_id))
 
     def stop(self, owner, task=None):
         with self.db:
+            if task in (None, "refresh_secret"):
+                self.db.execute("DELETE FROM lucima_shop_auto WHERE owner=?", (owner,))
             if task is None:
                 self.db.execute("DELETE FROM lucima_schedule WHERE owner = ?", (owner,))
             else:
