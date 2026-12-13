@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from lucima_bridge.long_tasks import LOCAL, TASK_TIMEOUT
 from lucima_bridge.service import Bridge, Vault, Worker
 from lucima_bridge.web import app
+from lucima_bridge.luck import LuckBoard, member_tag, rating_window
 
 
 ORIGIN = "https://lucima.example.invalid"
@@ -755,6 +756,76 @@ class WebAuthorizationTests(unittest.TestCase):
             self.assertNotIn("approval", proposal)
         self.worker.assert_not_awaited()
 
+    def test_luck_board_requires_group_enrollment_and_never_reveals_draws(self):
+        self.assertNotIn("board", self.command("luck_board"))
+        self.assertNotIn("board", self.command("luck_board", proposal=True, group="room"))
+        self.assertIn("登录", self.command("luck_board", arg="加入", group="room")["message"])
+        ticket = self.command("login", group="room")["login_url"].split("#")[1]
+        pin = self.post("/api/claim", {"ticket": ticket}).json()["pin"]
+        self.command("confirm", arg=pin, group="room")
+        self.assertEqual(self.post("/api/login", {"account": "stub", "password": "stub"}).status_code, 200)
+        self.worker.reset_mock()
+        now = int(time.time()*1000)
+        self.worker.return_value = {"status": "ok", "details": ["不应公开的逐抽数据"],
+                                    "luck": {"window": rating_window(now), "asOf": now, "samples": 42,
+                                             "score": 9876, "version": 1}}
+        def board(user="owner", room="room"):
+            return self.command("luck_board", user=user, group=room)["board"]
+
+        self.assertEqual(board()["rows"], [])
+        self.worker.assert_not_awaited()
+        response = self.command("luck_board", arg="加入", group="room", event="join")
+        self.assertIn("提交", response["message"])
+        for _ in range(100):
+            if board()["rows"]:
+                break
+            time.sleep(.01)
+        self.worker.assert_awaited_once_with({"action":"run", "task":"draw_history", "code":"榜单",
+                                            "rateLuck":True, "auth":AUTH}, 100)
+        expected = member_tag("onebot", "bot", "room", "owner")
+        self.assertEqual(board("friend")["rows"], [{"tag": expected, "rank": 1, "score": 9876}])
+        self.assertNotIn("不应公开", str(self.command("receipt", group="room")))
+        self.assertEqual(board(room="elsewhere")["rows"], [])
+        self.command("luck_board", arg="退出", user="friend", group="room")
+        self.assertIn("第 1 位", board()["own"])
+        self.command("luck_board", arg="退出", group="room")
+        self.assertFalse(board()["rows"])
+        self.assertEqual(self.worker.await_count, 1)
+
+    def test_history_and_fit_use_the_current_binding_and_private_receipt(self):
+        self.command("confirm", arg=self.open_ticket())
+        self.assertEqual(self.post("/api/login", {"account": "fixture", "password": "fixture"}).status_code, 200)
+        self.worker.reset_mock()
+        self.worker.return_value = {"status": "ok", "details": ["本人记录"]}
+        for task, arg in (("draw_history", "同步"), ("gear_list", "85 命中 戒指 史诗"), ("gear_fit", "0123456789 换装")):
+            result = self.command(task, arg=arg, event=task)
+            self.assertIn("job", result)
+            for _ in range(100):
+                receipt = self.command("receipt", arg=result["job"])
+                if "receipt" in receipt:
+                    break
+                time.sleep(.01)
+            self.assertEqual(receipt["receipt"]["details"], ["本人记录"])
+            self.assertNotIn("receipt", self.command("receipt", arg=result["job"], user="other"))
+            self.worker.assert_awaited_with({"action": "run", "task": task, "code": arg, "auth": AUTH}, 100)
+        for task, arg in (("draw_history", "../invalid"), ("gear_list", "85 75"), ("gear_fit", "0123456789 换装 全部")):
+            self.assertNotIn("job", self.command(task, arg=arg, event=task + "-bad"))
+        self.assertIn("approval", self.command("gear_fit", arg="0123456789", event="proposal", proposal=True))
+
+    def test_personal_queries_in_group_require_owner_confirmation(self):
+        ticket = self.command("login", group="room")["login_url"].split("#")[1]
+        pin = self.post("/api/claim", {"ticket": ticket}).json()["pin"]
+        self.command("confirm", arg=pin, group="room")
+        self.assertEqual(self.post("/api/login", {"account": "stub", "password": "stub"}).status_code, 200)
+        self.worker.reset_mock()
+        for task in ("gear_list", "draw_history"):
+            plan = self.command(task, group="room", event=task)
+            self.assertIn("显示在本群", plan["message"])
+            self.assertNotIn("job", self.command("approve", arg=plan["approval"], group="elsewhere", event="foreign"))
+            self.assertNotIn("job", self.command("approve", arg=plan["approval"], group="room", user="other", event="foreign"))
+        self.worker.assert_not_awaited()
+        self.assertIn("job", self.command("approve", arg=plan["approval"], group="room", event="go"))
+
     def test_star_source_status_reaches_only_the_read_only_query(self):
         self.command("confirm", arg=self.open_ticket())
         self.assertEqual(self.post("/api/login", {"account": "fixture", "password": "fixture"}).status_code, 200)
@@ -1108,6 +1179,50 @@ class WebAuthorizationTests(unittest.TestCase):
         self.assertIn("没有有效", self.command("schedule_status")["message"])
 
 
+class LuckBoardTests(unittest.TestCase):
+    def setUp(self):
+        self.vault = Vault(":memory:", Fernet.generate_key().decode())
+        self.addCleanup(self.vault.db.close)
+        self.board = LuckBoard(self.vault.db)
+        self.now = int(time.time()*1000)
+        self.data = dict(window=rating_window(self.now), version=1, asOf=self.now, samples=30, score=7012)
+        self.active = "a"
+        self.bridge = SimpleNamespace(vault=self.vault, accounts=SimpleNamespace(active=lambda scope:self.active),
+                                      submit=lambda *args: {"job": "id"})
+
+    def join(self, owner, scope, **changes):
+        self.active = owner
+        self.vault.bind(owner, {**AUTH, "user_id":owner}, False)
+        self.board.command(self.bridge, scope, "g", scope, "加入", "event")
+        game = self.vault.record(owner)[0]
+        self.board.update(owner, game, {**self.data, **changes})
+        return game
+
+    def test_ties_pages_expiry_sample_and_unbind(self):
+        for i in range(10):
+            self.join(str(i), str(i), score=8000 if i < 2 else 7000-i)
+        self.join("small", "small", samples=29)
+        self.join("missing", "missing", score=None)
+        first = self.board.page("g","small",1)
+        self.assertIn("不足",first["own"])
+        self.assertEqual([r["rank"] for r in first["rows"]], [1,1,3,4,5,6,7,8])
+        self.assertEqual(len(self.board.page("g","9",2)["rows"]),2)
+        self.vault.unbind("9")
+        self.assertEqual(len(self.board.page("g","0",2)["rows"]),1)
+        with patch("lucima_bridge.luck.time.time",return_value=self.now/1000+7*86400):
+            self.assertEqual(self.board.page("g","0",1)["rows"],[])
+
+    def test_switch_and_late_response_cannot_restore_old_entry(self):
+        old = self.join("a","same")
+        active = self.join("b","same",score=9100)
+        self.board.update("a",old,self.data)
+        self.board.update("b",active,{**self.data,"score":True})
+        self.assertEqual([r["score"] for r in self.board.page("g","same",1)["rows"]],[9100])
+        self.board.command(self.bridge, "same", "g", "same", "退出", "event")
+        self.board.update("b",active,self.data)
+        self.assertEqual(self.board.page("g","same",1)["rows"],[])
+
+
 class QueueTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_confirmed_auth_expiry_clears_credentials_and_schedules(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -1306,6 +1421,23 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await consumer
 
+    async def test_only_draw_worker_gets_a_persistent_directory(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "backend").mkdir()
+        (root / "backend/bot_worker.py").write_text(
+            "import json, os, sys\nfrom pathlib import Path\n"
+            "json.load(sys.stdin)\n"
+            "archive = os.getenv('ARK_BOT_HISTORY_DIR')\n"
+            "if archive: Path(archive, 'marker').touch()\n"
+            "print(json.dumps(dict(temp=os.environ['ARK_DATA_DIR'], archive=archive)))\n", encoding="utf-8")
+        worker = Worker(root, sys.executable)
+        worker.history_dir = root / "history"
+        worker.history_dir.mkdir()
+        result = await worker({"action": "run", "task": "draw_history"}, 5)
+        self.assertTrue((worker.history_dir / "marker").exists())
+        self.assertFalse(Path(result["temp"]).exists())
+        self.assertIsNone((await worker({"action": "run", "task": "gear_list"}, 5))["archive"])
+
     async def test_real_subprocess_timeout_reaps_worker_and_removes_temp_directory(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (directory / "backend").mkdir()
@@ -1358,6 +1490,15 @@ class SweepCommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def call(self, text, group=None):
         return await self.plugin.call_service(text, "onebot", "bot", "u", "e", group)
+
+    async def test_history_and_gear_commands(self):
+        for command, task, arg in (("抽卡记录", "draw_history", ""), ("同步抽卡", "draw_history", "同步"),
+                                   ("抽卡记录 UP 羁绊 2", "draw_history", "UP 羁绊 2"),
+                                   ("装备推荐", "gear_list", ""), ("推荐装备 85 传说", "gear_list", "85 传说"),
+                                   ("装备推荐 85 戒指", "gear_list", "85 戒指"),
+                                   ("装备推荐 0123456789 换装", "gear_fit", "0123456789 换装")):
+            await self.call("/lucima " + command)
+            self.assertEqual(self.request.await_args.args[1:], (task, arg))
 
     async def test_bare_sweep_commands_open_the_matching_stage_query(self):
         for command, action, arg in (("讨伐扫荡", "stages", "hunt"), ("元素扫荡", "stages", "elf"),

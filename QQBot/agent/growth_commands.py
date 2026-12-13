@@ -284,8 +284,8 @@ async def dispatch(view, sender, store, command, text):
         handle = profiles.publish(store, view, text)
         await receipts.send(store, handle, GroupReply("主页已发布", ["发送 /主页 查看"]), sender)
         return
-    elif command == "/群榜":
-        await profiles.rank(store, view, sender, text)
+    elif command in ("/群榜", "/狗托榜"):
+        await profiles.rank(store, view, sender, "狗托 " + text if command == "/狗托榜" else text)
         return
     elif command in ("/收藏", "/收藏编辑"):
         await collection_command(store, view, sender, command, text)

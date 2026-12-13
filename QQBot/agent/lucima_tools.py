@@ -76,6 +76,10 @@ TOOLS = {
         "仅在用户明确要求用璐茜玛查其公开图鉴时使用 encyclopedia。普通星陨角色技能、倍率或技能卡用 character_detail。"
         "要指导用户获取角色卡片时使用 /角色详情 角色名。",
         "encyclopedia 填角色名。stages 填 hunt 或 elf。equipment 可填套装名。"
+        "draw_history 抽卡记录，空参数看摘要，填同步保存，或填 UP 角色 1，可换常规/神秘/银河和羁绊/明细。"
+        "gear_list 列出本人装备短码，可填 85 命中 戒指 史诗 第1页。gear_fit 必须用用户给出的10位短码，"
+        "可追加综合、利用率、适配或换装，默认持有，非换装可追加全部。无短码时先用 gear_list。"
+        "群聊执行会在群内展示结果。"
         "account_view 填 summary、resources、heroes 1、items 1、teams 1、guild、weekly、guild_shop 或 star_source（星源商店计数）。其他留空。",
     ),
     "lucima_long": (

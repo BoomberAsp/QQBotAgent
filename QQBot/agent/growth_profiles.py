@@ -449,6 +449,9 @@ def scores(store, scope, category, persona):
 async def rank(store, view, sender, args):
     parts = args.split()
     category = parts[0] if parts else "累计"
+    if category in {"狗托", "狗托榜", "托", "托榜"}:
+        await _luck_rank(store, view, sender, " ".join(parts[1:]))
+        return
     if category not in RANKS:
         raise ValueError("请选择 余额、累计、好感、收藏 或 好运")
     page = int(parts[1]) if len(parts) > 1 else 1
@@ -472,6 +475,56 @@ async def rank(store, view, sender, args):
         buttons = [[Btn(f"{other}榜", f"/群榜 {other}", reply=True)
                     for other in RANK_SWITCH_CATEGORIES if other != category]]
     message = f"你的本群排名为第 {own} 位" if own is not None else "你暂未上榜"
+    await _present_rank(store, sender, config, title, rows, message, buttons)
+
+
+async def _luck_rank(store, view, sender, arg):
+    from lucima_bridge import client
+    from lucima_bridge.luck import member_tag
+
+    if not client.enabled():
+        await GroupReply("星陨狗托榜", ["本机器人暂未启用璐茜玛服务。"]).send(sender)
+        return
+    actor = (view.platform, str(view.self_id), str(view.user_id), str(view.message_id), str(view.group_id))
+    response = await client.request_lucima(actor, "luck_board", arg)
+    board = response.get("board")
+    if not board:
+        await GroupReply("星陨狗托榜", [response.get("message") or "榜单暂不可用。"]).send(sender)
+        return
+
+    scope = scope_for(view)
+    tags = {entry["tag"] for entry in board["rows"]}
+    profiles = {}
+    if tags:
+        with store.db() as db:
+            for member in db.execute("SELECT actor,name,avatar FROM growth_members WHERE scope=?", (scope,)):
+                try:
+                    user_id = json.loads(member["actor"])[-1]
+                except (TypeError, ValueError, IndexError, KeyError):
+                    continue
+                if _actor(view, user_id) != member["actor"]:
+                    continue
+                tag = member_tag(actor[0], actor[1], actor[4], user_id)
+                if tag in tags:
+                    profiles[tag] = (member["name"] or "群成员", member["avatar"] or "")
+    rows = []
+    for entry in board["rows"]:
+        name, avatar = profiles.get(entry["tag"], ("群成员", ""))
+        rows.append((entry["rank"], name, avatar, f"好运分 {entry['score'] / 100:.2f}"))
+    page, pages = board["page"], board["pages"]
+    buttons = [[Btn("加入并同步", "/狗托榜 加入", reply=True), Btn("刷新", "/狗托榜 刷新", reply=True),
+                Btn("退出", "/狗托榜 退出", reply=True)]]
+    navigation = [Btn(label, f"/狗托榜 {target}", reply=True)
+                  for label, target in (("上一页", page - 1), ("下一页", page + 1)) if 1 <= target <= pages]
+    if navigation:
+        buttons.append(navigation)
+    title = f"星陨狗托榜 · {page}/{pages} 页"
+    message = (f"{board['own']}。每周三 08:00 起往前六周至今，至少 {board['minimum']} 抽。"
+               "按卡池概率和保底计算好运百分位。\n加入即同步并保存当前账号抽卡记录，在本群显示昵称、头像与分数。")
+    await _present_rank(store, sender, store.group(scope)["config"], title, rows, message, buttons)
+
+
+async def _present_rank(store, sender, config, title, rows, message, buttons):
     slots = getattr(sender, "group_reply_slots", None)
     if (rows and config["features"].get("image", True)
             and (not isinstance(slots, int) or slots >= 2)

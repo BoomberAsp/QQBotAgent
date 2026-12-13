@@ -355,6 +355,27 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('/群功能 群币|群好感 开|关', help_text)
         self.assertIn('/排行榜 同 /群榜', help_text)
 
+    async def test_real_luck_board_group_aliases_do_not_use_simulated_draws(self):
+        from lucima_bridge import client
+        from lucima_bridge.luck import member_tag
+        from agent import group_growth
+        seed = view(sender_name="小林")
+        self.store.configure(scope_for(seed), features={"image": False})
+        with self.store.db() as db:
+            group_growth.observe_member(db, scope_for(seed), identity_for(seed), "小林")
+        result = {"board":{"rows":[{"rank":1, "score":9715, "tag":member_tag("qq_official","bot","g","a")}],
+                           "minimum":30, "own":"第 1 位", "pages":1, "page":1}}
+        request = AsyncMock(return_value=result)
+        with patch.object(client, "enabled", return_value=True), patch.object(client, "request_lucima", request):
+            for index, cmd in enumerate(("/群榜 狗托", "/狗托榜", "/托榜", "/排行榜 狗托榜")):
+                message = view(message="luck-" + str(index), sender_name="小林")
+                message.text = "<@bot> " + cmd
+                await runtime.run_group_turn(message, self.sender)
+                self.assertIn("小林 · 好运分 97.15", self.sender.send_group_text.await_args.args[0])
+                request.assert_awaited_with(("qq_official","bot","a",message.message_id,"g"),"luck_board","")
+            self.assertEqual(request.await_count,4)
+        self.assertEqual(self.calls,[])
+
     async def test_leaderboard_alias_reaches_the_group_ranking(self):
         from agent import group_growth as growth
 

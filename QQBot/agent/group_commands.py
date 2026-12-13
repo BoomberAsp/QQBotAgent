@@ -53,7 +53,8 @@ GROWTH_COMMANDS = (
  GroupCommand('/主页编辑','any','编辑徽章和展示立绘',('/编辑徽章墙',), requires_confirmation=True),
  GroupCommand('/主页授权','any','<网页配对码>，授权正在打开的浏览器', requires=('editor',), requires_confirmation=True),
  GroupCommand('/发布主页','any','<预览编号>'),
- GroupCommand('/群榜','any','[余额|累计|好感|收藏|好运] [页码]',('/排行榜',)),
+ GroupCommand('/群榜','any','[余额|累计|好感|收藏|好运|狗托] [页码]',('/排行榜',)),
+ GroupCommand('/狗托榜','any','[加入|刷新|退出|页码] 星陨真实抽卡',('/托榜',)),
  GroupCommand('/收藏','any','[分类 页码 星级] 或 [藏品名称 立绘槽位]'),
  GroupCommand('/收藏编辑','any','<藏品名称> <槽位> <改名|封面|删除> [名称]'),
  GroupCommand('/群商店','any','查看媒体配额和价格'),
@@ -248,7 +249,7 @@ async def dispatch(view,sender,role,store):
     if not authorized(cmd.who,role,view.actor_role):
         await GroupReply('权限不足',['此操作需要机器人管理员权限。' if cmd.who=='admin' else '此操作需要群主、群管理员或机器人管理员权限。']).send(sender);return True
     if cmd.name in {'/群签到', '/群好感', '/抽卡记录', '/确认抽卡', '/抽卡预览',
-                     '/主页', '/主页确认', '/主页编辑', '/主页授权', '/发布主页', '/群榜', '/收藏', '/收藏编辑'}:
+                     '/主页', '/主页确认', '/主页编辑', '/主页授权', '/发布主页', '/群榜', '/狗托榜', '/收藏', '/收藏编辑'}:
         from . import growth_commands
         try:
             await growth_commands.dispatch(view, sender, store, cmd.name, rest)

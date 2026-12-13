@@ -21,6 +21,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from .account_card import normalize_profile, profile_summary
 from .accounts_ui import AccountSlots
 from .filters import Filters
+from .luck import LuckBoard
 from .menu import PAGES, THEME_NAMES, menu_data
 
 from .long_tasks import (
@@ -55,6 +56,7 @@ TASK_NAMES = {
     "dispatch": "派遣领取", "achievement": "成就奖励", "guild": "佣兵团签到",
     "guild_weekly": "佣兵团周奖励", "donate": "佣兵团捐赠", "recruit": "免费招募",
     "stages": "扫荡关卡查询", "equipment": "装备筛选",
+    "draw_history": "抽卡记录", "gear_list": "推荐装备列表", "gear_fit": "装备推荐",
     "long_info": "长任务查询", "refresh_secret": "刷新秘密商店", "refresh_star_source": "刷新星源商店",
     "account_view": "基本信息", "friend_support": "助战好友", "send_meal": "每日体力",
     "reactor": "动力转换", "potion": "成长药剂", "starforce": "升星水晶",
@@ -289,6 +291,7 @@ class Worker:
         self.root = root
         self.python = python
         self.game_lock = None
+        self.history_dir: Path | None = None
         self.disconnect_web = None
 
     async def __call__(self, payload: dict, timeout: int, *, cancel=None, progress=None) -> dict:
@@ -316,6 +319,9 @@ class Worker:
                 "PATH", "LANG", "LC_ALL", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR",
             ) if key in os.environ}
             env.update(ARK_PLATFORM="linux", ARK_DATA_DIR=directory, PYTHONDONTWRITEBYTECODE="1")
+            if payload.get("task") == "draw_history" and self.history_dir is not None:
+                # Only the archive survives. Credentials and other state stay in the one-shot directory.
+                env["ARK_BOT_HISTORY_DIR"] = str(self.history_dir)
             launch = asyncio.create_task(asyncio.create_subprocess_exec(
                 self.python, "-m", "backend.bot_worker", str(os.getpid()), cwd=self.root, env=env,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -421,6 +427,7 @@ class Bridge:
         self.vault = vault
         self.accounts = AccountSlots(vault)
         self.filters = Filters(vault.db)
+        self.luck = LuckBoard(vault.db)
         self.long_tasks = LongTasks(vault.db, int(time.time()))
         self.worker = worker
         self.public_origin = public_origin
@@ -1212,6 +1219,8 @@ class Bridge:
                 self.result(job, "托管授权已失效或计划已变化，本次任务已取消。", "cancelled")
                 return
         payload = {"action": "run", "task": job.task, "code": job.code}
+        if job.task == "draw_history" and self.luck.enrolled(job.owner, job.game):
+            payload["rateLuck"] = True
         if auth is not None:
             payload["auth"] = auth
         if job.durable:
@@ -1239,6 +1248,11 @@ class Bridge:
             if refreshed != auth:
                 self.vault.update(job.owner, refreshed)
         details = result.get("details")
+        if job.task == "draw_history" and status == "ok" and payload.get("rateLuck"):
+            if "luck" in result or job.code == "榜单":
+                notice = self.luck.update(job.owner, job.game, result.get("luck"))
+                if job.code == "榜单":
+                    details = [notice]
         profile = None
         if job.task == "account_view" and job.code in PROFILE_VIEWS:
             if status == "ok":
@@ -1251,6 +1265,8 @@ class Bridge:
         if not details and job.progress and status in {"timeout", "worker_error", "unconfirmed"}:
             details = [f"停止前进度：{job.progress}"]
         outcome = OUTCOMES[status]
+        if job.task == "draw_history" and status == "partial":
+            outcome = "仅部分卡池同步成功，已保留成功记录。"
         if public_reference and status in {"worker_error", "timeout"}:
             outcome = "暂时无法读取商品参考价，请稍后重试。"
         self.result(job, f"{job.label}：{outcome}", status, details,

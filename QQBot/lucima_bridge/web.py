@@ -23,6 +23,7 @@ from .filters import NAME as FILTER_NAME, parse_scheme
 from .manual import MANUAL_INDEX, MANUAL_PATH, render_manual
 from .menu import PAGES, THEMES, shop_arguments
 from .proposals import ALLOWED_OPERATIONS
+from .luck import member_tag
 from .service import (
     APPROVALS, EXPIRED_LOGIN_LINK, SHOP_TARGETS, TASK_NAMES, TICKET_TTL, Bridge, BrowserClaim, Ticket, Vault, Worker,
 )
@@ -38,7 +39,8 @@ CODE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 PIN = re.compile(r"[0-9]{8}\Z")
 OPERATION_ID = re.compile(r"[A-Za-z0-9_-]{16}\Z")
 SHOP_PICK = re.compile(r"([A-Za-z0-9_-]{16}) ([1-6])\Z")
-READ_TASKS = {"long_info", "account_view", "stages", "equipment"}
+PERSONAL_QUERIES = {"draw_history", "gear_list", "gear_fit"}
+READ_TASKS = {"long_info", "account_view", "stages", "equipment"} | PERSONAL_QUERIES
 SHOP_ACTIONS = {"refresh_secret", "refresh_star_source"}
 ACCOUNT_VIEWS = {"summary", "resources", "heroes", "items", "teams", "guild", "weekly", "guild_shop",
                  "abyss_sweep", "arena", "vote", "equip_event", "guild_aid", "guild_captain", "star_source"}
@@ -121,6 +123,8 @@ async def lifespan(app: FastAPI):
         try:
             worker = Worker(root, str(python))
             worker.game_lock = data_dir / "game.lock"
+            worker.history_dir = (data_dir / "gacha-history").absolute()
+            worker.history_dir.mkdir(mode=0o700, exist_ok=True)
             app.state.bridge = Bridge(vault, worker, origin, secret_shop_quote=load_secret_shop_quote(root),
                                       star_source_quote=load_star_source_quote(root))
             app.state.trial = Trial(app.state.bridge, data_dir / "trial", root, str(python))
@@ -301,6 +305,9 @@ async def command_context(request: Request, *, group_command: bool = False):
     bridge = request.app.state.bridge
     identity = ["group", platform, bot, group, user] if group else [platform, bot, user]
     owner = bridge.vault.index(json.dumps(identity, separators=(",", ":")))
+    if group_command and action == "luck_board":
+        request.state.luck_room = bridge.vault.index(json.dumps(["luck", platform, bot, group], separators=(",", ":")))
+        request.state.luck_member = member_tag(platform, bot, group, user)
     return bridge, owner, action, body.get("arg", ""), event
 
 
@@ -348,6 +355,35 @@ def operation_preview(action: str, arg: str) -> str | None:
         return f"在绑定的游戏账号兑换一次指定兑换码 `{arg}`。"
     if action == "stages" and STAGE_QUERY.fullmatch(arg):
         return "查询已解锁的讨伐关卡与参考体力。" if arg.startswith("hunt") else "查询已解锁的元素探索关卡与参考体力。"
+    if action == "draw_history":
+        if arg in ("", "同步") or re.fullmatch(r"(常规|UP|神秘|银河)( (角色|羁绊|明细))?( [1-9][0-9]{0,4})?", arg):
+            return "查询抽卡记录。首次查询或指定同步会保存可获取的记录，解绑后保留游戏账号历史。"
+        return None
+    if action == "gear_list":
+        options = set()
+        for word in arg.split():
+            if re.fullmatch(r"第[1-9][0-9]{0,3}页", word):
+                key = "page"
+            elif re.fullmatch(r"[1-9][0-9]?", word):
+                key = "level"
+            elif word in {"一般", "高级", "稀有", "史诗", "传说"}:
+                key = "rarity"
+            elif word in {"武器", "头盔", "铠甲", "项链", "戒指", "鞋子"}:
+                key = "slot"
+            elif word in {"攻击", "防御", "暴击", "生命", "速度", "命中", "抗性", "吸血", "反击",
+                          "暴伤", "免疫", "贯穿", "复仇", "创伤", "追击", "暴怒", "飞流"}:
+                key = "set"
+            else:
+                return None
+            if key in options:
+                return None
+            options.add(key)
+        return "按附属分查询当前账号的装备及推荐短码。" + arg
+    if action == "gear_fit":
+        if (re.fullmatch(r"[0-9a-f]{10}( (综合|适配|利用率|换装))?( (全部|持有))?", arg)
+                and not arg.endswith("换装 全部")):
+            return "查询装备适配角色，仅预览，不更换装备。" + arg
+        return None
     if action == "equipment" and (not arg or valid(arg, 24)):
         return "读取装备并按副属性分数排序。" + (f"套装筛选条件 {display_arg}。" if arg else "")
     if action == "encyclopedia" and valid(arg, 64) and arg.strip():
@@ -474,6 +510,8 @@ async def prepare_proposal(request: Request, *, group: bool):
     preview = operation_preview(action, arg)
     if preview is None:
         return answer("操作或参数无效。", 400)
+    if group and action in PERSONAL_QUERIES:
+        preview += " 确认后结果会显示在本群。"
     if group and action == "login":
         preview = "在原群生成扫码登录链接。账号密码在登录网页填写。"
     elif group and action == "receipt":
@@ -519,6 +557,8 @@ async def run_command(request: Request, *, group: bool):
     if action == "manual" and not arg:
         return answer(f"{MANUAL_INDEX}\n完整版\n{bridge.public_origin}{MANUAL_PATH}")
     owner = bridge.accounts.active(scope)
+    if group and action == "luck_board":
+        return bridge.luck.command(bridge, scope, request.state.luck_room, request.state.luck_member, arg, event)
     if action == "trial_issue" and not arg:
         return request.app.state.trial.issue(scope, group=group)
     if action == "trial_confirm" and PIN.fullmatch(arg):
@@ -632,6 +672,8 @@ async def run_command(request: Request, *, group: bool):
         return shop_plan(bridge, scope, action, arg, event)
     preview = operation_preview(action, arg)
     if preview is not None:
+        if group and action in PERSONAL_QUERIES:
+            return bridge.prepare(owner, action, arg, preview=preview + " 确认后结果会显示在本群。", event=event)
         if (action in CONFIRMED_OPERATIONS or action in {"logout", "unbind", "clear_logs"}
                 or action in TASK_NAMES and action not in READ_TASKS):
             return bridge.prepare(owner, action, arg, preview=preview, event=event)

@@ -39,6 +39,8 @@ COMMANDS = {
     "网页体验": "trial_issue", "体验确认": "trial_confirm",
     "签到": "signin", "领邮件": "mail", "领基地": "base", "兑换": "redeem", "图鉴": "encyclopedia",
     "领派遣": "dispatch", "领成就": "achievement", "团签到": "guild", "团周奖": "guild_weekly", "免费招募": "recruit",
+    "抽卡记录": "draw_history", "同步抽卡": "draw_history",
+    "推荐装备": "gear_list", "装备推荐": "gear_fit",
     "筛装备": "equipment", "执行": "approve", "放弃": "discard", "回执": "receipt",
     "活动推进": "activity", "虚构深渊": "abyss", "深渊挑战": "abyss", "批量购买": "buy_batch", "长任务查询": "long_info",
     "托管": "schedule_set", "托管状态": "schedule_status", "停止托管": "schedule_stop",
@@ -84,6 +86,7 @@ MORE = (
     "/璐茜玛 领派遣 · 领成就 · 团签到 · 团周奖\n"
     "/璐茜玛 捐赠金币 · 捐赠证明 · 免费招募\n"
     "/璐茜玛 讨伐关卡 · 元素关卡\n"
+    "/璐茜玛 抽卡记录 · 同步抽卡 · 推荐装备 85 戒指 · 装备推荐 短码 换装\n"
     "/璐茜玛 筛装备 [套装名]，按副属性分数查看前几件"
 )
 BATTLE_INPUTS = {
@@ -160,6 +163,14 @@ async def call_service(text: str, platform: str, bot: str, user: str, event: str
     command, *args = PREFIX.sub("", text, count=1).split(maxsplit=1) or [""]
     action = COMMANDS.get(command)
     arg = args[0] if args else ""
+    if command == "同步抽卡":
+        if arg:
+            return {"message": "请发送 /璐茜玛 同步抽卡"}
+        arg = "同步"
+    if command == "装备推荐" and not re.match(r"^[0-9a-fA-F]{10}(?:\s|$)", arg):
+        action = "gear_list"
+    elif action == "gear_fit":
+        arg = arg.lower()
     if command == "进阶" and not arg:
         return {"message": MORE, "menu": "more"}
     if command == "长任务" and not arg:
@@ -225,6 +236,9 @@ async def call_service(text: str, platform: str, bot: str, user: str, event: str
         valid = bool(re.fullmatch(r"[A-Za-z0-9_-]{16} [1-6]", arg))
     elif action == "receipt":
         valid = not arg or bool(re.fullmatch(r"[A-Za-z0-9_-]{16}", arg))
+    elif action in {"draw_history", "gear_list", "gear_fit"}:
+        arg = " ".join(arg.split())
+        valid = len(arg) <= 64
     elif action == "equipment":
         valid = len(arg) <= 24
     elif action == "sweep_illusion":
