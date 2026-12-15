@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from agent.inbound import InboundMessage
 from agent.group_chatter import split_chatter
-from agent.group_state import GroupStore, scope_for, identity_for
+from agent.group_state import GroupStore, scope_for, identity_for, parse_media_reply
 from agent import group_runtime as runtime
 
 
@@ -67,6 +67,39 @@ class StoreTests(unittest.TestCase):
             history = json.dumps(self.store.history(scope, limit=limit), ensure_ascii=False)
             self.assertIn("[提及了群成员] 来领票", history)
             self.assertNotIn("old_openid", history)
+
+    def test_sticker_markers_in_old_answers_are_not_replayed(self):
+        scope = scope_for(view())
+        generation = self.store.group(scope)["generation"]
+        self.store.commit(scope, generation, "old", "member", "来张图", "好呀\n**[[STICKER:old]]**")
+        self.assertEqual(self.store.history(scope)[-1]["content"], "好呀")
+        summary = json.loads(self.store.history(scope, limit=0)[0]["content"].split("\n", 1)[1])
+        self.assertEqual(summary[0]["answer_excerpt"], "好呀")
+        self.assertFalse(summary[0]["image_sent"])
+        self.assertEqual(self.store.recent_answer(scope, generation, "member", 0), "好呀")
+
+    def test_sticker_formatting_and_fragment_cleanup(self):
+        asset = "sticker_" + "a" * 32
+        marker = "[[STICKER:" + asset + "]]"
+        for wrapped in (marker, "**" + marker + "**", "_" + marker + "_", "\x60" + marker + "\x60",
+                        "\x60\x60\x60\n" + marker + "\n\x60\x60\x60",
+                        r"\[\[sticker：sticker\_" + "a" * 32 + r"\]\]"):
+            with self.subTest(wrapped=wrapped):
+                reply = parse_media_reply(wrapped + "\n备用文字", {asset})
+                self.assertTrue(reply.sticker_first)
+                self.assertEqual(reply.sticker_id, asset)
+                self.assertEqual(reply.text, "备用文字")
+        for fragment in (marker[:-1], "[STICKER:old]", asset + "]", "stick_" + "b" * 20):
+            with self.subTest(fragment=fragment):
+                reply = parse_media_reply("正文\n" + fragment, {asset})
+                self.assertEqual(reply.text, "正文")
+                self.assertFalse(reply.sticker_id)
+        paragraph = "第一段。\n\n第二段。"
+        self.assertEqual(parse_media_reply(paragraph + "\n" + marker).text, paragraph)
+        self.assertEqual(parse_media_reply("开头" + marker + "\n下一行").text, "开头\n下一行")
+        self.assertEqual(parse_media_reply("开头[[STICKER:old 后面的文字").text, "开头 后面的文字")
+        ordinary = "普通的 **加粗**、[链接](https://example.com) 和 sticker_pack"
+        self.assertEqual(parse_media_reply(ordinary).text, ordinary)
 
     def test_media_history_uses_delivery_records_instead_of_legacy_text(self):
         scope = scope_for(view())
@@ -1055,6 +1088,60 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.sender.send_group_text.assert_awaited_once_with(expected)
             self.assertEqual(self.store.history(scope_for(event))[-1]["content"], expected)
         self.sender.send_group_image.assert_not_awaited()
+
+    async def test_sticker_after_text_preserves_order_and_sends_only_once(self):
+        async def enqueue(sticker_id):
+            runtime.current_group_run.get().media.append(("/test.png", sticker_id))
+
+        for index, (body, expected, status) in enumerate((
+            ("巧得有点离谱。\n[[STICKER:happy]]", "巧得有点离谱。", "sent"),
+            ("先说一句。\n\n**[[STICKER:happy]]**\n再说一句。", "先说一句。\n\n再说一句。", "sent"),
+            ("好[[STICKER:happy]]耶[[STICKER:happy]]", "好耶", "failed"),
+            ("真巧。\n[[STICKER:happy]]", "真巧。", "uncertain"),
+        )):
+            with self.subTest(body=body):
+                event = view(group=f"caption-{index}")
+                scope = scope_for(event)
+                self.store.configure(scope, persona="rubi")
+                self.fake.agent.run = AsyncMock(return_value=body)
+                sent = []
+
+                async def text(value, *, mention_user):
+                    sent.append(("text", value))
+                    return "sent"
+
+                async def picture(image, *, mention_user):
+                    sent.append(("image", str(image.path)))
+                    return status
+
+                sender = NS(send_group_reply_text=text, send_group_reply_image=picture)
+                with (patch("agent.media_tools.group_sticker_candidates", return_value=[{"id": "happy"}]),
+                      patch("agent.media_tools.send_sticker", side_effect=enqueue) as select,
+                      patch("agent.media_tools.published", return_value=True)):
+                    await runtime.run_group_turn(event, sender)
+                select.assert_awaited_once_with(sticker_id="happy")
+                self.assertEqual(sent, [("text", expected), ("image", "/test.png")])
+                history = self.store.history(scope)
+                self.assertEqual([m["content"] for m in history if m["role"] == "assistant"], [expected])
+                self.assertEqual(any("发送了图片" in m["content"] for m in history), status == "sent")
+
+    async def test_invalid_disabled_or_unavailable_sticker_keeps_only_text(self):
+        for mode in ("unknown", "disabled", "unavailable"):
+            with self.subTest(mode=mode):
+                event = view(group=mode)
+                scope = scope_for(event)
+                self.store.configure(scope, persona="rubi", features={"image": mode != "disabled"})
+                self.fake.agent.run = AsyncMock(return_value="好耶\n[[STICKER:happy]]")
+                choices = [{"id": "other" if mode == "unknown" else "happy"}]
+                self.sender.send_group_text.reset_mock()
+                self.sender.send_group_image = AsyncMock()
+                with (patch("agent.media_tools.group_sticker_candidates", return_value=choices),
+                      patch("agent.media_tools.send_sticker", return_value="图片不可用") as select):
+                    await runtime.run_group_turn(event, self.sender)
+                self.assertEqual(select.await_count, int(mode == "unavailable"))
+                self.sender.send_group_image.assert_not_awaited()
+                self.sender.send_group_text.assert_awaited_once_with("好耶")
+                self.assertEqual(self.store.history(scope)[-1]["content"], "好耶")
 
     async def test_sticker_first_delivery_outcomes(self):
         async def choose(*args,**kwargs):

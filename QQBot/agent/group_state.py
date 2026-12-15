@@ -11,6 +11,7 @@ import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from .inbound import QQ_MEMBER_MENTION
@@ -25,14 +26,62 @@ _MEDIA_RECEIPT = re.compile(
 )
 
 
+# Match the protocol before QQ formatting. Markdown escapes are local to
+# the marker so the surrounding message keeps its original punctuation.
+_STICKER_MARKER = re.compile(
+    r"(?P<line_start>^[ \t]*)?"
+    r"(?:(?P<wrap>\x60{1,3}|\*{1,3}|_{1,2}|~~)[ \t]*(?:\r?\n)?)?"
+    r"(?:\\?\[){2}[ \t]*STICKER[ \t]*[:：][ \t]*"
+    r"(?P<asset>[^\[\]\r\n]*?)(?:\\?\]){2}"
+    r"(?(wrap)(?:\r?\n)?[ \t]*(?P=wrap))"
+    r"(?(line_start)(?:[ \t]*\r?\n)?)",
+    re.IGNORECASE | re.MULTILINE,
+)
+# Broken tags and bare generated IDs may be echoed from older conversations.
+# Never use these fragments to select a resource.
+_STICKER_FRAGMENT = re.compile(
+    r"(?:\\?\[){1,2}[ \t]*STICKER[ \t]*[:：][ \t]*[a-z0-9_.:\\-]*(?:\\?\]){0,2}"
+    r"|(?<![a-z0-9_])(?:sticker\\?_[a-f0-9]{32}|stick\\?_[a-f0-9]{20})(?![a-z0-9_])\]{0,2}",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class MediaReply:
+    text: str
+    sticker_id: str
+    sticker_first: bool
+    removed: bool
+
+
+def parse_media_reply(text, candidate_ids=()):
+    """Extract at most one current candidate and remove every internal marker."""
+    cleaned = _MEDIA_RECEIPT.sub("", text).replace(_IMAGE_HISTORY_EVENT, "")
+    selected = ""
+    first = False
+
+    def extract(match):
+        nonlocal selected, first
+        asset = match["asset"].strip().strip("*\x60~").replace(r"\_", "_")
+        if not selected and asset in candidate_ids:
+            selected = asset
+            first = not cleaned[:match.start()].strip()
+        return ""
+
+    cleaned = _STICKER_MARKER.sub(extract, cleaned)
+    cleaned = _STICKER_FRAGMENT.sub("", cleaned)
+    removed = cleaned != text
+    if removed:
+        cleaned = cleaned.strip()
+        if not cleaned.strip(" \t\r\n\u0060*\"'“”()（）:：。.!！"):
+            cleaned = ""
+    return MediaReply(cleaned, selected, first, removed)
+
+
 def strip_media_receipts(text):
-    """Remove the legacy internal receipt from both history and model output."""
-    cleaned, count = _MEDIA_RECEIPT.subn("", text)
-    cleaned = cleaned.replace(_IMAGE_HISTORY_EVENT, "")
-    removed = bool(count or cleaned != text)
-    if removed and not cleaned.strip(" \t\r\n\u0060*\"'“”()（）:：。.!！"):
-        cleaned = ""
-    return cleaned, removed
+    """History can retain confirmed text but must never replay sticker requests."""
+    reply = parse_media_reply(text)
+    return reply.text, reply.removed
 
 
 def key(*parts):
@@ -268,7 +317,7 @@ class GroupStore:
                 "SELECT answer FROM turns WHERE scope=? AND generation=? AND actor=? AND created>=? "
                 "ORDER BY created DESC LIMIT 1", (scope, generation, actor, since),
             ).fetchone()
-        return row["answer"] if row else ""
+        return strip_media_receipts(row["answer"])[0] if row else ""
 
     def commit(self, scope, generation, event, actor, text, answer):
         with self.db() as db:
