@@ -306,7 +306,7 @@ def _build_tool_registry() -> ToolRegistry:
     from .lucima_tools import register_lucima_tools
     from .shared_cards import TOOL as SHARED_CARD_TOOL, resolve_shared_card
 
-    registry = ToolRegistry()
+    registry = ToolRegistry(require_policy=True)
     register_lucima_tools(registry)
     registry.register(
         SHARED_CARD_TOOL, resolve_shared_card,

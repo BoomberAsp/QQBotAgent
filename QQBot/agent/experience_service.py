@@ -1,6 +1,5 @@
 """Shadow-first experience capture and bounded, network-free draft extraction."""
 import asyncio
-import inspect
 import json
 import logging
 import os
@@ -15,14 +14,7 @@ log = logging.getLogger(__name__)
 
 def tool_versions(registry, allowed=None):
     schemas=registry.get_schemas() if allowed is None else registry.get_schemas_for(allowed)
-    versions={}
-    for schema in schemas:
-        name=schema['function']['name']
-        func=registry._tools[name]['function']
-        try: source=inspect.getsource(func)
-        except (OSError,TypeError): source=getattr(func,'__module__','')+':'+getattr(func,'__qualname__',name)
-        versions[name]=fingerprint([schema,source])
-    return versions
+    return {s["function"]["name"]: registry.tool_version(s["function"]["name"]) for s in schemas}
 
 
 def extract_candidate(job):

@@ -8,77 +8,15 @@ Tools are functions that the agent can call. Each tool has:
 - A JSON Schema parameters definition
 """
 
-import json
 import inspect
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import List
 
 from lib.errors import ToolError, classify_exception, log_exception
+from .tool_catalog import ToolCatalog
 
 
-class ToolRegistry:
-    """Registry for agent tools with OpenAI-compatible schema generation."""
-
-    def __init__(self):
-        self._tools: Dict[str, dict] = {}
-
-    # ── Registration ──────────────────────────────────────────────
-
-    def register(
-        self,
-        name: str,
-        func: Callable,
-        description: str,
-        parameters: dict,
-    ):
-        """Register a tool function.
-
-        Args:
-            name: Unique tool name (used in function calling).
-            func: Python callable. Can be sync or async.
-            description: Natural language description for the LLM.
-            parameters: JSON Schema for the tool's parameters.
-        """
-        try:
-            signature = inspect.signature(func)
-        except (TypeError, ValueError):
-            signature = None  # some builtins/C callables have no signature
-
-        self._tools[name] = {
-            "function": func,
-            "signature": signature,
-            "schema": {
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "description": description,
-                    "parameters": parameters,
-                },
-            },
-        }
-
-    def unregister(self, name: str):
-        """Remove a tool from the registry."""
-        self._tools.pop(name, None)
-
-    # ── Schema generation ─────────────────────────────────────────
-
-    def get_schemas(self) -> List[dict]:
-        """Return all tool schemas in OpenAI function-calling format."""
-        return [t["schema"] for t in self._tools.values()]
-
-    def get_schemas_for(self, allowed_names: Set[str]) -> List[dict]:
-        """Return schemas only for the specified tool names."""
-        allowed = set(allowed_names)
-        return [t["schema"] for name, t in self._tools.items() if name in allowed]
-
-    def get_schema(self, name: str) -> Optional[dict]:
-        """Get a single tool's schema."""
-        tool = self._tools.get(name)
-        return tool["schema"] if tool else None
-
-    def list_tools(self) -> List[str]:
-        """Return list of registered tool names."""
-        return list(self._tools.keys())
+class ToolRegistry(ToolCatalog):
+    """Compatible Agent entry point for local and approved remote tools."""
 
     # ── Execution ─────────────────────────────────────────────────
 
@@ -96,6 +34,8 @@ class ToolRegistry:
         if not tool:
             return f"[Error] Tool '{name}' is not registered. Available: {', '.join(self.list_tools())}"
 
+        if not self.available(name):
+            return f"[Error] 工具 '{name}' 暂时不可用。"
         func = tool["function"]
 
         # Pre-bind arguments so signature mismatches surface as actionable,
@@ -109,6 +49,9 @@ class ToolRegistry:
                 return f"[Error] Invalid arguments for tool '{name}': {e}"
 
         try:
+            provider = self._routes.get(name)
+            if provider is not None:
+                return await provider.call(name, arguments)
             if inspect.iscoroutinefunction(func):
                 result = await func(**arguments)
             else:

@@ -379,6 +379,8 @@ class Agent:
         """
         from . import conversation_events
         conversation_events.model_started()
+        if self.tools.require_policy and allowed_tools is None:
+            allowed_tools = set()
         if finalize_answer is not None:
             content_callback = None
         from .group_runtime import current_group_run
@@ -464,6 +466,9 @@ class Agent:
         schemas = (self.tools.get_schemas_for(allowed_tools) if allowed_tools is not None
                    else self.tools.get_schemas())
         tool_names = {schema["function"]["name"] for schema in schemas}
+        # A service that recovers mid-turn must not enlarge the advertised set.
+        if self.tools.require_policy:
+            allowed_tools = set(tool_names)
         if "story_search" in tool_names:
             from lib.hsr_policy import current_query_plan
             from lib.hsr_retrieval_plan import retrieval_prompt
@@ -1278,6 +1283,8 @@ class Agent:
         Returns a list of tool result messages to append.
         """
         from .group_runtime import current_group_run
+        if self.tools.require_policy and allowed_tools is None:
+            allowed_tools = set()
         group_run = current_group_run.get()
         if group_run is not None:
             allowed_tools = set(group_run.tools) & (set(allowed_tools) if allowed_tools is not None else set(group_run.tools))
@@ -1288,11 +1295,13 @@ class Agent:
         run_id = run_id or budget.request_id
         for tc in tool_calls:
             tool_name = tc["function"]["name"]
+            started = time.monotonic()
             try:
                 arguments = json.loads(tc["function"]["arguments"])
-            except json.JSONDecodeError:
-                arguments = {}
-            if not isinstance(arguments, dict):
+            except (ValueError, TypeError):
+                arguments = None
+            invalid_arguments = not isinstance(arguments, dict)
+            if invalid_arguments:
                 arguments = {}
 
             # Hard-reject: defense-in-depth against disallowed tools
@@ -1303,6 +1312,10 @@ class Agent:
                     f"[Permission] 工具 '{tool_name}' 超出当前用户权限范围，"
                     f"此调用已被系统拦截。如果你确实需要此功能，请联系管理员。"
                 )
+            elif invalid_arguments:
+                result_text = f"[Error] Invalid arguments for tool '{tool_name}': expected JSON object"
+            elif self.tools.require_policy and not self.tools.available(tool_name):
+                result_text = f"[Error] 工具 '{tool_name}' 暂时不可用。"
             elif group_run is not None and group_run.reserve_reply and not group_run.reserve_reply():
                 result_text = "[Permission] 本轮群聊回复额度已用完。"
             else:
@@ -1337,7 +1350,8 @@ class Agent:
 
             # Audit log: record every tool invocation (including blocked ones)
             self._write_audit_log(user_id, tool_name, arguments, result_text, request_id=budget.request_id, run_id=run_id,
-                                  round_number=round_number, executed=executed, outcome=outcome)
+                                  round_number=round_number, executed=executed, outcome=outcome,
+                                  duration_ms=round((time.monotonic() - started) * 1000))
 
             results.append({
                 "role": "tool",
@@ -1352,7 +1366,7 @@ class Agent:
     def _write_audit_log(
         self, user_id: str, tool_name: str,
         arguments: dict, result_text: str,
-        *, request_id: str, run_id: str, round_number: int, executed: bool, outcome: str,
+        *, request_id: str, run_id: str, round_number: int, executed: bool, outcome: str, duration_ms: int,
     ):
         """Write a JSONL audit log entry for a tool invocation.
 
@@ -1366,6 +1380,8 @@ class Agent:
             "run_id": run_id,
             "round": round_number,
             "tool": tool_name,
+            "provider": self.tools.provider_name(tool_name),
+            "duration_ms": duration_ms,
             "arguments": arguments,
             "success": outcome == "ok",
             "executed": executed,
@@ -1376,6 +1392,9 @@ class Agent:
         if current_group_run.get() is not None or tool_name in {"fetch_image", "discover_images"}:
             entry["arguments"] = {}
             entry["result_summary"] = "[group content omitted]"
+        elif entry["provider"] not in {"local", "unknown"}:
+            entry["arguments"] = {}
+            entry["result_summary"] = "[remote content omitted]"
         self._append_audit("tool_calls", entry)
 
     def _write_tool_run(self, user_id, budget, run_id, calls_at_start, rounds, reason):
