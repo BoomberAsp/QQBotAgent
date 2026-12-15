@@ -1,0 +1,7 @@
+{
+  "info": {
+    "tools": ["get_time", "geocode", "reverse_geocode", "get_weather", "search_poi", "plan_route"],
+    "timeout_seconds": 12,
+    "max_concurrency": 4
+  }
+}

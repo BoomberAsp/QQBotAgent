@@ -15,6 +15,9 @@ def test_production_snapshot(tmp_path, monkeypatch):
     monkeypatch.setenv("USER_DATA_ROOT", str(tmp_path / "users"))
     monkeypatch.setenv("GROUP_DATA_ROOT", str(tmp_path / "groups"))
     monkeypatch.delenv("QQBOT_INSTANCE", raising=False)
+    from lib.model_router import ModelRouter
+    from unittest.mock import Mock
+    monkeypatch.setattr(ModelRouter, "_default_client", lambda self: Mock())
     from agent.turn import _tool_registry as registry
 
     schemas = registry.get_schemas()

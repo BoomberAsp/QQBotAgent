@@ -11,6 +11,8 @@ class Provider(Protocol):
     version: str
     ready: bool
 
+    def valid_arguments(self, name: str, arguments: dict) -> bool: ...
+
     async def call(self, name: str, arguments: dict) -> str: ...
 
 
@@ -55,6 +57,10 @@ class ToolCatalog:
         if name not in self._tools:
             return "unknown"
         return self._routes[name].name if name in self._routes else "local"
+
+    def valid_arguments(self, name, arguments):
+        provider = self._routes.get(name)
+        return provider is None or provider.valid_arguments(name, arguments)
 
     def available(self, name):
         return name in self._tools and (name not in self._routes or self._routes[name].ready)

@@ -167,7 +167,7 @@ bash start.sh
 @Roxy /status
 ```
 
-应返回已注册的工具列表（51 个）与机器人运行状态。
+应返回已注册的工具列表（61 个）与机器人运行状态。
 
 **官方渠道**（如已配置 `QQ_BOTS`）：把机器人添加到群或发起单聊后发 `/status`，并观察日志里的 `[qq_official] c2c message / group message` 行；WebUI 仪表盘的「QQ 官方路由」卡片会显示连接状态与消息计数。
 
@@ -636,6 +636,8 @@ class ModelRouter:
 
 ### ToolRegistry (`agent/tool_registry.py`)
 
+主实例默认通过一个常驻 MCP stdio 子进程执行时间和地图工具，其余 55 项在本地执行。升级前在项目虚拟环境执行 `python -m pip install -r QQBot/requirements.txt`。地图功能沿用 `AMAP_API_KEY`。无需开放端口。要回退至全本地模式，在 `QQBot/.env` 设置 `QQBOT_MCP_INFO=off` 后重启。HSR 实例保持本地执行。详见 [工具服务配置与故障处理](QQBot/DOCUMENTATION.md#mcp-info)。
+
 ```python
 class ToolRegistry:
     def register(self, name, func, description, parameters)    # 注册工具
@@ -680,9 +682,9 @@ class ContinuousSessionManager:
 | `QQOfficialSender` | `adapters/qq_official.py` | 官方渠道 Sender：缓冲 + 合并 + 配额控制、图片/语音 base64 上传、语音被拒降级文件卡、`/正在思考/` 即时进度 |
 | `TokenLedger` | `lib/token_ledger.py` | Token 用量记账（按日聚合，WebUI 看板数据源） |
 
-## 已注册工具（51 个）
+## 已注册工具（61 个）
 
-> 注册位置：`agent/turn.py` 注册 46 个（`_build_tool_registry()` 内 34 个 + 模块级 12 个），并在 `_build_tool_registry()` 开头调用 `agent/lucima_tools.py::register_lucima_tools()` 追加 5 个；权限集合定义在 `agent/permissions.py`。
+> `agent/turn.py` 构造 47 项（含 Lucima 5 项），模块末尾及中途追加 14 项。工具目录与当轮模型可见集合分别管理。
 
 **信息与通用（public）**
 
@@ -700,24 +702,24 @@ class ContinuousSessionManager:
 
 **地图与天气（public）**：`geocode`、`reverse_geocode`、`get_weather`、`search_poi`、`plan_route`
 
-**游戏工具（public）**：`gacha_pull`、`play_gacha_animation`、`calculate_speed`、`compare_speed_probability`、`parse_battle_screenshots`、`character_detail`、`bond_detail`、`redeem_code`
+**游戏工具（public）**：`gacha_pull`、`play_gacha_animation`、`calculate_speed`、`compare_speed_probability`、`parse_battle_screenshots`、`character_detail`、`bond_detail`、`redeem_code`、`list_characters`、`lookup_character_rating`、`search_character_effects`、`search_bond_effects`
 
 **文本工具（public）**：`explain_code`、`translate_text`
 
-**图片获取（public）**：`fetch_image`（用 HTTPS 图片直链或候选编号取图，自动审核并按批次投递）、`discover_images`（批准静态网页发现候选）、`find_image_source`（找图反查续查：首查/水印检索/同图核验，仅在用户已同意反查的回合下发）
+**图片获取（public）**：`search_images`、`fetch_image`（用 HTTPS 图片直链或候选编号取图，自动审核并按批次投递）、`discover_images`（批准静态网页发现候选）、`find_image_source`（找图反查续查：首查/水印检索/同图核验，仅在用户已同意反查的回合下发）
 
 **会员工具（vip，4 个）**：`web_fetch`、`download_repo`、`get_system_load`、`execute_code`
 
 **管理员工具（admin，1 个）**：`shell_exec`
 
-**记忆与编排（public）**：`begin_task`、`finalize_subtask`、`recall_memory`、`story_search`
+**记忆与编排（public）**：`begin_task`、`finalize_subtask`、`recall_memory`、`recall_conversation_event`、`story_search`
 
-**养成 / 多模态 / 群（动态下发）**：`delegate_task`、`give_gift`、`create_image`、`send_voice`、`recall_asset`、`send_sticker`（人格已审核表情包）、`complete_scene`、`create_character`、`end_continuous_mode`、`group_media`（群已发布图片/表情包）
+**养成 / 多模态 / 群（动态下发）**：`delegate_task`、`give_gift`、`create_image`、`send_voice`、`recall_asset`、`send_sticker`（人格已审核表情包）、`complete_scene`、`create_character`、`end_continuous_mode`、`group_media`（群已发布图片/表情包）、`resolve_shared_card`、`group_growth_receipt`、`group_growth_profile`、`group_growth_recruit`
 
 **璐茜玛（上下文动态下发，5 个）**：`lucima_manual`（公开手册按章节查阅）、`lucima_rewards`（奖励领取提案）、`lucima_account`（登录/兑换/捐赠/取消/解绑/退出提案）、`lucima_query`（状态/回执/图鉴/关卡/装备/账号快照提案）、`lucima_long`（长任务与托管提案）——工具**只准备待确认卡**，执行须发起人原会话确认；私聊回合与群聊 direct（@/回复）回合经 `ProposalTurn` contextvar 门控下发，委派任务面不下发，角色面仅 `lucima_manual`
 
-> 📝 **权限分布**：静态工具 36 个 = 公共 31（`_PUBLIC_TOOLS`）+ 会员 4（`_VIP_TOOLS`）+ 管理员 1（`_ADMIN_TOOLS`）；角色可用数 admin 36 / vip 35 / regular 31。
-> 另外 15 个工具**不在任何权限集合**中，只经路由层的 `allowed_tools` 动态下发：`SOCIAL_TOOLS` 角色面 8 个（`delegate_task`/`give_gift`/`create_image`/`send_voice`/`recall_asset`/`send_sticker`/`fetch_image`/`discover_images`，后两者同时在公共集合）、仅创作会话的 `create_character`、仅剧情会话的 `complete_scene`、仅连续对话的 `end_continuous_mode`、群聊的 `group_media`、Lucima 的 5 个；越权调用由执行层硬拒绝。
+> **默认实例的基础权限**　普通 37 项，VIP 41 项，管理员 42 项。另有 19 项由场景动态授权。
+> 群聊按独立白名单、功能开关和本轮附件过滤。普通成员在群聊可使用 `web_fetch`。角色面 `SOCIAL_TOOLS` 有 10 项，其中 4 项与公共集合重叠。
 > `story_search` 虽属 public，但只对剧情白名单人格出现在 schema 中（非白名单人格看不到、也用不了）。
 
 ## 智能体配置
@@ -841,9 +843,9 @@ PYTHONPATH=QQBot python -m unittest test_public_try -v
 
 | 角色 | 配置方式 | 权限范围 |
 |------|---------|---------|
-| **管理员** | `SUPERUSERS` / `QQ_OFFICIAL_SUPERUSERS` | 36 个静态工具（含 `shell_exec`），`execute_code` 60s/16KB/256MB，2GB 工作区，10 个特殊会话，10 个自创角色，每日画图/语音各 50，影音资产 1GB |
-| **会员** | `VIP_USERS` / `QQ_OFFICIAL_VIP_USERS` | 35 个（含 `web_fetch`、`download_repo`、受限 `execute_code`），500MB 工作区，3 个特殊会话，3 个自创角色，每日画图/语音各 10，影音资产 300MB |
-| **普通用户** | 默认 | 31 个基础工具（搜索/天气/地图/文件/娱乐/养成查询），100MB 工作区，1 个特殊会话，1 个自创角色，每日画图/语音各 3，影音资产 100MB |
+| **管理员** | `SUPERUSERS` / `QQ_OFFICIAL_SUPERUSERS` | 42 个静态工具（含 `shell_exec`），`execute_code` 60s/16KB/256MB，2GB 工作区，10 个特殊会话，10 个自创角色，每日画图/语音各 50，影音资产 1GB |
+| **会员** | `VIP_USERS` / `QQ_OFFICIAL_VIP_USERS` | 41 个（含 `web_fetch`、`download_repo`、受限 `execute_code`），500MB 工作区，3 个特殊会话，3 个自创角色，每日画图/语音各 10，影音资产 300MB |
+| **普通用户** | 默认 | 37 个基础工具（搜索/天气/地图/文件/娱乐/养成查询），100MB 工作区，1 个特殊会话，1 个自创角色，每日画图/语音各 3，影音资产 100MB |
 
 工具权限通过请求时 **schema 过滤** 控制（LLM 只看到允许调用的工具），`_execute_tool_calls()` 中的硬拦截作为纵深防御；角色面/创作/剧情/连续对话等场景的工具另经 `allowed_tools` 动态下发（不进入上面的静态集合）。
 

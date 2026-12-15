@@ -356,6 +356,16 @@ L4 易变尾部 (system)   → 真实当前时间、人格切换提示、羁绊�
 
 ### 2.2 `agent/tool_registry.py` — 工具注册表
 
+<a id="mcp-info"></a>
+#### MCP info 服务
+
+- `agent/tool_catalog.py` 维护有序的模型契约与执行绑定，拒绝重复名称。原 `ToolRegistry` 提供本地与远端调用入口。生产 Agent 缺少回合授权时不提供工具，每轮只执行该轮展示过且仍然可用的工具。群校验、预算、委派及审计在 Host 执行。
+- `services/info/contracts.py` 是两端共享的定义。主实例默认把 `get_time`、`geocode`、`reverse_geocode`、`get_weather`、`search_poi`、`plan_route` 交给同一子进程。HSR 实例不启动该进程。时间使用相同时区，地图使用 Host 解析出的 `AMAP_API_KEY`，子进程不读取项目环境文件。
+- 在项目虚拟环境安装 `requirements.txt`。NoneBot 启动后 `agent/mcp_clients.py` 用当前解释器在 QQBot 目录执行 `python -m services.info.server`。使用官方 SDK 2.3.0 和 MCP 2026-07-28。仅用 stdio，标准输出专用于协议。客户端校验服务标识、完整分页、描述与参数，按 TTL 提前刷新，不自动接纳新名称。
+- 在 `config/tool_providers.json` 的 `info.tools` 中指定上述六项的非空子集即可分批切换。未选中项保留本地实现。默认并发 4、单次含排队超时 12 秒。配置与密钥变更后重启。配置非法时启动报错。全部回滚可设置 `QQBOT_MCP_INFO=off` 并重启。
+- 服务不可用时隐藏已绑定项，保持其余工具可用。断线后按 1 至 30 秒退避重连，不自动重复业务调用。关停时限时等待在途查询并释放子进程。审计新增 `provider` 和 `duration_ms`，远端参数与结果摘要省略。目录 `list_tools()` 仍包含不可用项，可用 `available(name)`、`provider_name(name)` 和 `tool_version(name)` 分别核对状态、路由与经验指纹。
+- 在 QQBot 目录执行 `python -m pytest -q test_mcp_contract.py test_mcp_info.py`。测试以真实 stdio 和模拟上游对照六项结果。调整公开契约时先审查名称、顺序、参数与权限差异，再更新 `test_mcp_contract.py` 的基线摘要。
+
 #### 类: `ToolRegistry`
 
 | 方法 | 说明 |
@@ -745,26 +755,28 @@ turn.py / 入口插件
 > 分发顺序（命中即 return）：反馈 → `/取消` → `/toggle` → `/兑换码` → `/角色详情` → `/羁绊详情` → `/邮件` → `/免责声明` → `/刷新角色数据` → `/功能` → `/更新日志` → `/人格切换` → `/好感度` → `/设好感` → `/剧情` → 会话族 → 形象族 → 找图族 → 元命令（`/clear`、`/status` 等）→ Agent。
 > 特例：`/帮助` 由会话族处理（渲染 HELP.md 卡片）；`/管理工作区` 与私聊 `/取消` 会落入 Agent。
 
-#### 已注册工具（51 个）
+#### 已注册工具（61 个）
 
-静态工具 36 个 = 公共 31（`_PUBLIC_TOOLS`）+ 会员 4（`_VIP_TOOLS`）+ 管理员 1（`_ADMIN_TOOLS`），注册于 `agent/turn.py`，权限集合在 `agent/permissions.py`：
+默认实例基础集合共 42 项，普通用户可用 37 项，会员增加 4 项，管理员再增加 1 项。实际暴露范围由回合策略决定。
 
 | 分组 | 工具 |
 |---|---|
 | 信息与通用 | `search_web`、`get_time`、`read_file`、`summarize_pdf`、`delete_workspace_file`、`get_user_info`、`recall_search_result`、`get_changelog`、`survey_status`（问卷任务只读快照） |
 | 地图天气 | `geocode`、`reverse_geocode`、`get_weather`、`search_poi`、`plan_route` |
-| 游戏 | `gacha_pull`、`play_gacha_animation`、`calculate_speed`、`compare_speed_probability`、`parse_battle_screenshots`、`character_detail`、`bond_detail`、`redeem_code` |
+| 游戏 | `gacha_pull`、`play_gacha_animation`、`calculate_speed`、`compare_speed_probability`、`parse_battle_screenshots`、`character_detail`、`bond_detail`、`redeem_code`、`list_characters`、`lookup_character_rating`、`search_character_effects`、`search_bond_effects` |
 | 文本 | `explain_code`、`translate_text` |
-| 图片获取 | `fetch_image`（用 HTTPS 图片直链或候选编号取图，自动审核并按批次投递）、`discover_images`（批准静态网页候选发现）、`find_image_source`（找图反查续查，默认从 allowed 中剔除、仅用户已同意反查的回合下发） |
-| 记忆编排 | `begin_task`、`finalize_subtask`、`recall_memory`、`story_search` |
+| 图片获取 | `search_images`、`fetch_image`（用 HTTPS 图片直链或候选编号取图，自动审核并按批次投递）、`discover_images`（批准静态网页候选发现）、`find_image_source`（找图反查续查，默认从 allowed 中剔除、仅用户已同意反查的回合下发） |
+| 记忆编排 | `begin_task`、`finalize_subtask`、`recall_memory`、`recall_conversation_event`、`story_search` |
 | 会员（vip） | `web_fetch`、`download_repo`、`get_system_load`、`execute_code` |
 | 管理员（admin） | `shell_exec` |
 
-动态工具 15 个（不在静态集合中，按场景经 `allowed_tools` 下发）：
+以下 19 项按场景加入，管理员也需满足对应场景条件。
 
 | 工具 | 下发场景 |
 |---|---|
-| `delegate_task`、`give_gift`、`create_image`、`send_voice`、`recall_asset`、`send_sticker` | 角色面（`SOCIAL_TOOLS` 8 个，另含公共集合里的 `fetch_image`/`discover_images`） |
+| `delegate_task`、`give_gift`、`create_image`、`send_voice`、`recall_asset`、`send_sticker` | 角色面另含公共集合中的 `search_images`、`fetch_image`、`discover_images`、`recall_conversation_event` |
+| `resolve_shared_card`、`group_growth_receipt` | 群内分享卡片与本人群养成回执 |
+| `group_growth_profile`、`group_growth_recruit` | 群主页和群币抽卡预览，分别受群功能和召唤方式限制 |
 | `create_character` | 仅在 `char_creation` 创作会话 |
 | `complete_scene` | 仅在 `bond_scene` 剧情会话 |
 | `end_continuous_mode` | 仅在连续对话窗口 |
@@ -772,8 +784,8 @@ turn.py / 入口插件
 | `lucima_manual`、`lucima_rewards`、`lucima_account`、`lucima_query`、`lucima_long` | Lucima 提案回合（`ProposalTurn` contextvar：私聊回合 / 群聊 direct 回合；委派任务面不下发；角色面仅 `lucima_manual`；`LUCIMA_INTERNAL_TOKEN` 未配置时全部不下发，§2.18） |
 
 > 📌 `story_search` 虽在 `_PUBLIC_TOOLS`，但 schema 会按人格白名单裁剪（非白名单人格看不到该工具）。
-> 注册位置：`agent/turn.py` 46 个（`_build_tool_registry()` 内 34 个含 `find_image_source` + 模块级 12 个：`survey_status` / `get_user_info` / `end_continuous_mode` / `begin_task` / `finalize_subtask` / `recall_search_result` / `recall_memory` / `story_search` / `group_media` / `send_sticker` / `fetch_image` / `discover_images`）+ `agent/lucima_tools.py::register_lucima_tools()` 5 个（在 `_build_tool_registry()` 开头调用）。
-> 角色可用静态数：admin 36 / vip 35 / regular 31；动态工具另按场景叠加。
+> `agent/turn.py` 构造 47 项（含 Lucima 5 项），模块末尾及中途追加 14 项。工具目录与当轮模型可见集合分别管理。
+> 群聊从独立候选集合出发，不能仅按角色基础集合推断实际权限。
 
 #### 配置看门狗（热重载）
 
@@ -1654,7 +1666,7 @@ bash test.sh
 6. **配置 `.env`**: 设置 `DRIVER=~fastapi`, `HOST=0.0.0.0`, `PORT=8081`, `ONEBOT_ACCESS_TOKEN`, `SUPERUSERS`, `SEARXNG_ENDPOINT`
 7. **启动 NoneBot**: `cd QQBot && nb run`
 8. **启动 Napcat**: `xvfb-run -a /path/to/qq --no-sandbox`
-9. **验证**: 发送 `@Roxy /status` 确认 51 个工具已注册、SearXNG 可连通（官方渠道另发一条观察 `[qq_official]` 日志）
+9. **验证**: 发送 `@Roxy /status` 确认 61 个工具已注册、SearXNG 可连通（官方渠道另发一条观察 `[qq_official]` 日志）
 10. **配置多模型 (可选)**: 编辑 `QQBot/config/models_settings.json` 填入各模型的 API 信息，参考 `models_settings_example.json` 格式；或在 WebUI 面板「配置热管理 → 模型」结构化编辑（保存前自动探测 API 可用性，保存后约 10 秒热生效，见 §11.6）
 11. **启动 Web 管理面板 (可选)**: `bash start_webui.sh`（绑定 `127.0.0.1:8090`，经 SSH 隧道访问）
 12. **Lucima 桥接 (可选)**: 按根目录 `LUCIMA.md` 部署——生成接口密钥与 Fernet 凭证密钥、配置桥接 env、`cd QQBot && python -m lucima_bridge`（127.0.0.1:8092），bot `.env` 设 `LUCIMA_INTERNAL_TOKEN` 后重启；nginx 只转发登录/手册白名单路径（§2.18）

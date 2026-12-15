@@ -44,6 +44,9 @@ def _parse_dotenv(path: Path) -> Dict[str, str]:
 
 def _get_api_key() -> str:
     """Read the Amap API key with multiple fallback strategies."""
+    # The stdio worker must never load other bot credentials from .env.
+    if os.environ.get("QQBOT_INFO_WORKER") == "1":
+        return os.environ.get(ENV_AMAP_KEY, "").strip()
     # 1. Parse .env file directly (most reliable — bypasses NoneBot config quirks)
     dotenv = _parse_dotenv(_ENV_FILE)
     key = dotenv.get(ENV_AMAP_KEY, "").strip()
@@ -114,5 +117,6 @@ async def _amap_get(
             return None, f"[地图] 响应超时 ({timeout}秒)"
         except httpx.HTTPStatusError as e:
             return None, f"[地图] HTTP 错误 ({e.response.status_code})"
-        except Exception as e:
-            return None, f"[地图] 请求异常: {e}"
+        except Exception:
+            # Transport exceptions can include a URL containing the API key.
+            return None, "[地图] 请求异常，请稍后重试。"

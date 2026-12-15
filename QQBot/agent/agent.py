@@ -1312,8 +1312,8 @@ class Agent:
                     f"[Permission] 工具 '{tool_name}' 超出当前用户权限范围，"
                     f"此调用已被系统拦截。如果你确实需要此功能，请联系管理员。"
                 )
-            elif invalid_arguments:
-                result_text = f"[Error] Invalid arguments for tool '{tool_name}': expected JSON object"
+            elif invalid_arguments or not self.tools.valid_arguments(tool_name, arguments):
+                result_text = f"[Error] Invalid arguments for tool '{tool_name}': check the input schema"
             elif self.tools.require_policy and not self.tools.available(tool_name):
                 result_text = f"[Error] 工具 '{tool_name}' 暂时不可用。"
             elif group_run is not None and group_run.reserve_reply and not group_run.reserve_reply():

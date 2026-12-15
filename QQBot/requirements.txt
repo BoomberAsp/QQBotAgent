@@ -25,6 +25,10 @@ numpy
 pydantic>=2.0.0
 python-dotenv
 
+# MCP stdio client + info service
+mcp==2.3.0
+jsonschema>=4.20.0
+
 # ── Image Processing ─────────────────────────────────────────────
 Pillow
 qrcode[pil]

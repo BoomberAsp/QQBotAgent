@@ -27,7 +27,7 @@ import socket
 import subprocess
 import tempfile
 import time
-from datetime import datetime
+from .time_tools import get_time as get_time
 from urllib.parse import quote, urljoin, urlparse
 
 # ── Workspace Configuration ────────────────────────────────────────
@@ -258,15 +258,6 @@ def _validate_repo_url(url: str) -> tuple[str | None, str | None]:
         pass
 
     return url, None
-
-
-# ── Time ─────────────────────────────────────────────────────────
-
-def get_time() -> str:
-    """Return the current date and time."""
-    now = datetime.now()
-    weekday = ['一', '二', '三', '四', '五', '六', '日'][now.weekday()]
-    return f"当前时间: {now.strftime('%Y年%m月%d日 %H:%M:%S')} (星期{weekday})"
 
 
 # ── Web Search (SearXNG JSON API) ────────────────────────────────

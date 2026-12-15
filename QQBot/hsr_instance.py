@@ -13,7 +13,7 @@ from instances import (
 
 # Some stores still build paths relative to their module's __file__. Give those
 # modules a real, fresh source tree on every launch, with stable private state.
-CODE_DIRS = ("adapters", "agent", "lib", "plugins", "tools")
+CODE_DIRS = ("adapters", "agent", "lib", "plugins", "tools", "services")
 SETTINGS = (
     "bond_settings.example.json", "gacha_data.json", "hsr_herta_perspective.json",
     "hsr_story_policy.json", "story_personas.json",
