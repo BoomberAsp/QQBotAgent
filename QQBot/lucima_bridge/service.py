@@ -298,7 +298,7 @@ class Worker:
         self.disconnect_web = None
 
     async def __call__(self, payload: dict, timeout: int, *, cancel=None, progress=None) -> dict:
-        if not self.game_lock or payload.get("action") == "resume":
+        if not self.game_lock or payload.get("action") in {"resume", "gear_match"}:
             return await self.execute(payload, timeout, cancel=cancel, progress=progress)
         with self.game_lock.open("ab") as lock:
             deadline = time.monotonic() + timeout
@@ -436,6 +436,7 @@ class Bridge:
         self.luck = LuckBoard(vault.db)
         self.long_tasks = LongTasks(vault.db, int(time.time()))
         self.worker = worker
+        self.gear_match_slots = asyncio.Semaphore(2)
         self.public_origin = public_origin
         self.secret_shop_quote = secret_shop_quote
         self.star_source_quote = star_source_quote

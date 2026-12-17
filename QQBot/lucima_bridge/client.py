@@ -27,7 +27,7 @@ def enabled() -> bool:
     return bool(os.environ.get("LUCIMA_INTERNAL_TOKEN"))
 
 
-async def request_lucima(actor: Actor, action: str, arg: str, *, propose=False) -> dict:
+async def request_lucima(actor: Actor, action: str, arg: str | dict, *, propose=False) -> dict:
     platform, bot, user, event, *group = actor
     payload = {"platform": platform, "bot": bot, "user": user, "event": event, "action": action, "arg": arg}
     if group:
@@ -37,7 +37,7 @@ async def request_lucima(actor: Actor, action: str, arg: str, *, propose=False) 
     prefix = "group-" if group else ""
     route = f"/internal/{prefix}{operation}"
     try:
-        timeout = httpx.Timeout(25, connect=4) if action == "login_notice" and not propose else 4
+        timeout = httpx.Timeout(25, connect=4) if action in {"login_notice", "gear_match"} and not propose else 4
         async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
             response = await client.post(
                 base_url + route,

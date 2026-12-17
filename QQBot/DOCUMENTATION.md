@@ -781,10 +781,10 @@ turn.py / 入口插件
 | `complete_scene` | 仅在 `bond_scene` 剧情会话 |
 | `end_continuous_mode` | 仅在连续对话窗口 |
 | `group_media` | 群聊（群已发布图片/表情包，受群图片开关与资源注册表约束） |
-| `lucima_manual`、`lucima_rewards`、`lucima_account`、`lucima_query`、`lucima_long` | Lucima 提案回合（`ProposalTurn` contextvar：私聊回合 / 群聊 direct 回合；委派任务面不下发；角色面仅 `lucima_manual`；`LUCIMA_INTERNAL_TOKEN` 未配置时全部不下发，§2.18） |
+| `lucima_manual`、`lucima_gear_match`、`lucima_rewards`、`lucima_account`、`lucima_query`、`lucima_long` | Lucima 提案回合（`ProposalTurn` contextvar：私聊回合 / 群聊 direct 回合；委派任务面不下发；角色面仅 `lucima_manual`；`LUCIMA_INTERNAL_TOKEN` 未配置时全部不下发，§2.18） |
 
 > 📌 `story_search` 虽在 `_PUBLIC_TOOLS`，但 schema 会按人格白名单裁剪（非白名单人格看不到该工具）。
-> `agent/turn.py` 构造 47 项（含 Lucima 5 项），模块末尾及中途追加 14 项。工具目录与当轮模型可见集合分别管理。
+> `agent/turn.py` 构造 48 项（含 Lucima 6 项），模块末尾及中途追加 14 项。工具目录与当轮模型可见集合分别管理。
 > 群聊从独立候选集合出发，不能仅按角色基础集合推断实际权限。
 
 #### 配置看门狗（热重载）
@@ -1015,9 +1015,10 @@ QQ 消息（双渠道）
   │                  LucimaTools 执行端 ←→ 游戏上游
   │
   └── 自然语言 ──→ agent/turn.py / group_runtime.py
-                       │  ProposalTurn contextvar 门控下发 5 个工具
+                       │  ProposalTurn contextvar 门控下发 6 个工具
                        ▼
-                 agent/lucima_tools.py（lucima_manual + 4 组提案工具）
+                 agent/lucima_tools.py（手册、装备匹配、4 组提案工具）
+                       ├── gear_match → /internal/(group-)command → 离线排名直接返回模型
                        │  propose=True → /internal/(group-)propose
                        ▼
                  待确认卡（OutKeyboard：确认执行 / 取消，5 分钟有效）
@@ -1050,8 +1051,11 @@ QQ 消息（双渠道）
 
 #### 智能体提案工具（`agent/lucima_tools.py`）
 
-- 5 个工具注册在 `_build_tool_registry()` 开头（`register_lucima_tools`），**不进任何权限集合**，由 `ProposalTurn` contextvar 门控：私聊 `run_agent_turn` 全程包裹 `lucima_private_turn`；群聊 `run_group_turn` 仅 `reason == "direct"`（@/回复机器人）且 `valid()` 复检通过时下发；`_delegate_depth > 0`（任务面委派）一律不下发；角色面（split social）只保留 `lucima_manual`。
+- 6 个工具注册在 `_build_tool_registry()` 开头（`register_lucima_tools`），**不进任何权限集合**，由 `ProposalTurn` contextvar 门控：私聊 `run_agent_turn` 全程包裹 `lucima_private_turn`；群聊 `run_group_turn` 仅 `reason == "direct"`（@/回复机器人）且 `valid()` 复检通过时下发；`_delegate_depth > 0`（任务面委派）一律不下发；角色面（split social）只保留 `lucima_manual`。
 - `lucima_manual`：按章节读公开手册回答用法问题，无需授权、不产生任务。
+- `lucima_gear_match` 从文字或已读截图提取单件装备，走带内部鉴权的 `gear_match`，无需游戏账号。独立子进程并发上限 2，不占游戏锁，不消耗本回合提案次数。返回全图鉴前五、主属性与套装评价和词条利用率。查已持有或换装仍用 `gear_fit` 短码提案。
+  - 示例参数 `{"level":85,"slot":"戒指","rarity":"史诗","set_name":"命中","enhance":15,"main":{"stat":"效果命中","value":60},"substats":[{"stat":"暴击率","value":17},{"stat":"攻击力%","value":7}],"sort":"综合"}`。
+  - 百分数按面板整数填。戒指、项链、鞋子必须提供主属性类型，固定主属性可省。缺少副属性时只计已知词条。综合含社区加权，适配和利用率不加权。
 - `lucima_rewards` / `lucima_account` / `lucima_query` / `lucima_long`：enum 限定操作集，`propose=True` 调桥接**只准备确认卡**；每回合最多一次提案（`turn.proposed`）；卡片绑定发起人/原会话/当前账号，5 分钟有效；自然语言「确认/继续/好」**不能批准执行**，提示词要求引导回原卡。
 - 群聊投递（`group_runtime.py`）：`GROUP_PROMPT` + `GROUP_PROPOSAL_PROMPT` 注入 system 消息；确认卡经群投递票据（`store.delivery` queued/sent/uncertain）发送，官方被动窗口 >270s 判过期；回合超时/异常但卡已生成时仍补投递；发送后只 commit「已发送璐茜玛待确认卡」摘要，**确认编号不回灌模型**。
 

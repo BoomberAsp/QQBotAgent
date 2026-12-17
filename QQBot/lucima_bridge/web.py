@@ -590,6 +590,20 @@ async def run_command(request: Request, *, group: bool):
     if isinstance(context, (JSONResponse, PlainTextResponse)):
         return context
     bridge, scope, action, arg, event = context
+    if action == "gear_match":
+        # This path never selects an account, opens a game session or creates a job.
+        fields = {"slot", "level", "rarity", "set_name", "enhance", "main", "substats", "sort"}
+        if not isinstance(arg, dict) or arg.keys() - fields or len(json.dumps(arg)) > 4096:
+            return answer("请只传入单件装备的面板参数。", 400)
+        if bridge.gear_match_slots.locked():
+            return answer("装备匹配正在忙，请稍后再试。")
+        async with bridge.gear_match_slots:
+            result = await bridge.worker({"action": "gear_match", "equipment": arg}, 20)
+        if result.get("status") == "ok" and isinstance(result.get("rows"), list):
+            return {k: result[k] for k in ("status", "message", "sort", "evaluated", "rows") if k in result}
+        if result.get("status") in {"invalid", "empty"} and isinstance(result.get("message"), str):
+            return answer(result["message"])
+        return answer("装备匹配暂不可用，请稍后再试。")
     if not isinstance(arg, str):
         return answer("命令无效。", 400)
     if action == "manual" and not arg:

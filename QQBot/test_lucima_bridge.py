@@ -57,6 +57,23 @@ class WebAuthorizationTests(unittest.TestCase):
     def post(self, path, body, origin=ORIGIN):
         return self.client.post(path, headers={"Origin": origin}, json=body)
 
+    def test_offline_match_uses_only_panel_and_does_not_load_binding(self):
+        panel = dict(level=85, slot="戒指", set_name="命中", rarity="史诗", main={"stat": "效果命中"})
+        self.worker.return_value = {"status": "ok", "rows": [{"角色": "纳克莎"}], "auth": AUTH}
+        with patch.object(app.state.bridge.accounts, "active", side_effect=AssertionError):
+            for group in (None, "room"):
+                result = self.command("gear_match", arg=panel, group=group)
+                self.assertEqual(result, {"status": "ok", "rows": [{"角色": "纳克莎"}]})
+                self.worker.assert_awaited_with({"action": "gear_match", "equipment": panel}, 20)
+        self.worker.reset_mock()
+        for arg in ("code", {**panel, "action": "login"}, {**panel, "auth": AUTH}, {"main": "a" * 5000}):
+            self.assertNotIn("rows", self.command("gear_match", arg=arg))
+        self.worker.assert_not_awaited()
+        self.worker.return_value = {"status": "invalid", "message": "请核实等级。"}
+        self.assertEqual(self.command("gear_match", arg=panel), {"message": "请核实等级。"})
+        self.worker.return_value = {"status": "timeout"}
+        self.assertIn("暂不可用", self.command("gear_match", arg=panel)["message"])
+
     def open_ticket(self, user="owner"):
         return self.claim_ticket(self.command("login", user=user)["login_url"])
 

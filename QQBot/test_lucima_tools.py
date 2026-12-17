@@ -13,6 +13,36 @@ class LucimaProposalToolsTests(unittest.IsolatedAsyncioTestCase):
         register_lucima_tools(self.registry)
         self.enterContext(patch.dict(os.environ, {"LUCIMA_INTERNAL_TOKEN": "test-only"}))
 
+    async def test_gear_match_returns_rows_without_proposing_or_sending(self):
+        view = InboundMessage(user_id="user", self_id="bot", message_id="request", platform="qq_official")
+        sender = AsyncMock()
+        gear = dict(slot="戒指", level=85, rarity="史诗", set_name="命中", main={"stat": "效果命中"},
+                    substats=[{"stat": "暴击率", "value": 17}])
+        name = "lucima_gear_match"
+        schema = self.registry.get_schema(name)["function"]["parameters"]
+        self.assertIn("暴击率", schema["properties"]["substats"]["items"]["properties"]["stat"]["enum"])
+        request = AsyncMock(return_value={"status": "ok", "rows": [{"角色": "欧贝恩丝", "流派": "高速控场"}]})
+        with patch("agent.lucima_tools.request_lucima", request):
+            await self.registry.execute(name, gear)
+            with lucima_private_turn(view, sender) as turn:
+                await self.registry.execute(name, {**gear, "auth": "forbidden"})
+                request.assert_not_awaited()
+                self.assertIn("高速控场", await self.registry.execute(name, gear))
+                request.assert_awaited_once_with(turn.actor, "gear_match", gear)
+                self.assertFalse(turn.proposed)
+            view.is_group, view.group_id = True, "room"
+            with lucima_group_turn(view, sender, valid=lambda: True) as turn:
+                self.assertIn(name, lucima_tool_names())
+                request.return_value = {"message": "请补充戒指主属性。"}
+                self.assertIn("请补充", await self.registry.execute(name, gear))
+                request.assert_awaited_with(turn.actor, "gear_match", gear)
+                self.assertFalse(turn.proposed or turn.card or turn.reply)
+            with lucima_group_turn(view, sender, valid=lambda: False):
+                await self.registry.execute(name, gear)
+            self.assertEqual(request.await_count, 2)
+        sender.send_keyboard.assert_not_awaited()
+        sender.send_text.assert_not_awaited()
+
     async def test_manual_reads_requested_topic_without_creating_a_proposal(self):
         view = InboundMessage(user_id="user", self_id="bot", message_id="request", platform="qq_official")
         sender = AsyncMock()

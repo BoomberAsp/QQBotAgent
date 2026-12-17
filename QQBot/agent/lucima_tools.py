@@ -1,6 +1,7 @@
-"""Expose public Lucima help and user-confirmed proposals to the model."""
+"""Expose Lucima help, offline equipment matching and user-confirmed proposals."""
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -30,6 +31,57 @@ class ProposalTurn:
 
 _turn: ContextVar[ProposalTurn | None] = ContextVar("lucima_proposal_turn", default=None)
 MANUAL_TOOL = "lucima_manual"
+GEAR_MATCH_TOOL = "lucima_gear_match"
+
+
+def _stat_schema(*, main=False):
+    return {
+        "type": "object",
+        "properties": {
+            "stat": {"type": "string", "enum": [
+                "攻击力", "攻击力%", "防御力", "防御力%", "生命值", "生命值%",
+                "速度", "暴击率", "暴击伤害", "效果命中", "效果抵抗",
+            ]},
+            "value": {"type": "integer", "minimum": 1, "description": "面板整数，17% 填 17，固定值和速度照填"},
+        },
+        "required": ["stat"] if main else ["stat", "value"],
+        "additionalProperties": False,
+    }
+
+
+GEAR_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["slot", "level", "rarity", "set_name"],
+    "properties": {
+        "slot": {"type": "string", "enum": ["武器", "头盔", "铠甲", "项链", "戒指", "鞋子"]},
+        "level": {"type": "integer", "description": "装备等级，如 85、78、75、70"},
+        "rarity": {"type": "string", "enum": ["高级", "稀有", "史诗", "传说"]},
+        "set_name": {"type": "string", "enum": [
+            "攻击", "防御", "暴击", "生命", "速度", "命中", "抗性", "吸血", "反击",
+            "暴伤", "免疫", "贯穿", "复仇", "创伤", "追击", "暴怒", "飞流",
+        ]},
+        "enhance": {"type": "integer", "minimum": 0, "maximum": 15},
+        "main": {**_stat_schema(main=True), "description": "戒指、项链、鞋子必填主属性类型，数值可省"},
+        "substats": {"type": "array", "maxItems": 4, "items": _stat_schema(),
+                     "description": "仅录入看清的当前副属性总值，区分固定值和百分比"},
+        "sort": {"type": "string", "enum": ["综合", "适配", "利用率"], "description": "默认综合，含社区加权"},
+    },
+}
+
+
+async def match_gear(**equipment) -> str:
+    turn = _turn.get()
+    if turn is None or GEAR_MATCH_TOOL not in lucima_tool_names():
+        return "请在私聊或群内 @ 机器人提供星陨装备面板。"
+    if equipment.keys() - GEAR_SCHEMA["properties"].keys():
+        return "只需传入单件装备属性和排序方式。"
+    result = await request_lucima(turn.actor, "gear_match", equipment)
+    if not turn.valid():
+        return "发起消息已失效，请用户重新请求。"
+    if result.get("status") == "ok" and result.get("rows"):
+        return json.dumps(result, ensure_ascii=False)
+    return result.get("message") or "装备匹配暂不可用，请稍后再试。"
+
 
 GROUP_PROMPT = (
     "璐茜玛（Lucima、璐西玛、露西玛）是星陨账号工具，支持扫码绑定、账号快照、星陨签到和其他游戏内奖励、装备筛选、"
@@ -47,7 +99,8 @@ GROUP_PROPOSAL_PROMPT = (
     "说「帮我用钻石刷秘密商店 90 次」才准备确认卡。"
     "商店方式或数量不明时先问，别默认付费。秘密商店免费即时最多一次；钻石报价由确认卡给出。"
     "有多个任务时请用户选一项。确实缺少关卡、队伍等参数时先追问，别编造 ID。"
-    "工具只准备操作确认卡。原发起人通过原卡按钮或 `/璐茜玛 执行 <卡片编号>` 确认提案。"
+    "装备面板或图片问适合谁时用 lucima_gear_match 直接给出全图鉴建议，无需短码或绑定。"
+    "账号操作工具只准备操作确认卡。原发起人通过原卡按钮或 `/璐茜玛 执行 <卡片编号>` 确认提案。"
     "登录提案获批会打开扫码入口，扫码后的网页核对仍使用网页提供的 8 位核对命令。"
     "若用户只说「确认」「继续」「好」且是在问操作确认卡，引导使用原卡。"
     "账号切换、添加账号可指导使用 /璐茜玛 大厅。"
@@ -78,7 +131,7 @@ TOOLS = {
         "encyclopedia 填角色名。stages 填 hunt 或 elf。equipment 可填套装名。"
         "draw_history 抽卡记录，空参数看摘要，填同步保存，或填 UP 角色 1，可换常规/神秘/银河和羁绊/明细。"
         "gear_list 列出本人装备短码，可填 85 命中 戒指 史诗 第1页。gear_fit 必须用用户给出的10位短码，"
-        "可追加综合、利用率、适配或换装，默认持有，非换装可追加全部。无短码时先用 gear_list。"
+        "可追加综合、利用率、适配或换装，默认持有，非换装可追加全部。查背包无短码时先用 gear_list。已给装备面板问适配时用 lucima_gear_match。"
         "群聊执行会在群内展示结果。"
         "account_view 填 summary、resources、heroes 1、items 1、teams 1、guild、weekly、guild_shop、shop_quote（商店刷新报价、剩余次数、下次免费时间）或 star_source（星源商店计数）。其他留空。",
     ),
@@ -136,7 +189,7 @@ def lucima_group_turn(view, sender, *, valid):
 
 def lucima_tool_names() -> set[str]:
     turn = _turn.get()
-    return {*TOOLS, MANUAL_TOOL} if turn and not _delegate_depth.get() and turn.valid() else set()
+    return {*TOOLS, MANUAL_TOOL, GEAR_MATCH_TOOL} if turn and not _delegate_depth.get() and turn.valid() else set()
 
 
 def read_manual(topic: str = "总览") -> str:
@@ -187,6 +240,13 @@ def register_lucima_tools(registry) -> None:
         {"type": "object", "properties": {
             "topic": {"type": "string", "enum": ["总览", *MANUAL_TOPICS]},
         }, "additionalProperties": False},
+    )
+    registry.register(
+        GEAR_MATCH_TOOL, match_gear,
+        "星陨计划单件装备适合谁。根据文字或能读到的截图直接传属性，返回全图鉴前五、流派与词条利用率。"
+        "无需短码、游戏账号或确认卡。必填项不清先问，别猜词条。攻击力% 7% 填 stat=攻击力%、value=7。"
+        "适配度不是胜率。说明关键收益和浪费。查本人已持有或换装提升才用 lucima_query 的 gear_fit。",
+        GEAR_SCHEMA,
     )
     for name, (operations, context, parameters) in TOOLS.items():
         registry.register(
