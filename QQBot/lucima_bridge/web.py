@@ -43,7 +43,7 @@ PERSONAL_QUERIES = {"draw_history", "gear_list", "gear_fit"}
 READ_TASKS = {"long_info", "account_view", "stages", "equipment"} | PERSONAL_QUERIES
 SHOP_ACTIONS = {"refresh_secret", "refresh_star_source"}
 ACCOUNT_VIEWS = {"summary", "resources", "heroes", "items", "teams", "guild", "weekly", "guild_shop",
-                 "abyss_sweep", "arena", "vote", "equip_event", "guild_aid", "guild_captain", "star_source", "shop_quote"}
+                 "abyss_sweep", "arena", "vote", "equip_event", "guild_aid", "guild_captain", "star_source", "secret_shelf", "shop_quote"}
 ACCOUNT_PAGE = re.compile(r"([a-z_]+)(?: ([1-9][0-9]{0,2})(?: ([^\x00-\x1f]{1,32}))?)?\Z")
 GUILD_ORDER = re.compile(r"([A-Za-z0-9_]{1,32}) ([1-9]|10) (29|30) ([1-9][0-9]{0,6})\Z")
 # QQ Official message IDs can exceed the limits for member and group IDs.
@@ -320,6 +320,9 @@ def operation_preview(action: str, arg: str) -> str | None:
         return "查询长任务可用的关卡、队伍或商品报价。"
     if action == "account_view" and (match := ACCOUNT_PAGE.fullmatch(arg)):
         kind, page, _ = match.groups()
+        if not page and kind in {"star_source", "secret_shelf", "equip_event"}:
+            source = {"star_source": "星源商店", "secret_shelf": "秘密商店", "equip_event": "装备活动"}[kind]
+            return f"读取{source}装备并展示全图鉴适配角色，不会刷新、购买或选择装备。"
         if kind in ACCOUNT_VIEWS and (not page or kind in {"heroes", "items", "teams"}):
             return "读取当前游戏账号的指定快照。"
         return None

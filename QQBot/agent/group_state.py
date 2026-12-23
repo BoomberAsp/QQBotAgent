@@ -228,7 +228,13 @@ class GroupStore:
                 raise Conflict(row['config_revision'])
             config={**json.loads(json.dumps(DEFAULTS)),**json.loads(row['config'])}
             memory=json.loads(row['memory'])
+            def judge_policy():
+                return config["status"], config["receive_all"], config["features"].get("judge", False)
+
+            previous = judge_policy()
             change(db,config,memory,row)
+            if previous != judge_policy():
+                config["judge_epoch"] = config.get("judge_epoch", 0) + 1
             db.execute("UPDATE groups SET config=?,memory=?,generation=generation+?,config_revision=config_revision+1 WHERE scope=?",(json.dumps(config,ensure_ascii=False),json.dumps(memory,ensure_ascii=False),int(invalidate),scope))
         return self.group(scope)
 
@@ -241,6 +247,7 @@ class GroupStore:
             db.execute('DELETE FROM turns WHERE scope=?',(scope,))
             db.execute('DELETE FROM notices WHERE scope=?',(scope,))
             config['persona_pending']=None
+            config["judge_epoch"] = config.get("judge_epoch", 0) + 1
             if clear:
                 memory.clear()
                 self.revoke_facts(db,scope)

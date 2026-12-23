@@ -133,7 +133,7 @@ TOOLS = {
         "gear_list 列出本人装备短码，可填 85 命中 戒指 史诗 第1页。gear_fit 必须用用户给出的10位短码，"
         "可追加综合、利用率、适配或换装，默认持有，非换装可追加全部。查背包无短码时先用 gear_list。已给装备面板问适配时用 lucima_gear_match。"
         "群聊执行会在群内展示结果。"
-        "account_view 填 summary、resources、heroes 1、items 1、teams 1、guild、weekly、guild_shop、shop_quote（商店刷新报价、剩余次数、下次免费时间）或 star_source（星源商店计数）。其他留空。",
+        "account_view 填 summary、resources、heroes 1、items 1、teams 1、guild、weekly、guild_shop、shop_quote（商店刷新报价、剩余次数、下次免费时间）、star_source（星源商店计数与装备适配）、secret_shelf（秘密商店未购装备适配）、equip_event（装备活动当前和候选适配）。只查适配不要发起刷新。其他留空。",
     ),
     "lucima_long": (
         LONG,

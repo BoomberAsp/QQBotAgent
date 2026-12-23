@@ -48,12 +48,19 @@ def _profile_paths(owner, scope, actor):
     return folder / "wall.png", folder / "render.json"
 
 
-def _read_version(meta):
+def _read_version(meta, info):
     try:
         data = json.loads(meta.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return -1
     if isinstance(data, dict) and data.get("style") == render.PROFILE_RENDER_STYLE:
+        labels = data.get("stats")
+        if labels is None:
+            # A cache without labels can only be used for an entirely hidden wall.
+            if any(info["visibility"].values()):
+                return -1
+        elif labels != info["stat_labels"]:
+            return -1
         version = data.get("version")
         if isinstance(version, int):
             return version
@@ -80,18 +87,19 @@ def _picture(store, owner, layout, *, scope=None, actor=None):
 
 
 def _refresh(store, scope, actor):
-    info = growth.profile(store, scope, actor)
-    if not info:
-        return
     owner = store.resolve(actor)["canonical"]
     path, meta = _profile_paths(owner, scope, actor)
     with locked(meta):
-        if path.is_file() and _read_version(meta) >= info["profile_version"]:
+        info = growth.profile(store, scope, actor)
+        if not info or path.is_file() and _read_version(meta, info) >= info["profile_version"]:
             return
         picture = _picture(store, owner, info["art_layout"], scope=scope, actor=actor)
         with render.profile_image(store.root, info, picture) as canvas:
+            # A crash between replacing the wall and writing its metadata must fail closed.
+            meta.unlink(missing_ok=True)
             render.save_png(canvas, path)
-        atomic_json(meta, {"version": info["profile_version"], "style": render.PROFILE_RENDER_STYLE})
+        atomic_json(meta, {"version": info["profile_version"], "style": render.PROFILE_RENDER_STYLE,
+                           "stats": info["stat_labels"]})
 
 
 def schedule(store, scope, actor):
@@ -102,7 +110,7 @@ def schedule(store, scope, actor):
     identifier = (str(store.path), scope, actor)
     path, meta = _profile_paths(owner, scope, actor)
     info = growth.profile(store, scope, actor)
-    if info is None or path.exists() and _read_version(meta) >= info["profile_version"]:
+    if info is None or path.exists() and _read_version(meta, info) >= info["profile_version"]:
         return None
     task = _jobs.get(identifier)
     if task and not task.done():
@@ -113,7 +121,7 @@ def schedule(store, scope, actor):
             for _ in range(3):
                 await asyncio.to_thread(_refresh, store, scope, actor)
                 latest = growth.profile(store, scope, actor)
-                if not latest or _read_version(meta) >= latest["profile_version"]:
+                if not latest or _read_version(meta, latest) >= latest["profile_version"]:
                     break
         except (OSError, ValueError):
             log.warning("Could not refresh QQ profile cache", exc_info=True)
@@ -158,19 +166,22 @@ async def send_profile(store, view, sender, target):
     slots = getattr(sender, "group_reply_slots", None)
     if (cache is not None and store.group(scope)["config"]["features"].get("image", True)
             and (not isinstance(slots, int) or slots >= 2)):
-        if task and (not cache.is_file() or _read_version(meta) < info["profile_cache_min"]):
+        if task and (not cache.is_file() or _read_version(meta, info) < info["profile_cache_min"]):
             try:
                 await asyncio.wait_for(asyncio.shield(task), timeout=4)
             except asyncio.TimeoutError:
                 pass  # The refresh continues for the next request.
         current = growth.profile(store, scope, target)
-        if (current and cache.is_file() and _read_version(meta) >= current["profile_cache_min"]
+        if (current and cache.is_file() and _read_version(meta, current) >= current["profile_cache_min"]
                 and await send_picture(sender, cache, "群主页")):
             await GroupReply("主页操作", rows=[actions], command_fallback=True).send(sender)
             return
+    info = growth.profile(store, scope, target)
+    if not info:
+        return
     layout = [growth.BADGES[badge][0] for badge in info["badges_layout"] if badge in growth.BADGES]
     await GroupReply(info["name"] or "群主页",
-                     [f"群币 {info['balance']}", f"展出徽章 {'、'.join(layout) or '暂无'}"],
+                     [f"群币 {info['balance']}", " · ".join(info["stat_labels"].values()), f"展出徽章 {'、'.join(layout) or '暂无'}"],
                      [actions], command_fallback=True).send(sender)
 
 
@@ -449,11 +460,15 @@ def scores(store, scope, category, persona):
 async def rank(store, view, sender, args):
     parts = args.split()
     category = parts[0] if parts else "累计"
+    if category in {"淫乱", "淫乱榜", "淫乱度"}:
+        from . import growth_judge
+        await growth_judge.rank(store, view, sender, " ".join(parts[1:]))
+        return
     if category in {"狗托", "狗托榜", "托", "托榜"}:
         await _luck_rank(store, view, sender, " ".join(parts[1:]))
         return
     if category not in RANKS:
-        raise ValueError("请选择 余额、累计、好感、收藏 或 好运")
+        raise ValueError("请选择 余额、累计、好感、收藏、好运、狗托 或 淫乱")
     page = int(parts[1]) if len(parts) > 1 else 1
     if page < 1:
         raise ValueError("页码至少为 1")

@@ -1,0 +1,155 @@
+"""Group-local aggregates and voluntary leaderboard for adult wordplay."""
+from dataclasses import dataclass
+from datetime import timedelta
+
+from lib.button_spec import Btn
+from . import group_growth as growth, growth_policy
+from .group_reply import GroupReply
+from .group_state import identity_for, scope_for
+
+MIN_SAMPLES = 30
+MIN_HITS = 3
+PERIODS = ("本周", "今日", "上周", "本月")
+
+
+@dataclass(frozen=True)
+class Stats:
+    samples: int
+    hits: int
+    points: float
+
+    @property
+    def score(self):
+        return 10 * self.points / (self.samples + 20)
+
+
+def interval(period, when=None):
+    today = growth_policy.day_at(when)
+    monday = today - timedelta(days=today.weekday())
+    bounds = {"今日": (today, today), "本周": (monday, today),
+              "上周": (monday - timedelta(days=7), monday - timedelta(days=1)),
+              "本月": (today.replace(day=1), today)}
+    if period not in bounds:
+        raise ValueError("可选周期为本周、今日、上周、本月。")
+    return tuple(map(str, bounds[period]))
+
+
+def personal(db, scope, actor, period="本周", when=None):
+    row = db.execute("""SELECT SUM(samples), SUM(hits), SUM(points) FROM growth_judge_days
+                        WHERE scope=? AND actor=? AND day BETWEEN ? AND ?""",
+                     (scope, actor, *interval(period, when))).fetchone()
+    return Stats(*(value or 0 for value in row))
+
+
+def leaderboard(db, scope, period, when=None):
+    rows = db.execute("""SELECT d.actor, m.name, m.avatar, SUM(samples) n, SUM(hits) h, SUM(points) s
+                        FROM growth_judge_days d JOIN growth_members m USING(scope,actor)
+                        WHERE d.scope=? AND m.judge_listed=1 AND day BETWEEN ? AND ?
+                        GROUP BY d.actor HAVING n>=? AND h>=?
+                        ORDER BY s/(n+20.0) DESC, h DESC, d.actor""",
+                      (scope, *interval(period, when), MIN_SAMPLES, MIN_HITS))
+    return [(actor, name or "群成员", avatar, Stats(n, h, s)) for actor, name, avatar, n, h, s in rows]
+
+
+def active(config, epoch=None):
+    return (config.get("status", "active") == "active" and config.get("features", {}).get("judge", False)
+            and (epoch is None or config.get("judge_epoch", 0) == epoch))
+
+
+def record(store, scope, epoch, results):
+    """One writer per group. The worker only passes successfully evaluated segments once."""
+    changed = set()
+    with store.db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if not active(growth._config(db, scope), epoch):
+            return changed
+        for actor, day, points in results:
+            db.execute("""INSERT INTO growth_judge_days VALUES (?,?,?,1,?,?)
+                          ON CONFLICT(scope,actor,day) DO UPDATE SET samples=samples+1,
+                          hits=hits+excluded.hits, points=points+excluded.points""",
+                       (scope, actor, day, int(points > 0), points))
+            if actor not in changed and growth.visibility(growth._member(db, scope, actor))["judge"]:
+                growth.touch(db, scope, actor)
+                changed.add(actor)
+        cutoff = growth_policy.day_at() - timedelta(days=30)
+        db.execute("DELETE FROM growth_judge_days WHERE day<?", (str(cutoff),))
+    return changed
+
+
+async def privacy(store, view, sender, args):
+    from . import growth_profiles
+    scope, actor = scope_for(view), identity_for(view)
+    keys = {name: key for key, name in growth.STAT_NAMES.items()}
+    parts = args.split()
+    if parts and (len(parts) != 2 or parts[0] not in keys or parts[1] not in ("显示", "隐藏")):
+        raise ValueError("用法 /主页隐私 淫乱度|好感经验|好感等级 显示|隐藏")
+    with store.db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        growth.observe_member(db, scope, actor, view.sender_name, view.sender_avatar)
+        if parts:
+            prefs = growth.update_visibility(db, scope, actor, {keys[parts[0]]: parts[1] == "显示"})
+        else:
+            prefs = growth.visibility(growth._member(db, scope, actor))
+    if parts:
+        growth_profiles.schedule(store, scope, actor)
+    await GroupReply("本群主页展示", [
+        " · ".join(name + (" 显示" if prefs[key] else " 隐藏") for name, key in keys.items()),
+        "隐藏或群功能关闭时显示 --。仅影响主页，榜单独立设置。",
+        "例如 /主页隐私 好感等级 显示",
+    ]).send(sender)
+
+
+async def rank(store, view, sender, args, *, personal_only=False):
+    from . import growth_profiles
+    scope, actor = scope_for(view), identity_for(view)
+    parts = args.split()
+    action = args.strip() if not personal_only and args.strip() in ("加入", "退出") else ""
+    if action:
+        parts = []
+    period = parts.pop(0) if parts and parts[0] in PERIODS else "本周"
+    if parts and personal_only:
+        raise ValueError("用法 /我的淫乱度 [本周|今日|上周|本月]")
+    if parts and (len(parts) != 1 or not parts[0].isdecimal()
+                  or len(parts[0]) > 5 or int(parts[0]) < 1):
+        raise ValueError("用法 /淫乱榜 [本周|今日|上周|本月] [页码] 或 /淫乱榜 加入|退出")
+    page = int(parts[0]) if parts else 1
+    with store.db() as db:
+        db.execute("BEGIN IMMEDIATE" if action else "BEGIN")
+        config = growth._config(db, scope)
+        enabled = active(config)
+        if not enabled and action != "退出":
+            raise ValueError("本群未开启淫乱榜。群管理员可用 /群功能 淫乱榜 开")
+        if action:
+            growth.observe_member(db, scope, actor, view.sender_name, view.sender_avatar)
+            db.execute("UPDATE growth_members SET judge_listed=? WHERE scope=? AND actor=?",
+                       (int(action == "加入"), scope, actor))
+        member = db.execute("SELECT judge_listed FROM growth_members WHERE scope=? AND actor=?",
+                            (scope, actor)).fetchone()
+        listed = bool(member and member[0])
+        if not action:
+            if personal_only:
+                own = personal(db, scope, actor, period)
+            else:
+                board = leaderboard(db, scope, period)
+    note = "只统计成人向玩梗。群功能开启时全员后台计分，退出仅隐藏榜单名次，主页展示独立。"
+    if action:
+        await GroupReply("已加入淫乱榜" if listed else "已退出淫乱榜", [note]).send(sender)
+        return
+    if personal_only:
+        await GroupReply(f"我的{period}淫乱度 · {own.score:.1f}",
+                         [f"已评 {own.samples} 段 · 命中 {own.hits} 段", note]).send(sender)
+        return
+    first = (page - 1) * 8
+    rows = [(i, name, avatar, f"{item.score:.1f}") for i, (_, name, avatar, item)
+            in enumerate(board[first:first+8], first+1)]
+    own_rank = next((i for i, row in enumerate(board, 1) if row[0] == actor), None)
+    status = f"你排名第 {own_rank} 位" if own_rank else ("已加入，暂未达标" if listed else "你未加入榜单")
+    switch = "退出" if listed else "加入"
+    buttons = [[Btn(p, f"/淫乱榜 {p}", reply=True) for p in PERIODS if p != period],
+               [Btn(f"{switch}榜单", f"/淫乱榜 {switch}", reply=True)]]
+    if page > 1:
+        buttons[1].append(Btn("上一页", f"/淫乱榜 {period} {page-1}", reply=True))
+    if first + 8 < len(board):
+        buttons[1].append(Btn("下一页", f"/淫乱榜 {period} {page+1}", reply=True))
+    message = f"{status} · 至少 {MIN_SAMPLES} 段有效发言且命中 {MIN_HITS} 段。\n{note}"
+    await growth_profiles._present_rank(store, sender, config, f"{period}淫乱榜 · {page} 页", rows, message, buttons)

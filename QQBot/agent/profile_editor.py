@@ -335,6 +335,13 @@ def _layout(info):
             "portrait": profiles._featured_art(info["art_layout"])}
 
 
+def set_visibility(store, current, changes):
+    with store.db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _recheck(db, current)
+        return growth.update_visibility(db, current.scope, current.actor, changes)
+
+
 def editor_state(store, current):
     info = growth.profile(store, current.scope, current.actor)
     with store.db() as db:
@@ -349,6 +356,7 @@ def editor_state(store, current):
         cards.append({"key": key, "name": card["name"], "kind": card["kind"], "slots": slots})
     cards.sort(key=lambda card: (card["kind"], card["name"]))
     return {"name": info["name"], "group": json.loads(current.scope)[-1][-6:],
+            "visibility": info["visibility"],
             "layout_version": info["layout_version"], "published": _layout(info),
             "draft": {"token": row["token"], "layout_version": row["layout_version"],
                       "layout": json.loads(row["draft"])} if row else None,

@@ -44,6 +44,19 @@
 
       <div class="controls">
         <section class="panel settings">
+          <div class="section-heading">
+            <h2>主页公开信息</h2>
+            <button id="save-visibility" class="quiet" type="button">保存显示设置</button>
+          </div>
+          <div class="stat-options">
+            <label><input id="show-judge" type="checkbox">本周淫乱度</label>
+            <label><input id="show-exp" type="checkbox">好感经验</label>
+            <label><input id="show-level" type="checkbox">好感等级</label>
+          </div>
+          <p class="hint">勾选的数值对全群可见。未勾选或群功能关闭时显示 --。单独保存，立即生效，不影响榜单或草稿。</p>
+          <p id="visibility-status" role="status"></p>
+        </section>
+        <section class="panel settings">
           <div class="section-heading"><h2>已获徽章</h2><button id="empty-badge" class="quiet" type="button">清空所选格</button></div>
           <div id="badge-picker" class="choices"></div>
         </section>

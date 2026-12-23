@@ -1595,6 +1595,9 @@ class SweepCommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_hourly_shop_and_price_commands(self):
         for text, action, arg in (("商店报价", "account_view", "shop_quote"),
+                                  ("查看秘密商店", "account_view", "secret_shelf"),
+                                  ("查看星源商店", "account_view", "star_source"),
+                                  ("查看装备活动", "account_view", "equip_event"),
                                   ("托管 刷新秘密商店 每小时 极速 目标=招募契约,神秘契约", "schedule_set",
                                    "refresh_secret 每小时 极速 目标=招募契约,神秘契约"),
                                   ("停止托管 刷新秘密商店", "schedule_stop", "refresh_secret")):

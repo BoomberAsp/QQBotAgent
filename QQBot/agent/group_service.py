@@ -39,7 +39,7 @@ class GroupService:
         if 'quiet' in patch and (not isinstance(patch['quiet'],str) or (patch['quiet'] and not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d',patch['quiet']))):raise ValueError('安静时段格式错误')
         if 'features' in patch:
             f=patch['features']
-            if not isinstance(f,dict) or set(f)-{'image','voice','gacha','wallet','bond'} or any(type(v) is not bool for v in f.values()):raise ValueError('功能开关无效')
+            if not isinstance(f,dict) or set(f)-{'image','voice','gacha','wallet','bond','judge'} or any(type(v) is not bool for v in f.values()):raise ValueError('功能开关无效')
         def apply(db,c,m,row):
             old=c['persona'];new=patch.get('persona',old)
             for k,v in patch.items():
@@ -123,7 +123,9 @@ class GroupService:
             else:
                 if timestamp<=c.get('platform_state_at',0):return
                 c['platform_state_at']=timestamp;c['platform_state_event']=event
-                if kind in ('added','removed'):c['status']='active' if kind=='added' else 'removed'
+                if kind in ('added','removed'):
+                    c['status']='active' if kind=='added' else 'removed'
+                    c['judge_epoch']=c.get('judge_epoch', 0)+1
                 c['active_enabled']=kind in ('added','receive')
                 c['notification_state']='on' if c['active_enabled'] else 'off'
                 invalid=True

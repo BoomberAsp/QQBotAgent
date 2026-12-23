@@ -155,6 +155,13 @@ def create_app(*, origin=None, store=None):
     async def editor_data(request: Request):
         return await call(editor.editor_state, await signed_in(request))
 
+    @app.put("/api/visibility")
+    async def visibility(request: Request):
+        current = await signed_in(request)
+        result = await call(editor.set_visibility, current, await json_body(request))
+        rebuild_profile(current)
+        return result
+
     @app.get("/api/badges/{key}")
     async def badge(request: Request, key: str):
         await signed_in(request)

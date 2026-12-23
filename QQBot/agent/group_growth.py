@@ -48,6 +48,11 @@ def init(db):
         xp_turns INTEGER NOT NULL DEFAULT 0, coin_checkin INTEGER NOT NULL DEFAULT 0,
         xp_checkin INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope, actor, day)
     );
+    CREATE TABLE IF NOT EXISTS growth_judge_days (
+        scope TEXT, actor TEXT, day TEXT, samples INTEGER NOT NULL,
+        hits INTEGER NOT NULL, points REAL NOT NULL, PRIMARY KEY(scope, actor, day)
+    );
+    CREATE INDEX IF NOT EXISTS growth_judge_day ON growth_judge_days(day);
     CREATE TABLE IF NOT EXISTS growth_bonds (
         scope TEXT, actor TEXT, persona TEXT, exp INTEGER NOT NULL,
         PRIMARY KEY(scope, actor, persona)
@@ -125,6 +130,10 @@ def init(db):
     growth_policy.init(db)
     db.execute("BEGIN IMMEDIATE")
     members = {row[1] for row in db.execute("PRAGMA table_info(growth_members)")}
+    if "judge_listed" not in members:
+        db.execute("ALTER TABLE growth_members ADD COLUMN judge_listed INTEGER NOT NULL DEFAULT 0")
+    if "stat_visibility" not in members:
+        db.execute("ALTER TABLE growth_members ADD COLUMN stat_visibility TEXT NOT NULL DEFAULT '{}'")
     if "layout_version" not in members:
         db.execute("ALTER TABLE growth_members ADD COLUMN layout_version INTEGER NOT NULL DEFAULT 0")
     if "profile_cache_min" not in members:
@@ -257,6 +266,9 @@ def reward(store, view, kind, *, when=None):
             points = db.execute("""INSERT INTO growth_bonds VALUES (?,?,?,?)
                           ON CONFLICT(scope,actor,persona) DO UPDATE SET exp=exp+excluded.exp RETURNING exp""",
                                 (*persona_key, exp)).fetchone()[0]
+            visible = visibility(_member(db, scope, actor))
+            if visible["exp"] or visible["level"]:
+                touch(db, scope, actor)
             level_up = next((title for threshold, title in reversed(LEVELS)
                              if points - exp < threshold <= points), "")
         if kind == "checkin":
@@ -267,12 +279,53 @@ def reward(store, view, kind, *, when=None):
         return {"coins": coins, "exp": exp, "balance": member["balance"], "turns": turns, "level_up": level_up}
 
 
+STAT_NAMES = {"judge": "淫乱度", "exp": "好感经验", "level": "好感等级"}
+
+
+def visibility(member):
+    saved = json.loads(member["stat_visibility"])
+    return {key: saved.get(key) is True for key in STAT_NAMES}
+
+
+def update_visibility(db, scope, actor, changes):
+    if (not isinstance(changes, dict) or not changes or changes.keys() - STAT_NAMES.keys()
+            or any(type(v) is not bool for v in changes.values())):
+        raise ValueError("请指定要显示或隐藏的主页指标。")
+    previous = visibility(_member(db, scope, actor))
+    updated = {**previous, **changes}
+    if updated != previous:
+        db.execute("""UPDATE growth_members SET stat_visibility=?, profile_version=profile_version+1,
+                      profile_cache_min=profile_version+1 WHERE scope=? AND actor=?""",
+                   (json.dumps(updated), scope, actor))
+    return updated
+
+
+def _stat_labels(db, scope, actor, prefs):
+    labels = dict.fromkeys(STAT_NAMES, "--")
+    if any(prefs.values()):
+        config = _config(db, scope)
+        flags = config.get("features", {})
+        if flags.get("bond") and (prefs["exp"] or prefs["level"]):
+            level, _, exp, _ = _relationship(db, scope, actor, config.get("persona", "assistant"))
+            if prefs["exp"]:
+                labels["exp"] = str(exp)
+            if prefs["level"]:
+                labels["level"] = str(level)
+        if flags.get("judge") and prefs["judge"]:
+            from .growth_judge import personal
+            labels["judge"] = f"{personal(db, scope, actor).score:.1f}"
+    return {key: ("本周" if key == "judge" else "") + name + " " + labels[key]
+            for key, name in STAT_NAMES.items()}
+
+
 def profile(store, scope, actor):
     with store.db() as db:
         row = db.execute("SELECT * FROM growth_members WHERE scope=? AND actor=?", (scope, actor)).fetchone()
         if row is None:
             return None
         data = dict(row)
+        data["visibility"] = visibility(row)
+        data["stat_labels"] = _stat_labels(db, scope, actor, data["visibility"])
         data["art_layout"] = json.loads(data["art_layout"])
         data["badges_layout"] = json.loads(data["badges_layout"])
         data["badges"] = {
@@ -284,8 +337,12 @@ def profile(store, scope, actor):
 
 def relationship(store, scope, actor, persona):
     with store.db() as db:
-        row = db.execute("SELECT exp FROM growth_bonds WHERE scope=? AND actor=? AND persona=?",
-                         (scope, actor, persona)).fetchone()
+        return _relationship(db, scope, actor, persona)
+
+
+def _relationship(db, scope, actor, persona):
+    row = db.execute("SELECT exp FROM growth_bonds WHERE scope=? AND actor=? AND persona=?",
+                     (scope, actor, persona)).fetchone()
     exp = row[0] if row else 0
     idx = max(i for i, (threshold, _) in enumerate(LEVELS) if exp >= threshold)
     following = LEVELS[idx + 1][0] if idx + 1 < len(LEVELS) else None

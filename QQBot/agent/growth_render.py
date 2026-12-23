@@ -18,7 +18,7 @@ PANEL = "#1C2840"
 RIM = "#485775"
 INK = "#F5F6FA"
 MUTED = "#B6C5DC"
-PROFILE_RENDER_STYLE = 3
+PROFILE_RENDER_STYLE = 4
 PROFILE_ART = Path(__file__).resolve().parents[1] / "config" / "profile_art"
 PROFILE_NAME_CARDS = {"default": PROFILE_ART / "namecards" / "default.webp"}
 METALS = {
@@ -152,7 +152,9 @@ def _profile_name_card(canvas, draw, root, profile):
     name = profile["name"] or "群成员"
     paste_avatar(canvas, root, profile["avatar"], name, (94, 79), 110)
     caption(draw, (235, 81), name, 53, 810)
-    caption(draw, (238, 154), "群主页", 27, 600, color="#D2C9B7")
+    for i, (key, name) in enumerate(growth.STAT_NAMES.items()):
+        label = profile.get("stat_labels", {}).get(key, name + " --")
+        caption(draw, (238 + 276 * i, 154), label, 25, 260, color="#E4D9C3")
     draw.rounded_rectangle((1080, 97, 1339, 171), radius=13, fill="#0F222B", outline="#715C43", width=1)
     caption(draw, (1318, 115), f"{profile['balance']} 群币", 36, 220, color="#F5D699", anchor="ra")
 

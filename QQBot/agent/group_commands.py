@@ -53,7 +53,10 @@ GROWTH_COMMANDS = (
  GroupCommand('/主页编辑','any','编辑徽章和展示立绘',('/编辑徽章墙',), requires_confirmation=True),
  GroupCommand('/主页授权','any','<网页配对码>，授权正在打开的浏览器', requires=('editor',), requires_confirmation=True),
  GroupCommand('/发布主页','any','<预览编号>'),
- GroupCommand('/群榜','any','[余额|累计|好感|收藏|好运|狗托] [页码]',('/排行榜',)),
+ GroupCommand('/群榜','any','[余额|累计|好感|收藏|好运|狗托|淫乱] [页码]',('/排行榜',)),
+ GroupCommand('/淫乱榜','any','[加入|退出|本周|今日|上周|本月] [页码]，只控制上榜', requires=('judge',)),
+ GroupCommand('/我的淫乱度','any','[周期]，在本群公开回复本人分数', requires=('judge',)),
+ GroupCommand('/主页隐私','any','[淫乱度|好感经验|好感等级 显示|隐藏]'),
  GroupCommand('/狗托榜','any','[加入|刷新|退出|页码] 星陨真实抽卡',('/托榜',)),
  GroupCommand('/收藏','any','[分类 页码 星级] 或 [藏品名称 立绘槽位]'),
  GroupCommand('/收藏编辑','any','<藏品名称> <槽位> <改名|封面|删除> [名称]'),
@@ -76,7 +79,7 @@ COMMANDS = (*IMAGE_JOB_COMMANDS, *GROWTH_COMMANDS,
  GroupCommand(MANUAL_COMMAND,'any','查看 Lucima 概览与完整版手册',MANUAL_ALIASES),
  GroupCommand('/群人格','admin','内置名|默认',('/toggle personality',)),
  GroupCommand('/群面板','group_or_bot','打开管理卡片',('/toggle',)),
- GroupCommand('/群功能',usage='gacha|image|voice|wallet|bond 开|关'),GroupCommand('/群参与',usage='仅召唤|跟随|自然'),
+ GroupCommand('/群功能',usage='gacha|image|voice|wallet|bond|淫乱榜 开|关'),GroupCommand('/群参与',usage='仅召唤|跟随|自然'),
  GroupCommand('/群接收',usage='开|关'),GroupCommand('/群安静',usage='22:00-08:00|关'),
  GroupCommand('/群卡片预览',usage='开|关，全量群自动附上原站和预览'),
  GroupCommand('/卡片','any','引用分享卡片并 @ 机器人，查看原站和预览'),
@@ -161,7 +164,7 @@ def command_prompt_parts(config, role, actor_role):
         "确认编号、金额和状态以实际预览、报价或回执为准，不能编造或代确认。"
         "不要把命令当成已调用的工具。只说明与问题相关的用法。",
         "本群功能 " + "、".join(label + ("开" if flags.get(key) else "关") for key, label in (
-            ("image", "图片"), ("wallet", "群币"), ("bond", "群好感"), ("gacha", "抽卡"), ("voice", "语音"))),
+            ("image", "图片"), ("wallet", "群币"), ("bond", "群好感"), ("judge", "淫乱榜"), ("gacha", "抽卡"), ("voice", "语音"))),
     ]
     for command in COMMANDS:
         if not command.agent_visible or not authorized(command.who, role, actor_role):
@@ -172,12 +175,33 @@ def command_prompt_parts(config, role, actor_role):
             continue
         target = lines if command.who == "any" else restricted
         target.append(command.description(for_agent=True))
+    if flags.get("judge"):
+        lines.append("淫乱度仅是本群成人向玩梗指数。全员后台统计，默认不上榜，退出只隐藏名次。"
+                     "主页指标默认隐藏，和榜单独立。不要推断成员性格或编造分数。")
     if not flags.get("wallet"):
         lines.append("群币未开启，不能进行群币抽卡或兑换。")
     if flags["editor"]:
         lines.append("发送 /主页编辑 可打开网页编辑器。")
     lines.append(growth_media.image_help_prompt(config, image_error))
     return "\n".join(lines), "\n".join(restricted)
+
+
+_FEATURES = {"image": "图片", "gacha": "抽卡", "voice": "语音",
+             "wallet": "群币", "bond": "群好感", "judge": "淫乱榜"}
+
+
+def _feature_enabled(config, key):
+    from .group_state import DEFAULTS
+    return config["features"].get(key, DEFAULTS["features"].get(key, False))
+
+
+def _judge_notice():
+    from .judge_model import api_key
+    notice = "本群收到的有效发言会分批交给百炼评估成人向玩梗。全员后台统计，默认不上榜。" \
+             "用 /淫乱榜 加入 或 退出 控制排名显示，/主页隐私 单独控制主页。"
+    if not api_key():
+        notice += "当前缺少百炼凭据，暂无法计分。"
+    return notice
 
 
 def status(config):
@@ -187,7 +211,9 @@ def status(config):
             '群主需在机器人设置中开启全量推送；本地开关无法代替。',
             '安静时段：'+(config['quiet'] or '未设置'),
             '卡片自动预览：'+('开启' if config['card_auto_preview'] else '关闭'),
-            '功能策略：'+ '、'.join(k+('开' if v else '关') for k,v in config['features'].items()),
+            '功能策略：'+ '、'.join(name+('开' if _feature_enabled(config, key) else '关')
+                                  for key, name in _FEATURES.items()),
+            *([_judge_notice()] if _feature_enabled(config, "judge") else []),
             '功能策略开启不代表尚未接入的工具已可用；私人会话与邮箱请私聊。']
 
 def operation_button(service,scope,actor,label,action,revision,callback=False):
@@ -198,11 +224,16 @@ def operation_button(service,scope,actor,label,action,revision,callback=False):
 def panel(service,scope,actor,role,state):
     from lib.button_spec import Btn
     rows=[];rev=state['config_revision'];c=state['config']
-    for key in ('image','gacha','voice','wallet','bond'):
-        rows.append([operation_button(service,scope,actor,key+'开',dict(kind='patch',patch={'features':{key:True}}),rev),operation_button(service,scope,actor,key+'关',dict(kind='patch',patch={'features':{key:False}}),rev)])
+    for key, name in _FEATURES.items():
+        enable = not _feature_enabled(c, key)
+        label = ("开启" if enable else "关闭") + name
+        action = dict(kind='patch', patch={'features': {key: enable}})
+        if not rows or len(rows[-1]) == 3:
+            rows.append([])
+        rows[-1].append(operation_button(service, scope, actor, label, action, rev))
     rows.append([Btn('参与模式','/群参与 ',enter=False,reply=True),Btn('接收开','/群接收 开',reply=True),Btn('接收关','/群接收 关',reply=True)])
     if role=='admin':rows.append([Btn('切换人格','/群人格 ',enter=False,reply=True),operation_button(service,scope,actor,'恢复默认',dict(kind='persona',patch={'persona':'默认','history':'keep'}),rev,True),operation_button(service,scope,actor,'关闭',dict(kind='close'),rev,True)])
-    return GroupReply('群管理面板',status(c)+['/群功能 image|gacha|voice|wallet|bond 开|关；/群参与 仅召唤|跟随|自然；/群接收 开|关', '/群安静 22:00-08:00|关；/群帮助 查看全部命令。']+([] if role=='admin' else ['人格修改需机器人管理员权限。']),rows)
+    return GroupReply('群管理面板',status(c)+['/群功能 image|gacha|voice|wallet|bond|淫乱榜 开|关；/群参与 仅召唤|跟随|自然；/群接收 开|关', '/群安静 22:00-08:00|关；/群帮助 查看全部命令。']+([] if role=='admin' else ['人格修改需机器人管理员权限。']),rows)
 
 def switch_reply(service,scope,actor,state):
     p=state['config'].get('persona_pending')
@@ -256,7 +287,8 @@ async def dispatch(view,sender,role,store):
     if not authorized(cmd.who,role,view.actor_role):
         await GroupReply('权限不足',['此操作需要机器人管理员权限。' if cmd.who=='admin' else '此操作需要群主、群管理员或机器人管理员权限。']).send(sender);return True
     if cmd.name in {'/群签到', '/群好感', '/抽卡记录', '/确认抽卡', '/抽卡预览',
-                     '/主页', '/主页确认', '/主页编辑', '/主页授权', '/发布主页', '/群榜', '/狗托榜', '/收藏', '/收藏编辑'}:
+                     '/主页', '/主页确认', '/主页编辑', '/主页授权', '/发布主页', '/群榜', '/狗托榜', '/收藏', '/收藏编辑',
+                     '/淫乱榜', '/我的淫乱度', '/主页隐私'}:
         from . import growth_commands
         try:
             await growth_commands.dispatch(view, sender, store, cmd.name, rest)
@@ -339,6 +371,7 @@ async def dispatch(view,sender,role,store):
             if rest == '养成':
                 lines = [c.description() for c in GROWTH_COMMANDS]
                 lines.extend(['/排行榜 同 /群榜', '/群功能 群币|群好感 开|关（群管理员）',
+                              '/群功能 淫乱榜 开|关（群管理员），开启后全员统计，默认不上榜。',
                               '看群友主页时发送 @机器人 /主页 @群成员。'])
                 reply = GroupReply('群聊养成命令', lines)
             else:
@@ -359,6 +392,8 @@ async def dispatch(view,sender,role,store):
         elif name=='/群操作':
             changed=service.consume(scope,actor,rest,effective)
             reply=switch_reply(service,scope,actor,changed) if changed['config'].get('persona_pending') else GroupReply('操作已完成')
+            if not _feature_enabled(state["config"], "judge") and _feature_enabled(changed["config"], "judge"):
+                reply.lines.append(_judge_notice())
         elif name=='/群人格':
             changed=service.patch(scope,{'persona':rest,'history':'keep'},actor,effective,rev,prompt=True)
             reply=switch_reply(service,scope,actor,changed)
@@ -374,7 +409,7 @@ async def dispatch(view,sender,role,store):
         else:
             if name=='/群功能':
                 feature, flag = rest.split()
-                feature = {'群币': 'wallet', '群好感': 'bond', '抽卡': 'gacha', '生图': 'image'}.get(feature, feature)
+                feature = {'群币': 'wallet', '群好感': 'bond', '抽卡': 'gacha', '生图': 'image', '淫乱榜': 'judge', '淫乱度': 'judge'}.get(feature, feature)
                 patch = {'features': {feature: onoff(flag)}}
             elif name=='/群参与':patch={'mode':{'仅召唤':'mention','跟随':'follow','自然':'natural'}[rest]}
             elif name=='/群接收':patch={'receive_all':onoff(rest)}
@@ -382,6 +417,8 @@ async def dispatch(view,sender,role,store):
             elif name=='/群主动贴图':patch={'proactive_stickers':onoff(rest)}
             elif name=='/群安静':patch={'quiet':'' if rest=='关' else rest}
             service.patch(scope,patch,actor,effective,rev)
+            if patch.get('features', {}).get('judge'):
+                reply.lines.append(_judge_notice())
     except (ValueError,KeyError,PermissionError,TypeError) as exc:
         reply=GroupReply('操作未完成',[str(exc) if isinstance(exc,(ValueError,PermissionError)) else '参数错误，请查看 /群帮助'])
     if alias:reply.lines.append('旧命令已更名：'+cmd.name+'；兼容期后将移除。')

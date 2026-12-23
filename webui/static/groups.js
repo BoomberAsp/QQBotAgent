@@ -1,5 +1,5 @@
 (()=>{const $=id=>document.getElementById(id);let selected=null,groups=[];
-const featureDefaults = {image: true, gacha: true, voice: true, wallet: false, bond: false};
+const featureDefaults = {image: true, gacha: true, voice: true, wallet: false, bond: false, judge: false};
 const featureKeys = Object.keys(featureDefaults);
 const featureEnabled = (config, key) => config.features?.[key] ?? featureDefaults[key];
 async function api(path,method='GET',body,rev){const headers={'X-Admin-Write':'1'};if(body!==undefined)headers['Content-Type']='application/json';if(rev!==undefined)headers['If-Match']=String(rev);const r=await fetch('/api/groups'+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});const data=await r.json();if(!r.ok)throw Error(r.status===409?'配置已被修改，请点击刷新，检查后重新提交。':typeof data.detail==='string'?data.detail:JSON.stringify(data.detail));return data;}

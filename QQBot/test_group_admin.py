@@ -100,6 +100,11 @@ def test_webui_group_growth_policy_routes(tmp_path, monkeypatch):
     caps = {"account_daily": 4, "concurrency": 5}
     assert client.put(global_path, headers=admin, json=caps).json()["values"] == caps
     assert client.get(path, headers=admin).json()["effective_member_daily"] == 2
+    assert 'id="judge"' in page.text
+    headers = {**admin, "If-Match": str(store.group(scope)["config_revision"])}
+    result = client.put(f"/api/groups/{groups.gid(scope)}/config", headers=headers, json={"features": {"judge": True}})
+    assert result.status_code == 200
+    assert store.group(scope)["config"]["features"]["judge"] is True
 
 
 if __name__=='__main__':unittest.main()

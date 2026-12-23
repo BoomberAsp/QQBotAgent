@@ -284,6 +284,13 @@ async def dispatch(view, sender, store, command, text):
         handle = profiles.publish(store, view, text)
         await receipts.send(store, handle, GroupReply("主页已发布", ["发送 /主页 查看"]), sender)
         return
+    elif command in ("/淫乱榜", "/我的淫乱度", "/主页隐私"):
+        from . import growth_judge
+        if command == "/主页隐私":
+            await growth_judge.privacy(store, view, sender, text)
+        else:
+            await growth_judge.rank(store, view, sender, text, personal_only=command == "/我的淫乱度")
+        return
     elif command in ("/群榜", "/狗托榜"):
         await profiles.rank(store, view, sender, "狗托 " + text if command == "/狗托榜" else text)
         return

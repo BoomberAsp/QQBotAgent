@@ -93,6 +93,26 @@ def test_link_requires_original_group_member_and_bound_browser(group):
         assert browser.get("/api/editor").status_code == 401
 
 
+def test_stat_visibility_is_bound_to_editor_and_independent_of_layout(group):
+    store, view, *_ = group
+    with TestClient(create_app(origin=ORIGIN, store=store), base_url=ORIGIN) as client:
+        assert client.put("/api/visibility", json={"judge": True}, headers=WRITE).status_code == 401
+        _, code = open_pair(client, store, view)
+        editor.confirm_pair(store, view, code)
+        before = client.get("/api/editor").json()
+        assert before["visibility"] == {"judge": False, "level": False, "exp": False}
+        for bad in ({"judge": 1}, {"actor": "other"}, {"judge_listed": True}, {}):
+            assert client.put("/api/visibility", json=bad, headers=WRITE).status_code == 400
+        assert client.put("/api/visibility", json={"exp": True}).status_code == 403
+        result = client.put("/api/visibility", json={"exp": True}, headers=WRITE)
+        assert result.json() == {"judge": False, "level": False, "exp": True}
+        after = client.get("/api/editor").json()
+        assert after == {**before, "visibility": result.json()}
+        assert "好感经验 --" == growth.profile(store, scope_for(view), identity_for(view))["stat_labels"]["exp"]
+        store.unlink(identity_for(view))
+        assert client.put("/api/visibility", json={"exp": False}, headers=WRITE).status_code == 401
+
+
 def test_reviewed_upload_only_applies_on_publish_and_can_be_revoked(group):
     store, view, owner, key, card = group
     scope, actor = scope_for(view), identity_for(view)

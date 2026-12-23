@@ -570,7 +570,8 @@ async def run_group_turn(view, sender=None):
     from . import group_growth as growth
     growth_features = config["features"]
     award = {}
-    if "wallet" in growth_features or "bond" in growth_features:
+    judge_input = growth_features.get("judge") and (config["receive_all"] or view.mentioned or view.reply_to_bot)
+    if "wallet" in growth_features or "bond" in growth_features or judge_input:
         from . import growth_profiles
         growth_profiles.observe(store, view)
         if (growth_features.get("wallet") or growth_features.get("bond")) and growth.qualifies(view, config["mode"]):
@@ -604,6 +605,9 @@ async def run_group_turn(view, sender=None):
                     return
             finally:
                 conversation_events.command_capture.reset(command_token)
+        if judge_input:
+            from . import group_judge
+            group_judge.observe(store, view, config)
         if getattr(view, "is_sticker", False):
             from .sticker_group import maybe_collect
             maybe_collect(view, store, initial)

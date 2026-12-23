@@ -331,6 +331,26 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         for name in ('_locks','_buffers','_follow','_jobs','_confirmations'):
             getattr(runtime,name).clear()
 
+    async def test_judge_before_reply_gate_and_after_command_and_delivery_filters(self):
+        from agent import group_judge
+        request = view(message="received")
+        request.mentioned = False
+        scope = scope_for(request)
+        self.store.configure(scope, receive_all=True, mode="mention", features={"judge": True})
+        with patch.object(group_judge, "observe") as observe, patch("agent.growth_profiles.schedule"):
+            await runtime.run_group_turn(request, self.sender)
+            await runtime.run_group_turn(request, self.sender)
+            command = view(message="command")
+            command.text = "/淫乱榜 加入"
+            await runtime.run_group_turn(command, self.sender)
+            self.assertIn("已加入", self.sender.send_group_text.await_args.args[0])
+            self.assertEqual(observe.call_count, 1)
+            self.assertFalse(self.calls)
+            self.store.configure(scope, features={"judge": False})
+            request.message_id = "disabled"
+            await runtime.run_group_turn(request, self.sender)
+            self.assertEqual(observe.call_count, 1)
+
     async def test_group_cache_greeting_and_followup_keep_reference_context(self):
         first = view(message="first")
         self.store.configure(scope_for(first), receive_all=True)

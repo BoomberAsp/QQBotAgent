@@ -368,8 +368,40 @@ $('gen-review').onclick = generationAction(async () => {
   await refreshUploads();
 });
 
+const statKeys = ['judge', 'exp', 'level'];
+
+function showVisibility() {
+  for (const key of statKeys) $('show-' + key).checked = model.visibility[key];
+}
+
+$('save-visibility').onclick = run(async () => {
+  const changes = {};
+  for (const key of statKeys) {
+    const value = $('show-' + key).checked;
+    if (value !== model.visibility[key]) changes[key] = value;
+  }
+  if (!Object.keys(changes).length) {
+    $('visibility-status').textContent = '显示设置没有变化。';
+    return;
+  }
+  const controls = [$('save-visibility'), ...statKeys.map(key => $('show-' + key))];
+  controls.forEach(node => { node.disabled = true; });
+  $('visibility-status').textContent = '正在保存…';
+  try {
+    model.visibility = await api('visibility', {method: 'PUT', body: changes});
+    showVisibility();
+    $('visibility-status').textContent = '显示设置已生效。';
+  } catch (error) {
+    $('visibility-status').textContent = error.message;
+  } finally {
+    controls.forEach(node => { node.disabled = false; });
+  }
+});
+
 async function loadEditor() {
   model = await api('editor');
+  showVisibility();
+  $('visibility-status').textContent = '';
   dirty = false;
   conflict = !!model.draft && model.draft.layout_version !== model.layout_version;
   layout = structuredClone(model.draft?.layout || model.published);
