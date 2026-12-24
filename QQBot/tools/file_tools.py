@@ -185,7 +185,7 @@ def _read_text_file(path: str, max_chars: int = 50000, offset: int = 0) -> str:
         return f"[ReadFile] 读取文本文件时出错: {e}"
 
 
-def _read_pdf_file(path: str) -> str:
+def _read_pdf_file(path: str, *, page_limit=None) -> str:
     """Extract text from a PDF file."""
     try:
         from PyPDF2 import PdfReader
@@ -198,6 +198,8 @@ def _read_pdf_file(path: str) -> str:
     try:
         reader = PdfReader(path)
         num_pages = len(reader.pages)
+        if page_limit and num_pages > page_limit:
+            return f"[ReadFile] PDF 超过 {page_limit} 页，请拆分后再试。"
         text_parts = []
         total_chars = 0
         max_chars = 8000

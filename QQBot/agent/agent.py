@@ -156,6 +156,8 @@ def _scoped_run(fn):
     async def wrapped(*args, **kwargs):
         from .cognitive_state import current_scope, current_generation
         scope_token = current_scope.set(current_scope.get())
+        from services.bridge import generation_valid
+        guard_token = generation_valid.set(None)
         generation_token = current_generation.set(None)
         from .experience_service import current_run
         experience_token = current_run.set(None)
@@ -172,6 +174,7 @@ def _scoped_run(fn):
             current_run.reset(experience_token)
             current_scope.reset(scope_token)
             current_generation.reset(generation_token)
+            generation_valid.reset(guard_token)
     return wrapped
 
 
@@ -420,6 +423,10 @@ class Agent:
         cognitive_generation = self.profiles.cognition.generation(user_id,cognitive_scope) if self.profiles and cognitive_scope else None
         from .cognitive_state import current_generation
         current_generation.set(cognitive_generation)
+        if cognitive_generation is not None:
+            from services.bridge import generation_valid
+            generation_valid.set(lambda: self.profiles.cognition.generation(
+                user_id, cognitive_scope) == cognitive_generation)
         if self.experience and persist and cognitive_scope:
             try:
                 from .experience_service import current_run

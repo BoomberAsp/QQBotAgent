@@ -261,7 +261,31 @@ async def battle_screenshot_tool(
             paths = list(group.battle_paths)
 
     if paths:
-        result = json.loads(await parse_battle_screenshots(paths, mode=mode, repair_paths=group is None))
+        from services.bridge import current_call
+        rpc = current_call.get()
+        if rpc:
+            import asyncio
+            from agent.context import _current_user_workspace
+            from services.resources import snapshot
+            from tools.battle_parser import _resolve_screenshot_path
+            from tools.builtin_tools import _validate_path
+            if not _current_user_workspace.get() or len(paths) > 2:
+                return _battle_error("请提供工作区内的一至两张截图。")
+            files = []
+            for path in paths:
+                safe, error = _validate_path(path, must_exist=False)
+                if not error and group is None:
+                    safe, _ = _resolve_screenshot_path(safe)
+                    safe, error = _validate_path(safe)
+                if error:
+                    return _battle_error("战报图片不可用。")
+                try:
+                    files.append(await asyncio.to_thread(snapshot, safe, _current_user_workspace.get()))
+                except (OSError, ValueError):
+                    return _battle_error("战报图片不可用或超过 20 MiB。")
+            result = json.loads(await rpc(files=files, mode=mode))
+        else:
+            result = json.loads(await parse_battle_screenshots(paths, mode=mode, repair_paths=group is None))
         if group is not None and not group.valid():
             return _battle_error("当前群聊测速请求已失效。")
         remember_battle(key, result, paths=paths if group is not None else None)

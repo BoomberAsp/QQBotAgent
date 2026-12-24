@@ -5,6 +5,7 @@ import logging
 import os
 import sys
 import time
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from services.info.contracts import BY_NAME
@@ -79,6 +80,7 @@ class StdioProvider:
             for name in self.names
         }
         self.slots = asyncio.Semaphore(limit)
+        self.resources = None
         self._client = None
         self._task = None
         self._stop = asyncio.Event()
@@ -99,6 +101,8 @@ class StdioProvider:
         if self._task is not None:
             return
         self.registry.bind(self, self.names)
+        if self.name in ("media", "document"):
+            self.resources = TemporaryDirectory(prefix="qqbot-" + self.name + "-")
         self._stop.clear()
         self._first.clear()
         self._task = asyncio.create_task(self._supervise(), name="mcp-" + self.name)
@@ -121,6 +125,9 @@ class StdioProvider:
         except asyncio.TimeoutError:
             log.warning(f"MCP {self.name} shutdown timed out")
         finally:
+            if self.resources:
+                self.resources.cleanup()
+                self.resources = None
             self.registry.unbind(self)
             self._task = None
 
@@ -129,7 +136,9 @@ class StdioProvider:
         while not self._stop.is_set():
             self._wake.clear()
             try:
-                async with self.factory(self.timeout) as client:
+                manager = (self.factory(self.timeout, root=self.resources.name) if self.resources
+                           else self.factory(self.timeout))
+                async with manager as client:
                     while not self._stop.is_set() and not self._wake.is_set():
                         try:
                             self._expires = await asyncio.wait_for(
@@ -173,10 +182,15 @@ class StdioProvider:
         from .mcp_adapters import dispatch, valid
         from lib.errors import ToolError
 
-        async def rpc(**payload):
+        async def rpc(*, files=None, **payload):
             if not valid():
                 raise ToolError("unavailable", "当前会话已失效。")
-            body = await self._request(name, payload)
+            if files is None:
+                body = await self._request(name, payload)
+            else:
+                from services.resources import grant
+                with grant(self.resources.name, name, files) as ticket:
+                    body = await self._request(name, dict(payload, ticket=ticket))
             if body.startswith("[Error]"):
                 raise ToolError("unavailable", body)
             if not valid():
@@ -192,6 +206,9 @@ class StdioProvider:
             async with self.slots:
                 if not self.ready or client is not self._client:
                     return "[Error] 查询服务已切换，请重新查询。"
+                from .mcp_adapters import valid
+                if not valid():
+                    return "[Error] 当前会话已失效。"
                 self._active += 1
                 self._idle.clear()
                 try:
@@ -227,16 +244,24 @@ class InfoProvider(StdioProvider):
 
 ENV_KEYS = {
     "ark": ("WIKI_CACHE_DIR",),
+    "document": ("WIKI_CACHE_DIR",),
+    "media": ("SEARXNG_ENDPOINT", "MEDIA_DOWNLOAD_PROXY", "PIXIV_PHPSESSID", "PIXIV_PREMIUM_SEARCH",
+              "SAUCENAO_API_KEY", "CHROME_BIN", "FIND_SOURCE_PROXY", "FIND_SOURCE_LENS",
+              "FIND_SOURCE_LENS_PROXY", "FIND_SOURCE_LENS_COOKIE", "FIND_SOURCE_SAUCENAO_PROXY",
+              "FIND_SOURCE_IQDB_PROXY", "FIND_SOURCE_ASCII2D_PROXY", "FIND_SOURCE_TRACEMOE_PROXY",
+              "FIND_SOURCE_X_PROFILE_PROXY", "FIND_SOURCE_X_POST_PROXY"),
     "web": ("SEARXNG_ENDPOINT", "WEB_FETCH_BROWSER", "WEB_FETCH_BROWSER_TIMEOUT"),
 }
 
 
-def domain_client(domain, timeout):
+def domain_client(domain, timeout, *, root=None):
     from mcp import Client, StdioServerParameters
 
     keys = ("TZ", "LANG", "SSL_CERT_FILE", "SSL_CERT_DIR", *ENV_KEYS[domain])
-    params = StdioServerParameters(command=sys.executable, cwd=ROOT,
-                                    env={k: os.environ[k] for k in keys if k in os.environ},
+    env = {k: os.environ[k] for k in keys if k in os.environ}
+    if root:
+        env["QQBOT_MCP_RESOURCES"] = root
+    params = StdioServerParameters(command=sys.executable, cwd=ROOT, env=env,
                                     args=["-m", "services.server", domain])
     return Client(params, read_timeout_seconds=timeout, cache=None, input_required_max_rounds=0)
 

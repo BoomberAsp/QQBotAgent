@@ -1162,7 +1162,7 @@ async def execute_code(code: str, timeout: int = 30) -> str:
 
 # ── PDF Summarization ────────────────────────────────────────────
 
-def summarize_pdf(file_path: str) -> str:
+def summarize_pdf(file_path: str, *, page_limit=None) -> str:
     """Extract and summarize text from a PDF file.
 
     The file must be within /data/workspace/.
@@ -1187,6 +1187,8 @@ def summarize_pdf(file_path: str) -> str:
 
         reader = PdfReader(safe_path)
         num_pages = len(reader.pages)
+        if page_limit and num_pages > page_limit:
+            return f"[PDF Error] PDF 超过 {page_limit} 页，请拆分后再试。"
         text_parts = []
         for i, page in enumerate(reader.pages):
             page_text = page.extract_text()

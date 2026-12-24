@@ -103,3 +103,34 @@ async def summarize_pdf(file_path: str) -> str:
         return "请选择本轮上传或引用的 PDF 文件。"
     result = await asyncio.to_thread(summarize_pdf_path, str(path))
     return "无法提取这份群 PDF 的文本，请检查文件格式后重试。" if result.startswith("[PDF Error]") else result
+
+
+async def remote_document(name, rpc, file_path, offset=0):
+    """Resolve group references before issuing an opaque, single-use snapshot."""
+    from services.resources import snapshot
+    from tools.builtin_tools import _validate_path
+
+    group, path = _tool_context(file_path, name)
+    if not group:
+        if not _current_user_workspace.get():
+            return _UNAVAILABLE
+        resolved, error = _validate_path(file_path)
+        if error:
+            return "[Error] 文件不存在或超出工作区。"
+        path = Path(resolved)
+    if path is None:
+        return _UNAVAILABLE
+    ext = path.suffix.lower()
+    if name == "summarize_pdf" and ext != ".pdf":
+        return "请选择本轮上传或引用的 PDF 文件。"
+    if group and ext not in _TEXT_EXTENSIONS and ext != ".pdf":
+        return "群聊文档读取支持文本文件和 PDF。"
+    try:
+        file = await asyncio.to_thread(snapshot, path, _current_user_workspace.get())
+    except (OSError, ValueError):
+        return "[Error] 无法读取文件或文件超过 20 MiB。"
+    options = {"offset": offset} if name == "read_file" else {}
+    result = await rpc(files=[file], **options)
+    if group and result.startswith(("[ReadFile]", "[PDF Error]")):
+        return "无法解析这份群附件，请检查文件格式后重试。"
+    return result

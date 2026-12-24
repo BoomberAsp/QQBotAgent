@@ -33,5 +33,23 @@
     ],
     "timeout_seconds": 90,
     "max_concurrency": 3
+  },
+  "document": {
+    "tools": [
+      "read_file",
+      "summarize_pdf",
+      "parse_battle_screenshots"
+    ],
+    "timeout_seconds": 150,
+    "max_concurrency": 2
+  },
+  "media": {
+    "tools": [
+      "search_images",
+      "discover_images",
+      "find_image_source"
+    ],
+    "timeout_seconds": 70,
+    "max_concurrency": 2
   }
 }

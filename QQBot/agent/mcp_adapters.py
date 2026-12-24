@@ -7,11 +7,19 @@ from services.bridge import current_call
 def valid():
     from .group_runtime import current_group_run
     group = current_group_run.get()
-    return group is None or group.valid()
+    from services.bridge import generation_valid
+    guard = generation_valid.get()
+    return group.valid() if group is not None else guard is None or guard()
 
 
 async def dispatch(name, args, local, rpc):
-    if name == "redeem_code":
+    if not valid():
+        return "[Error] 当前会话已失效。"
+    if name in {"read_file", "summarize_pdf"}:
+        from .group_documents import remote_document
+        return await remote_document(name, rpc, **args)
+    if name in {"redeem_code", "parse_battle_screenshots", "find_image_source",
+                "discover_images", "search_images"}:
         token = current_call.set(rpc)
         try:
             return await local(**args)

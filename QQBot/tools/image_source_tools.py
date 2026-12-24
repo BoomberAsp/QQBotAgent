@@ -216,14 +216,29 @@ async def _refine(query: SearchQuery, action: str, target_id: str) -> str:
 
     from lib.reverse_search.source_evidence import merge_sources, source_order
     from lib.reverse_search.source_verification import lookup_watermark, verify_source
+    from services.bridge import current_call
+    rpc = current_call.get()
+
+    async def lookup():
+        if not rpc:
+            return await lookup_watermark(handle)
+        from lib.reverse_search.engines import Candidate
+        return [Candidate(**row) for row in await rpc(action=action, target=handle, ticket="")]
+
+    async def verify():
+        if not rpc:
+            return await verify_source(source.url, query.image)
+        from lib.reverse_search.source_verification import Verification
+        return Verification(**await rpc(action=action, target=source.url, files=[("image.bin", query.image)]))
+
     try:
         if action == "lookup_watermark":
-            candidates = await asyncio.wait_for(lookup_watermark(handle), min(8.0, remaining))
+            candidates = await asyncio.wait_for(lookup(), min(8.0, remaining))
             query.result.sources = sorted(merge_sources(query.result.sources, candidates), key=source_order)
             status = f"水印搜索返回 {len(candidates)} 条待核实线索。"
         else:
             assert source is not None
-            checked = await asyncio.wait_for(verify_source(source.url, query.image), min(12.0, remaining))
+            checked = await asyncio.wait_for(verify(), min(12.0, remaining))
             source.verification = checked.status
             source.attribution = checked.attribution
             status = {

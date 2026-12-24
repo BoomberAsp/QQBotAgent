@@ -223,24 +223,8 @@ def download_error(error):
 
 
 def _image_search_results(query, *, report=None):
-    from urllib.parse import urlencode
-    from urllib.request import Request, urlopen
-
-    endpoint = os.environ.get("SEARXNG_ENDPOINT", "http://localhost:8082").rstrip("/")
-    params = urlencode({"q": query, "format": "json", "categories": "images",
-                        "language": "zh-CN", "safesearch": "0" if image_moderation.test_mode() else "2"})
-    request = Request(f"{endpoint}/search?{params}", headers={"Accept": "application/json"})
-    with urlopen(request, timeout=12) as response:
-        raw = response.read(2 * 1024 * 1024 + 1)
-        if len(raw) > 2 * 1024 * 1024:
-            raise ValueError("图片搜索响应超限")
-        data = json.loads(raw)
-        results = data.get("results", [])
-        unresponsive = len(data.get("unresponsive_engines") or ())
-        if report:
-            report("search_response", http_status=response.status, results=len(results),
-                   unresponsive_engines=unresponsive)
-    return results, unresponsive
+    from services.media import image_results
+    return image_results(query, image_moderation.test_mode(), report=report)
 
 
 async def search_images(query="", limit=4, site="", filters=None):
@@ -320,13 +304,25 @@ async def _search_images(query, limit, *, delivery_scope=None, site="", report=N
                 return _finish(report, "quota_or_scope", "图片搜索暂不可用，或已达到本会话的图片处理额度。")
             limit = max(1, min(int(limit), 6))
             pixiv_stats = {}
-            if pixiv_filters is None:
+            from services.bridge import current_call
+            rpc = current_call.get()
+            if pixiv_filters is None and rpc:
+                payload = await rpc(query=query, limit=limit, pixiv=None, test_mode=image_moderation.test_mode())
+                results, unresponsive = payload["results"], payload["missing"]
+                report("search_response", results=len(results), unresponsive_engines=unresponsive)
+            elif pixiv_filters is None:
                 results, unresponsive = await asyncio.to_thread(_image_search_results, query, report=report)
             else:
                 from lib.media_download import validate_url
 
                 validate_url("https://www.pixiv.net/", pages)
-                found = await pixiv_search.search(keyword, pixiv_filters, limit)
+                if rpc:
+                    payload = await rpc(query=keyword, limit=limit, pixiv=pixiv_filters.summary(), test_mode=False)
+                    if payload.get("restricted"):
+                        raise pixiv_search.RestrictedSearch(pixiv_search.RESTRICTED_EMPTY)
+                    found = pixiv_search.Results(**payload)
+                else:
+                    found = await pixiv_search.search(keyword, pixiv_filters, limit)
                 results, unresponsive = found.entries, 0
                 pixiv_stats = {"provider": "pixiv", "scanned": found.scanned,
                                "metadata_unavailable": found.metadata_unavailable,
@@ -454,37 +450,52 @@ async def _discover_images(url="", *, delivery_scope=None, site="", report=None)
         if not valid() or not ledger.attempt(scope):
             return _finish(report, "quota_or_scope", "图片处理额度已用完，或会话已失效。")
 
-        options = {"site": site} if site else {}
-        raw, mime, final = await read_source_page(url, pages, report=report, **options)
-        if site and not sources.permits(site, source=final):
-            return _finish(report, "out_of_site", f"来源页跳转到了 {site} 之外。")
-        if mime not in ("text/html", "application/xhtml+xml"):
-            return _finish(report, "not_html", "来源不是 HTML 页面。", mime=mime[:100], bytes=len(raw))
-        rejected = Counter()
-        seen = set()
+        from services.bridge import current_call
+        rpc = current_call.get()
+        if rpc:
+            payload = await rpc(url=url, site=site, pages=sorted(pages), images=sorted(images))
+            final = payload["final"]
+            if not eligible_url(final, pages) or (site and not sources.permits(site, source=final)):
+                return _finish(report, "out_of_site", "来源页跳转超出允许范围。")
+            if payload["mime"] not in ("text/html", "application/xhtml+xml"):
+                return _finish(report, "not_html", "来源不是 HTML 页面。")
+            urls = [image for image in payload["urls"][:6] if eligible_url(image, images)
+                    and not sources.is_source_page(image) and sources.permits(site, final, image)]
+            script_only, detected = payload["script_only"], payload["detected"]
+            stats = dict(bytes=payload["size"], detected=detected, usable=len(urls), script_only=script_only)
+        else:
+            options = {"site": site} if site else {}
+            raw, mime, final = await read_source_page(url, pages, report=report, **options)
+            if site and not sources.permits(site, source=final):
+                return _finish(report, "out_of_site", f"来源页跳转到了 {site} 之外。")
+            if mime not in ("text/html", "application/xhtml+xml"):
+                return _finish(report, "not_html", "来源不是 HTML 页面。", mime=mime[:100], bytes=len(raw))
+            rejected = Counter()
+            seen = set()
 
-        def accept(image):
-            if image in seen:
-                return False
-            seen.add(image)
-            return (not sources.is_source_page(image) and sources.permits(site, final, image)
-                    and bool(eligible_url(image, images, rejected)))
+            def accept(image):
+                if image in seen:
+                    return False
+                seen.add(image)
+                return (not sources.is_source_page(image) and sources.permits(site, final, image)
+                        and bool(eligible_url(image, images, rejected)))
 
-        parser = Candidates(final, allow_url=accept)
-        parser.feed(raw.decode("utf-8", errors="replace"))
-        stats = dict(bytes=len(raw), detected=len(seen), usable=len(parser.urls),
-                     rejected=dict(rejected), script_only=parser.script_only)
+            parser = Candidates(final, allow_url=accept)
+            parser.feed(raw.decode("utf-8", errors="replace"))
+            stats = dict(bytes=len(raw), detected=len(seen), usable=len(parser.urls),
+                         rejected=dict(rejected), script_only=parser.script_only)
+            urls, script_only, detected = parser.urls, parser.script_only, len(seen)
         if not valid():
             return _finish(report, "invalid_scope", "图片搜索会话已失效。", **stats)
-        if not parser.urls:
-            if seen:
+        if not urls:
+            if detected:
                 return _finish(report, "all_candidates_rejected", "找到了图片地址，但都未通过图片域名或 URL 校验。", **stats)
-            if parser.script_only:
+            if script_only:
                 return _finish(report, "script_only_page", "来源只返回脚本页。请换用搜索中的图片直链或候选编号。", **stats)
             return _finish(report, "no_static_images", "该页面没有可提取的静态图片地址。请换一个来源。", **stats)
         return _finish(report, "direct_candidates", json.dumps([
             {"candidate_id": ledger.candidate(scope, image), "url": image, "source_url": final, "kind": "image"}
-            for image in parser.urls
+            for image in urls
         ], ensure_ascii=False), **stats)
     except Exception as error:
         failure = download_error(error)

@@ -161,6 +161,30 @@ async def run(image_bytes: bytes, image_path: str | None = None,
         record_use(state, user_id, now, day)
         _store.save(state)
 
+    from services.bridge import current_call
+    rpc = current_call.get()
+    if rpc:
+        payload = await rpc(action="search", target="", files=[("image.bin", image_bytes)])
+        result = FindResult.from_payload(payload)
+        result.cached = False
+    else:
+        result = await query_engines(image_bytes)
+    errors = result.engine_errors
+
+    if result.accounts or result.work or result.sources:
+        partial = (errors or not (result.accounts or result.work)
+                   or result.lens_exact_status in {"unavailable", "budget", "captcha", "img_dead", "consent"})
+        ttl = PARTIAL_CACHE_TTL_S if partial else CACHE_TTL_S
+        async with _lock:
+            state = _store.load()
+            now, _ = now_and_day()
+            cache_put(state, digest, result.to_payload(), now, ttl=ttl)
+            prune(state, now)
+            _store.save(state)
+    return result
+
+
+async def query_engines(image_bytes: bytes) -> FindResult:
     from .lens import lens_enabled
 
     lens_active = lens_enabled()
@@ -202,17 +226,6 @@ async def run(image_bytes: bytes, image_path: str | None = None,
 
     logger.info("[找图] 完成 elapsed={:.2f}s engines={} errors={} exact={}",
                 result.elapsed_s, result.engine_status, result.engine_errors, result.lens_exact_status)
-
-    if result.accounts or result.work or result.sources:
-        partial = (errors or not (result.accounts or result.work)
-                   or result.lens_exact_status in {"unavailable", "budget", "captcha", "img_dead", "consent"})
-        ttl = PARTIAL_CACHE_TTL_S if partial else CACHE_TTL_S
-        async with _lock:
-            state = _store.load()
-            now, _ = now_and_day()
-            cache_put(state, digest, result.to_payload(), now, ttl=ttl)
-            prune(state, now)
-            _store.save(state)
     return result
 
 

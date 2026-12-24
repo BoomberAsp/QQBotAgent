@@ -2,7 +2,11 @@
 from .contracts import PUBLIC
 
 WEB = ("search_web", "web_fetch")
-DOMAINS = {"web": WEB, "ark": tuple(k for k in PUBLIC if k not in WEB)}
+DOMAINS = {
+    "web": WEB, "ark": tuple(k for k in PUBLIC if k not in WEB),
+    "document": ("read_file", "summarize_pdf", "parse_battle_screenshots"),
+    "media": ("search_images", "discover_images", "find_image_source"),
+}
 
 
 def schema(**properties):
@@ -14,7 +18,19 @@ def rows(limit):
     return {"type": "array", "maxItems": limit, "items": {"type": "object"}}
 
 
+STRING = {"type": "string"}
+HOSTS = {"type": "array", "items": STRING}
+TICKET = {"type": "string", "pattern": "^[0-9a-f]{48}$"}
+
 PRIVATE = {
+    "summarize_pdf": schema(ticket=TICKET),
+    "read_file": schema(ticket=TICKET, offset={"type": "integer"}),
+    "parse_battle_screenshots": schema(ticket=TICKET, mode={"type": "string", "enum": ["full", "light"]}),
+    "search_images": schema(query=STRING, limit={"type": "integer", "minimum": 1, "maximum": 6},
+                            pixiv={"type": ["object", "null"]}, test_mode={"type": "boolean"}),
+    "discover_images": schema(url=STRING, site=STRING, pages=HOSTS, images=HOSTS),
+    "find_image_source": schema(action={"type": "string", "enum": ["search", "verify_source", "lookup_watermark"]},
+                                target=STRING, ticket=STRING),
     "redeem_code": schema(
         scope=PUBLIC["redeem_code"][1]["properties"]["scope"],
         active=rows(30), recent_expired=rows(10), lt=rows(30),
@@ -25,6 +41,6 @@ PRIVATE = {
 
 
 def contracts(domain):
-    return {name: {"name": name, "description": PUBLIC[name][0],
-                   "parameters": PRIVATE.get(name, PUBLIC[name][1])}
+    return {name: {"name": name, "description": PUBLIC[name][0] if name in PUBLIC else "Host-authorized " + name,
+                   "parameters": PRIVATE[name] if name in PRIVATE else PUBLIC[name][1]}
             for name in DOMAINS[domain]}
