@@ -304,6 +304,10 @@ async def character_detail(character_name: str) -> str:
         character_name: Character name or alias (e.g. 「夏妮」「狼团长」「Shani」).
     """
     text, card_path = await character_detail_with_card(character_name)
+    return await deliver_card(text, card_path)
+
+
+async def deliver_card(text, card_path):
     if card_path:
         sent = await _send_card_image(card_path)
         if sent:

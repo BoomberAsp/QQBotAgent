@@ -215,6 +215,10 @@ async def bond_detail(bond_name: str) -> str:
         bond_name: Bond name or alias (e.g. 「驰骋的快感」「复活甲」).
     """
     text, card_path = await bond_detail_with_card(bond_name)
+    return await deliver_card(text, card_path)
+
+
+async def deliver_card(text, card_path):
     if card_path:
         sent = await _send_card_image(card_path)
         if sent:

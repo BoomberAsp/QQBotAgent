@@ -1,4 +1,4 @@
-"""P0: production order & OpenAI contracts frozen from multibot d53d9f0."""
+"""P0: production order & OpenAI contracts frozen from mcpv b44b55c."""
 import asyncio
 import hashlib
 import json
@@ -22,8 +22,8 @@ def test_production_snapshot(tmp_path, monkeypatch):
 
     schemas = registry.get_schemas()
     raw = json.dumps(schemas, ensure_ascii=False, separators=(",", ":")).encode()
-    assert len(schemas) == len(set(registry.list_tools())) == 61
-    assert hashlib.sha256(raw).hexdigest() == "0eb1c2f14d2d9c29f2d92b9cbeed75edd7ffbc6c1c206af7c7496ee9a6126720"
+    assert len(schemas) == len(set(registry.list_tools())) == 62
+    assert hashlib.sha256(raw).hexdigest() == "e927a62ae24dd6e0d5b9e66c20ac87520a4cc17861aa78900d53edac055e84bc"
     permissions = PermissionManager()
     for role, count in [(UserRole.REGULAR, 37), (UserRole.VIP, 41), (UserRole.ADMIN, 42)]:
         allowed = permissions.get_allowed_tools(role)

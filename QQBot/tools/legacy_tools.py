@@ -106,6 +106,11 @@ async def gacha_pull(pool_type: str, count: int = 1, up_character: str = None) -
     except Exception:  # noqa: BLE001
         pass
 
+    reserve_speed_buttons()
+    return "\n".join(lines)
+
+
+def reserve_speed_buttons():
     # buttons P1：结果页按钮预约——_send_response 的官方 md 路径一次性消费
     # （键盘只能骑 msg_type=2 代理回复），OneBot/split 路径忽略并清空。
     # data 用自然语言：点击=替用户打字，经 agent 循环天然复用本工具。
@@ -390,7 +395,6 @@ def summarize_speed(allies: list[dict], enemies: list[dict]) -> str:
         ]])
     except Exception:  # noqa: BLE001 — 按钮是增强，绝不影响测速结果
         pass
-    return "\n".join(lines)
 
 
 # ── Speed Probability Comparison ─────────────────────────────────
@@ -402,7 +406,7 @@ def compare_speed_probability(speed_1: int, speed_2: int) -> str:
         speed_1: First speed value.
         speed_2: Second speed value.
     """
-    from plugins.speed import compute_prob
+    from lib.speed_calculation import compute_prob
 
     smaller = min(speed_1, speed_2)
     bigger = max(speed_1, speed_2)

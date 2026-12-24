@@ -1,7 +1,37 @@
 {
   "info": {
-    "tools": ["get_time", "geocode", "reverse_geocode", "get_weather", "search_poi", "plan_route"],
+    "tools": [
+      "get_time",
+      "geocode",
+      "reverse_geocode",
+      "get_weather",
+      "search_poi",
+      "plan_route"
+    ],
     "timeout_seconds": 12,
     "max_concurrency": 4
+  },
+  "ark": {
+    "tools": [
+      "list_characters",
+      "search_character_effects",
+      "search_bond_effects",
+      "lookup_character_rating",
+      "character_detail",
+      "bond_detail",
+      "calculate_speed",
+      "compare_speed_probability",
+      "redeem_code"
+    ],
+    "timeout_seconds": 60,
+    "max_concurrency": 3
+  },
+  "web": {
+    "tools": [
+      "search_web",
+      "web_fetch"
+    ],
+    "timeout_seconds": 90,
+    "max_concurrency": 3
   }
 }

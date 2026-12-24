@@ -126,7 +126,8 @@ from tools.legacy_tools import (
 from tools.character_detail import character_detail, character_detail_with_card
 from tools.character_list import list_characters
 from tools.character_effects import search_bond_effects, search_character_effects
-from tools.character_rating import SCOPES as RATING_SCOPES, lookup_character_rating
+from tools.character_rating import lookup_character_rating
+from services.contracts import PUBLIC
 from tools.bond_detail import bond_detail, bond_detail_with_card
 from tools.speed_check import battle_screenshot_tool
 from tools.card_renderer import (
@@ -312,18 +313,7 @@ def _build_tool_registry() -> ToolRegistry:
 
     # Built-in tools
     registry.register(*CLOCK)
-    registry.register(
-        "search_web", search_web,
-        "搜索互联网获取信息（天气、新闻、百科等），通过SearXNG聚合多引擎结果",
-        {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "搜索关键词。支持中文和英文。查天气请包含'天气'+城市名"},
-                "num_results": {"type": "integer", "description": "返回结果数量，默认5条", "default": 5},
-            },
-            "required": ["query"],
-        },
-    )
+    registry.register("search_web", search_web, *PUBLIC["search_web"])
     registry.register(
         image_source_tools.TOOL_NAME, image_source_tools.find_image_source,
         "收到用户查找图片来源的意图后，直接反查当前上传或引用的单张图片，无须二次确认。"
@@ -337,17 +327,7 @@ def _build_tool_registry() -> ToolRegistry:
             },
         },
     )
-    registry.register(
-        "web_fetch", web_fetch,
-        "抓取指定网页URL的内容并提取纯文本。仅支持HTTPS。当搜索无结果或需要完整页面内容时使用。",
-        {
-            "type": "object",
-            "properties": {
-                "url": {"type": "string", "description": "要抓取的网页URL（必须是HTTPS链接）"},
-            },
-            "required": ["url"],
-        },
-    )
+    registry.register("web_fetch", web_fetch, *PUBLIC["web_fetch"])
     registry.register(
         "execute_code", execute_code,
         "执行Python代码并返回输出结果",
@@ -502,33 +482,8 @@ def _build_tool_registry() -> ToolRegistry:
             "required": ["star_level", "is_single"],
         },
     )
-    registry.register(
-        "calculate_speed", calculate_speed,
-        "根据战斗行动值数据计算敌方速度。输入可为「模版文本」或 parse_battle_screenshots 的返回结果。"
-        "当用户没有截图、或不愿上传截图时，引导用户按以下模版文本格式粘贴战斗数据：\n"
-        "我方\n角色名1 初始行动值 结束行动值 速度\n角色名2 初始行动值 结束行动值 速度\n"
-        "（至少一名我方角色需提供速度）\n"
-        "敌方\n敌方名1 初始行动值 结束行动值\n敌方名2 初始行动值 结束行动值\n"
-        "⚠️ 速度填0表示未知。示例：\n"
-        "我方\n兔子 0 100 220\n盖儿 3 56 0\n敌方\n金人司阍 0 88\n丰饶灵兽 0 77",
-        {
-            "type": "object",
-            "properties": {"battle_data": {"type": "string", "description": "战斗数据(含我方/敌方行动值)，模版文本或 parse_battle_screenshots 输出"}},
-            "required": ["battle_data"],
-        },
-    )
-    registry.register(
-        "compare_speed_probability", compare_speed_probability,
-        "计算两个速度值之间的乱速概率",
-        {
-            "type": "object",
-            "properties": {
-                "speed_1": {"type": "integer", "description": "速度值1"},
-                "speed_2": {"type": "integer", "description": "速度值2"},
-            },
-            "required": ["speed_1", "speed_2"],
-        },
-    )
+    registry.register("calculate_speed", calculate_speed, *PUBLIC["calculate_speed"])
+    registry.register("compare_speed_probability", compare_speed_probability, *PUBLIC["compare_speed_probability"])
     registry.register(
         "explain_code", explain_code_tool,
         "用中文详细解释一段代码的功能和原理",
@@ -550,126 +505,12 @@ def _build_tool_registry() -> ToolRegistry:
             "required": ["text"],
         },
     )
-    registry.register(
-        "list_characters", list_characters,
-        "筛选 Ark Re:Code 角色列表。回答哪些角色属于某属性或职业、最近上线、以及未上线角色时使用。"
-        "同字段多选为任一匹配，属性和职业同时匹配。"
-        "问最近上线时传 release_status=released；结果已排序，未上线同权置顶。"
-        "根据返回的 ID 查询单个角色详情。",
-        {
-            "type": "object",
-            "properties": {
-                "q": {"type": "string", "description": "按名称、别名或角色 ID 搜索"},
-                "element": {"type": "array", "items": {
-                    "type": "string", "enum": ["火", "水", "木", "光", "暗", "未知"],
-                }},
-                "job": {"type": "array", "items": {
-                    "type": "string", "enum": ["战士", "术士", "重装", "医疗", "狙击", "先锋", "未知"],
-                }},
-                "release_status": {"type": "string", "enum": ["unreleased", "released", "unknown"]},
-                "sort": {"type": "string", "enum": ["release_desc", "release_asc"], "default": "release_desc"},
-                "offset": {"type": "integer", "minimum": 0, "default": 0},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
-            },
-        },
-    )
-    effect_properties = {
-        "effect": {"type": "string", "enum": ["immunity", "hit_rate", "effect_hit", "status", "dispel",
-                                                      "action_gauge", "cooldown", "status_duration"],
-                   "description": "要查的效果；可只传 status"},
-        "operation": {"type": "string", "enum": ["auto", "grant", "increase", "decrease", "remove", "dispel", "any"]},
-        "target": {"type": "string", "enum": ["any", "self", "allies", "team", "enemy"], "description": "allies 包含能覆盖队友的单体或群体效果"},
-        "activation": {"type": "string", "enum": ["any", "constant", "conditional"]},
-        "status": {"type": "string", "description": "状态名称或内部 ID"},
-        "keywords": {"type": "array", "items": {"type": "string"},
-                     "description": "原文同一句都要包含的词或短语。可只传此项或与 any_keywords 组合。"},
-        "any_keywords": {"type": "array", "items": {"type": "string"},
-                         "description": "原文同一句至少包含其中一个词或短语，适合同义说法。"},
-        "polarity": {"type": "string", "enum": ["any", "positive", "negative", "unclassified"], "default": "any"},
-        "release_status": {"type": "string", "enum": ["released", "unreleased", "unknown", "all"], "default": "released"},
-        "offset": {"type": "integer", "minimum": 0, "default": 0},
-        "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8},
-    }
-    registry.register(
-        "search_character_effects", search_character_effects,
-        "按技能原文或结构化效果反查 Ark Re:Code 角色。未收录为独立效果的机制用原文关键词。"
-        "例如禁止反击用 keywords=[反击]、any_keywords=[无法,禁止,不会被,不能]。"
-        "原文模式可按角色和上线状态筛选，省略 effect/status 和其他结构化筛选。"
-        "用命中原句核对作用范围和条件，区分敌方无法反击与单次攻击不会被反击。"
-        "普通阵容建议只列已上线角色。查机制是否存在且已上线结果没有直接证据时，可用 release_status=all，注明上线状态。"
-        "状态索引没有结果时改查原文，避免将通用驱散当作专门限制。"
-        "已收录的技能、被动、觉醒和特殊 Buff 可用结构化参数。"
-        "问哪些角色能给队友上免疫，使用 effect=immunity,operation=grant,target=allies；"
-        "问自带命中率用 effect=hit_rate,target=self，效果命中用 effect=effect_hit。"
-        "具体正负状态用 effect=status,status=状态名或ID；施加用 grant，解除用 remove。"
-        "通用驱散正向状态或净化负向状态用 effect=dispel 和 polarity=positive 或 negative。"
-        "拉条/推条用 effect=action_gauge 加 increase/decrease；延长技能冷却用 effect=cooldown，"
-        "延长状态回合用 effect=status_duration，两项都传 increase。"
-        "按证据给出条件与来源。目标未知时说明；公式和条件型加成按原条件表述。",
-        {"type": "object", "properties": {**effect_properties,
-         "role": {"type": "string", "description": "可选，核对单个角色的名称、别名或 ID"}}},
-    )
-    registry.register(
-        "lookup_character_rating", lookup_character_rating,
-        "查询星陨角色的社区综合强度，用于比较、抽取养成和给已核对机制的配队或反制候选排序。"
-        "传角色全名、别名或 ID，可同时查多位。省略角色只能得到综合候选。"
-        "标明返回的来源和日期。当前只有综合评级，不能把它当作某玩法评级、克制证据或自动战斗表现。"
-        "未收录不能推断为低强度，别名歧义时核对角色。只问技能或剧情时不用。",
-        {"type": "object", "additionalProperties": False, "properties": {
-            "roles": {"type": "array", "minItems": 1, "maxItems": 12,
-                      "items": {"type": "string", "minLength": 1, "maxLength": 64},
-                      "description": "角色名、别名或 ID。省略时列出少量综合候选。"},
-            "scope": {"type": "string", "enum": list(RATING_SCOPES), "default": "overall",
-                      "description": "问题的玩法场景，用于提示综合评级与场景评级的区别。"},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 12, "default": 8,
-                      "description": "省略 roles 时最多返回多少候选。"},
-        }},
-    )
-    registry.register(
-        "search_bond_effects", search_bond_effects,
-        "按装备效果原文或结构化效果反查 Ark Re:Code 的神器／羁绊。"
-        "用 keywords 传同一句必含词，any_keywords 传同一句择一的近义词。"
-        "原文模式可按装备名称和上线状态筛选，省略结构化效果参数。"
-        "用原文核对触发条件和对象，状态索引没有结果时也可查原文。"
-        "免疫用 immunity；普通命中率用 hit_rate，效果命中用 effect_hit。"
-        "指定正负状态用 effect=status 加状态名称或 ID；施加用 grant，解除用 remove。"
-        "驱散敌方增益用 dispel,target=enemy,polarity=positive；净化我方减益用 dispel,polarity=negative。"
-        "拉条/推条用 action_gauge 加 increase/decrease；技能冷却用 cooldown，状态回合用 status_duration。"
-        "self 指装备者。注明触发条件、概率、随机选择和装备职业；带强化参数时按基础效果表述。"
-        "默认只查已确认上线的羁绊。若有结果因上线状态被过滤，回答时说明筛选范围。"
-        "查单个已知羁绊的图鉴详情用 bond_detail。",
-        {"type": "object", "properties": {**effect_properties,
-         "bond": {"type": "string", "description": "可选，核对单个羁绊的名称、别名或 ID"}}},
-    )
-    registry.register(
-        "character_detail", character_detail,
-        "查询 Ark Re:Code（星陨计划）的公开角色图鉴。用来查询单个角色的技能、倍率、属性、天赋和潜能。"
-        "只发角色名时，先结合上下文确认是在查询本游戏图鉴。剧情关系和世界观优先用本轮可用的 story_search。"
-        "用户问怎样拿技能卡时，告知私聊发送 /角色详情 角色名，群里 @ 机器人后发送同一命令，例如 /角色详情 夏妮。"
-        "技能包含在这张角色卡内。私聊要机器人直接发卡时调用本工具，以工具的发送回执为准。只有文字结果时，按实际结果回答并提供取卡命令。"
-        "群聊中本工具返回文字资料，需要图片时让用户发上述命令。群图片功能关闭时，命令返回文字。",
-        {
-            "type": "object",
-            "properties": {
-                "character_name": {"type": "string", "description": "角色名或别名"},
-            },
-            "required": ["character_name"],
-        },
-    )
-    registry.register(
-        "bond_detail", bond_detail,
-        "查询 Ark Re:Code 羁绊（Bond/神器）的详细资料（类别、星级、攻击/生命、羁绊技能、"
-        "获取方式、出售价格、经验值、上线时间）。"
-        "当用户只发送一个羁绊名/别名（如「驰骋的快感」「复活甲」「Pleasure of Exploration」）"
-        "而没有其他请求时，调用此工具返回该羁绊详情。",
-        {
-            "type": "object",
-            "properties": {
-                "bond_name": {"type": "string", "description": "羁绊名或别名"},
-            },
-            "required": ["bond_name"],
-        },
-    )
+    registry.register("list_characters", list_characters, *PUBLIC["list_characters"])
+    registry.register("search_character_effects", search_character_effects, *PUBLIC["search_character_effects"])
+    registry.register("lookup_character_rating", lookup_character_rating, *PUBLIC["lookup_character_rating"])
+    registry.register("search_bond_effects", search_bond_effects, *PUBLIC["search_bond_effects"])
+    registry.register("character_detail", character_detail, *PUBLIC["character_detail"])
+    registry.register("bond_detail", bond_detail, *PUBLIC["bond_detail"])
     registry.register(
         "parse_battle_screenshots", battle_screenshot_tool,
         "Ark Re:Code 截图测速。默认全量。私聊使用用户上传或引用的原始图片路径，群聊省略 paths，使用本轮绑定的本人截图。"
@@ -738,34 +579,16 @@ def _build_tool_registry() -> ToolRegistry:
         if scope == "long_term" and not lt:
             return "还没有收录长期有效的兑换码。"
 
-        lines = []
-        if scope in ("time_limited", "all"):
-            shown_active = active[:MAX_TOOL_CODES]
-            lines.append(f"【限时兑换码】当前有效 {len(active)} 条:")
-            for entry in shown_active:
-                line = f"  {entry.get('code', '')}"
-                if entry.get("content"):
-                    line += f" — 兑换内容: {entry['content']}"
-                if entry.get("valid"):
-                    line += f" (有效期至: {format_expiry_display(entry['valid'])})"
-                else:
-                    line += " (过期时间未知，尽快兑换)"
-                lines.append(line)
-            if len(active) > MAX_TOOL_CODES:
-                lines.append(f"  …另有 {len(active) - MAX_TOOL_CODES} 条未列出")
-            if recent_expired:
-                lines.append(f"  （另有 {len(recent_expired)} 条限时码已于 7 天内过期："
-                             + "、".join(e.get("code", "") for e in recent_expired[:10])
-                             + ("…" if len(recent_expired) > 10 else "") + "）")
-        if scope in ("long_term", "all"):
-            lines.append(f"【长期兑换码】无过期时间，共 {len(lt)} 条:")
-            for entry in lt[:MAX_TOOL_CODES]:
-                line = f"  {entry.get('code', '')}"
-                if entry.get("content"):
-                    line += f" — 兑换内容: {entry['content']}"
-                lines.append(line)
-            if len(lt) > MAX_TOOL_CODES:
-                lines.append(f"  …另有 {len(lt) - MAX_TOOL_CODES} 条未列出")
+        from services.bridge import current_call
+        from services.codes import format_codes
+        snapshot = dict(
+            scope=scope, counts=[len(active), len(recent_expired), len(lt)],
+            active=[{**item, "valid": format_expiry_display(item.get("valid"))}
+                    for item in active[:MAX_TOOL_CODES]],
+            recent_expired=recent_expired[:10], lt=lt[:MAX_TOOL_CODES],
+        )
+        rpc = current_call.get()
+        lines = await rpc(**snapshot) if rpc else format_codes(**snapshot)
 
         # Send each active time-limited code as a standalone message so users
         # can copy it directly. Skipped for long_term/all — those lists can be
@@ -792,25 +615,7 @@ def _build_tool_registry() -> ToolRegistry:
 
         return "\n".join(lines)
 
-    registry.register(
-        "redeem_code", _redeem_code_tool,
-        "查询游戏兑换码。默认返回当前有效的限时兑换码（含兑换内容与有效期）"
-        "及 7 天内刚过期的限时码；scope=long_term 返回长期有效（无过期时间）"
-        "的兑换码；scope=all 返回两类。当用户询问兑换码相关问题时使用此工具，"
-        "用户明确提到「长期兑换码」「永久码」时用 scope=long_term。",
-        {
-            "type": "object",
-            "properties": {
-                "scope": {
-                    "type": "string",
-                    "enum": ["time_limited", "long_term", "all"],
-                    "description": "time_limited=限时兑换码（默认）；long_term=长期兑换码；all=全部",
-                    "default": "time_limited",
-                },
-            },
-            "required": [],
-        },
-    )
+    registry.register("redeem_code", _redeem_code_tool, *PUBLIC["redeem_code"])
 
     # ── System Load ─────────────────────────────────────────────
     registry.register(

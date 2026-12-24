@@ -1,4 +1,4 @@
-"""Lifecycle and dispatch for the bot's approved, local MCP info worker."""
+"""Lifecycle and dispatch for the bot's approved, local MCP workers."""
 import asyncio
 import json
 import logging
@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from services.info.contracts import BY_NAME, validators
+from services.info.contracts import BY_NAME
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "config" / "tool_providers.json"
@@ -27,11 +27,11 @@ def info_client(timeout):
     return Client(params, read_timeout_seconds=timeout, cache=None, input_required_max_rounds=0)
 
 
-async def discover(client, expected):
+async def discover(client, expected, domain="info"):
     """Validate a complete private snapshot before replacing any binding."""
     if (client.protocol_version != "2026-07-28" or client.server_capabilities.tools is None
-            or not client.server_info or client.server_info.name != "qqbot-info"):
-        raise ValueError("Unexpected info server")
+            or not client.server_info or client.server_info.name != "qqbot-" + domain):
+        raise ValueError("Unexpected MCP server")
     found, cursors = set(), set()
     cursor = None
     expires = time.monotonic() + 300
@@ -48,7 +48,7 @@ async def discover(client, expected):
         cursor = page.next_cursor
         if cursor is None:
             if found != set(expected) or time.monotonic() >= expires:
-                raise ValueError("Incomplete or expired info catalog")
+                raise ValueError("Incomplete or expired MCP catalog")
             return expires
         if cursor in cursors:
             raise ValueError("Repeated tools/list cursor")
@@ -56,23 +56,28 @@ async def discover(client, expected):
     raise ValueError("Too many tools/list pages")
 
 
-class InfoProvider:
+class StdioProvider:
     """One owning task enters and exits the SDK's AnyIO context on the same task."""
-    name = "info"
 
-    def __init__(self, registry, config, *, factory=info_client):
+    def __init__(self, registry, config, domain, definitions, factory):
+        from jsonschema import Draft202012Validator
+        self.name = domain
         self.registry = registry
         self.factory = factory
         self.names = tuple(config["tools"])
         self.timeout = config["timeout_seconds"]
         limit = config["max_concurrency"]
-        if (not self.names or not set(self.names) <= BY_NAME.keys()
+        if (not self.names or not set(self.names) <= definitions.keys()
                 or len(self.names) != len(set(self.names))
                 or type(limit) is not int or not 1 <= limit <= 32
-                or type(self.timeout) not in (int, float) or not 0 < self.timeout <= 60):
-            raise ValueError("Invalid info provider settings")
-        self.contracts = {name: registry.get_schema(name)["function"] for name in BY_NAME}
-        self._validators = validators()
+                or type(self.timeout) not in (int, float) or not 0 < self.timeout <= 180):
+            raise ValueError("Invalid MCP provider settings")
+        self.contracts = definitions
+        self._validators = {
+            name: Draft202012Validator({**registry.get_schema(name)["function"]["parameters"],
+                                        "additionalProperties": False})
+            for name in self.names
+        }
         self.slots = asyncio.Semaphore(limit)
         self._client = None
         self._task = None
@@ -96,11 +101,11 @@ class InfoProvider:
         self.registry.bind(self, self.names)
         self._stop.clear()
         self._first.clear()
-        self._task = asyncio.create_task(self._supervise(), name="mcp-info")
+        self._task = asyncio.create_task(self._supervise(), name="mcp-" + self.name)
         try:
             await asyncio.wait_for(self._first.wait(), timeout=8)
         except asyncio.TimeoutError:
-            log.warning("MCP info startup pending, other providers remain available")
+            log.warning(f"MCP {self.name} startup pending, other providers remain available")
 
     async def stop(self):
         if self._task is None:
@@ -109,12 +114,12 @@ class InfoProvider:
         try:
             await asyncio.wait_for(self._idle.wait(), timeout=3)
         except asyncio.TimeoutError:
-            log.warning("MCP info draining timed out")
+            log.warning(f"MCP {self.name} draining timed out")
         self._wake.set()
         try:
             await asyncio.wait_for(self._task, timeout=5)
         except asyncio.TimeoutError:
-            log.warning("MCP info shutdown timed out")
+            log.warning(f"MCP {self.name} shutdown timed out")
         finally:
             self.registry.unbind(self)
             self._task = None
@@ -128,14 +133,14 @@ class InfoProvider:
                     while not self._stop.is_set() and not self._wake.is_set():
                         try:
                             self._expires = await asyncio.wait_for(
-                                discover(client, self.contracts), self.timeout)
+                                discover(client, self.contracts, self.name), self.timeout)
                         except Exception:
                             self._client = None
                             raise
                         self.version = f"stdio-v1/{client.server_info.version}"
                         self._client = client
                         if not self._first.is_set():
-                            log.info("MCP info ready, %d active routes", len(self.names))
+                            log.info(f"MCP {self.name} ready, %d active routes", len(self.names))
                         self._first.set()
                         delay = 1
                         try:
@@ -144,7 +149,7 @@ class InfoProvider:
                         except asyncio.TimeoutError:
                             continue
             except Exception as exc:
-                log.warning("MCP info unavailable (%s), retry in %ds", type(exc).__name__, delay)
+                log.warning(f"MCP {self.name} unavailable (%s), retry in %ds", type(exc).__name__, delay)
             finally:
                 self._client = None
                 self._first.set()
@@ -162,6 +167,25 @@ class InfoProvider:
             return "[Error] 查询服务暂时不可用。"
         if not self.valid_arguments(name, arguments):
             return f"[Error] Invalid arguments for tool '{name}'"
+        if self.name == "info":
+            return await self._request(name, arguments)
+
+        from .mcp_adapters import dispatch, valid
+        from lib.errors import ToolError
+
+        async def rpc(**payload):
+            if not valid():
+                raise ToolError("unavailable", "当前会话已失效。")
+            body = await self._request(name, payload)
+            if body.startswith("[Error]"):
+                raise ToolError("unavailable", body)
+            if not valid():
+                raise ToolError("unavailable", "当前会话已失效。")
+            return json.loads(body)
+
+        return await dispatch(name, arguments, self.registry._tools[name]["function"], rpc)
+
+    async def _request(self, name, arguments):
         client = self._client
 
         async def invoke():
@@ -177,7 +201,7 @@ class InfoProvider:
                     if not self._active:
                         self._idle.set()
                 if (reply.result_type != "complete" or len(reply.content) != 1
-                        or reply.content[0].type != "text" or len(reply.content[0].text) > 32768):
+                        or reply.content[0].type != "text" or len(reply.content[0].text) > (32768 if self.name == "info" else 524288)):
                     return "[Error] 查询服务返回了不支持的结果。"
                 text = reply.content[0].text
                 if reply.is_error and not text.startswith("[Error]"):
@@ -191,15 +215,59 @@ class InfoProvider:
         except Exception as exc:
             if client is self._client:
                 self._wake.set()
-            log.warning("MCP info call failed (%s)", type(exc).__name__)
+            log.warning(f"MCP {self.name} call failed (%s)", type(exc).__name__)
             return "[Error] 查询服务暂时不可用。"
 
 
+class InfoProvider(StdioProvider):
+    def __init__(self, registry, config, *, factory=info_client):
+        super().__init__(registry, config, "info",
+                         {name: registry.get_schema(name)["function"] for name in BY_NAME}, factory)
+
+
+ENV_KEYS = {
+    "ark": ("WIKI_CACHE_DIR",),
+    "web": ("SEARXNG_ENDPOINT", "WEB_FETCH_BROWSER", "WEB_FETCH_BROWSER_TIMEOUT"),
+}
+
+
+def domain_client(domain, timeout):
+    from mcp import Client, StdioServerParameters
+
+    keys = ("TZ", "LANG", "SSL_CERT_FILE", "SSL_CERT_DIR", *ENV_KEYS[domain])
+    params = StdioServerParameters(command=sys.executable, cwd=ROOT,
+                                    env={k: os.environ[k] for k in keys if k in os.environ},
+                                    args=["-m", "services.server", domain])
+    return Client(params, read_timeout_seconds=timeout, cache=None, input_required_max_rounds=0)
+
+
 def install(driver, registry):
-    if os.getenv("QQBOT_INSTANCE") == "hsr" or os.getenv(
-            "QQBOT_MCP_INFO", "on").strip().lower() in {"off", "0", "no", "false"}:
+    from functools import partial
+    from services.domains import contracts
+
+    if os.getenv("QQBOT_INSTANCE") == "hsr":
         return
     config = json.loads(CONFIG.read_text(encoding="utf-8"))
-    provider = InfoProvider(registry, config["info"])
-    driver.on_startup(provider.start)
-    driver.on_shutdown(provider.stop)
+    providers = []
+    for domain, settings in config.items():
+        if os.getenv("QQBOT_MCP_" + domain.upper(), "on").strip().lower() in {"off", "0", "no", "false"}:
+            continue
+        if domain == "info":
+            providers.append(InfoProvider(registry, settings))
+        else:
+            definitions = contracts(domain)
+            if not any(name in registry for name in definitions):
+                continue
+            providers.append(StdioProvider(registry, settings, domain, definitions,
+                                           partial(domain_client, domain)))
+
+    async def start():
+        await asyncio.gather(*(p.start() for p in providers))
+
+    async def stop():
+        await asyncio.gather(*(p.stop() for p in providers))
+
+    if providers:
+        driver.on_startup(start)
+        driver.on_shutdown(stop)
+    return providers

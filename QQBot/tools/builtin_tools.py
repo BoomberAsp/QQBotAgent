@@ -17,6 +17,7 @@ Security constraints are defined in agent/config/WORKSPACE.md.
 """
 
 import asyncio
+from contextvars import ContextVar
 import glob
 import ipaddress
 import os
@@ -137,6 +138,10 @@ def _notify_file_created(abs_path: str) -> None:
         cb(abs_path)
 
 
+# Worker captures the archive payload. Only the calling Host persists it.
+archive_capture = ContextVar("archive_capture", default=None)
+
+
 def _archive_tool_result(tool: str, query: str, content: str, raw=None) -> str:
     """Archive a full search_web/web_fetch result for later recall.
 
@@ -149,6 +154,10 @@ def _archive_tool_result(tool: str, query: str, content: str, raw=None) -> str:
     The footer rides the append-only tool message, so the id stays visible
     in conversation context without touching the cached system prompt.
     """
+    captured = archive_capture.get()
+    if captured is not None:
+        captured.append(raw)
+        return ""
     try:
         from agent.context import _current_user_id
     except ImportError:

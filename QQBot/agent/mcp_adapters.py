@@ -1,0 +1,47 @@
+"""All context-sensitive steps run on the caller's task, outside the RPC timeout."""
+from pathlib import Path
+
+from services.bridge import current_call
+
+
+def valid():
+    from .group_runtime import current_group_run
+    group = current_group_run.get()
+    return group is None or group.valid()
+
+
+async def dispatch(name, args, local, rpc):
+    if name == "redeem_code":
+        token = current_call.set(rpc)
+        try:
+            return await local(**args)
+        finally:
+            current_call.reset(token)
+
+    if name == "web_fetch":
+        from .context import _current_group_id
+        from .group_runtime import current_group_run
+        args = dict(args, group=bool(_current_group_id.get() or current_group_run.get()))
+    data = await rpc(**args)
+    if name in {"web_fetch", "search_web"}:
+        from tools.builtin_tools import _archive_tool_result
+        text = data["text"]
+        if data["archive"]:
+            text += _archive_tool_result(name, args.get("url") or args.get("query"), text, data["raw"])
+        return text
+    if name in {"character_detail", "bond_detail"}:
+        from tools import character_detail, bond_detail
+        from tools.card_renderer import _CARD_DIR, _BOND_CARD_DIR
+        module, folder = ((character_detail, _CARD_DIR) if name == "character_detail"
+                          else (bond_detail, _BOND_CARD_DIR))
+        text, filename = data
+        if filename and Path(filename).name == filename:
+            path = Path(folder) / filename
+            if (path.suffix.lower() in {".png", ".jpg", ".webp"} and path.is_file()
+                    and not path.is_symlink() and path.stat().st_size <= 12 * 1024 * 1024):
+                return await module.deliver_card(text, str(path))
+        return text
+    if name == "calculate_speed" and data.startswith("敌方估速"):
+        from tools.legacy_tools import reserve_speed_buttons
+        reserve_speed_buttons()
+    return data

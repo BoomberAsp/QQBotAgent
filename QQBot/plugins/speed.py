@@ -47,14 +47,7 @@ def parse_speed_data(input: str):
         return None, None, inputs[1]
 
 
-def compute_prob(smaller: int, bigger: int):
-    rate = float(bigger)/float(smaller)
-    if rate > (20/19):
-        return "0"
-    else:
-        prob = (1/2) * (20 - 19 * rate) * (20 - 19 * rate) / rate
-        return f"{prob * 100}%"
-
+from lib.speed_calculation import compute_prob  # re-export
 
 # @speed_compare.handle()
 # async def handle_first_receive(...):

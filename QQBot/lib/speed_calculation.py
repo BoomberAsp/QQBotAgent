@@ -110,3 +110,12 @@ def compute_speed_results(allies, enemies):
                 warning = True
 
     return results, None, warning
+
+
+def compute_prob(smaller: int, bigger: int):
+    rate = float(bigger)/float(smaller)
+    if rate > (20/19):
+        return "0"
+    else:
+        prob = (1/2) * (20 - 19 * rate) * (20 - 19 * rate) / rate
+        return f"{prob * 100}%"
