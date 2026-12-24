@@ -20,7 +20,14 @@ def registry(tmp_path, monkeypatch):
     return copy(_tool_registry)
 
 
-def test_ark_web(registry):
+def test_ark_web(registry, monkeypatch, tmp_path):
+    import json
+    monkeypatch.delenv("GAMEDATA_DIR", raising=False)
+    game = tmp_path / "users" / "gamedata"
+    game.mkdir(parents=True, exist_ok=True)
+    (game / "artifacts.json").write_text(json.dumps({"artifacts": {
+        "A001": {"names": {"zh_hans": "测试羁绊"}, "effect": {"zh_hans": "获得增益。"}}
+    }}))
     from tools.legacy_tools import compare_speed_probability
 
     async def run():
@@ -29,6 +36,14 @@ def test_ark_web(registry):
         try:
             await asyncio.gather(ark.start(), web.start())
             assert ark.ready and web.ready
+            for name, query in (("list_characters", {"limit": 1}),
+                                ("lookup_character_rating", {"limit": 1}),
+                                ("search_character_effects", {"keywords": ["增益"]}),
+                                ("search_bond_effects", {"keywords": ["增益"], "release_status": "all"})):
+                expected = await registry.local_handler(name)(**query)
+                if name == "search_bond_effects":
+                    assert json.loads(expected)["matched"] == 1
+                assert await registry.execute(name, query) == expected
             args = dict(speed_1=210, speed_2=211)
             assert await registry.execute("compare_speed_probability", args) == compare_speed_probability(**args)
             assert "Invalid arguments" in await registry.execute("search_web", {"query": "hi", "group": False})
@@ -155,4 +170,119 @@ def test_media_network_fixture(monkeypatch):
         assert result["urls"] == ["https://img.example.org/cat.png"]
         result = await media.execute("discover_images", dict(args, images=["img.example.org"]))
         assert result["urls"] == []
+    asyncio.run(run())
+
+
+def test_lazy_start_and_policy(registry, monkeypatch):
+    from agent.tool_selection import prepare
+    from agent.permissions import PermissionManager, UserRole
+    from agent.group_runtime import allowed_group_tools
+    import json
+
+    async def run():
+        driver = Mock()
+        providers = {p.name: p for p in install(driver, registry)}
+        allowed = PermissionManager().get_allowed_tools(UserRole.REGULAR)
+        baseline = registry.get_schemas_for(allowed)
+        assert registry.schema_bytes(allowed) == len(json.dumps(
+            baseline, ensure_ascii=False, separators=(",", ":")).encode())
+        await driver.on_startup.call_args.args[0]()
+        try:
+            assert providers["info"].ready
+            assert all(p._task is None for k, p in providers.items() if k != "info")
+            audit = Mock()
+            monkeypatch.setenv("QQBOT_TOOL_SELECTION", "on")
+            first = await prepare(registry, allowed, "深圳天气怎么样", None, None, audit)
+            assert "get_weather" in first and "search_web" not in first
+            assert audit.call_args.args[1]["visible_bytes"] < registry.schema_bytes(allowed)
+            assert providers["web"]._task is None
+            group = allowed_group_tools(allowed)
+
+            async def select(policy):
+                return await prepare(registry, policy, "联网查新闻", None, None, audit)
+            private, public = await asyncio.gather(select(allowed), select(group))
+            assert "web_fetch" in public and "web_fetch" not in private
+            assert providers["web"].ready and providers["document"]._task is None
+            assert await prepare(registry, set(), "天气", None, None, audit) == set()
+            monkeypatch.setenv("QQBOT_TOOL_SELECTION", "shadow")
+            shadow = await select(allowed)
+            assert registry.get_schemas_for(shadow) == baseline
+            assert all(p.ready for p in providers.values())
+            assert sum(len(p.names) for p in providers.values()) == 23
+        finally:
+            await driver.on_shutdown.call_args.args[0]()
+        assert all(p._task is None and p.resources is None for p in providers.values())
+        assert registry.get_schemas_for(allowed) == baseline
+    asyncio.run(run())
+
+
+def test_selection_examples(registry):
+    from agent.tool_selection import select
+    from agent.permissions import PermissionManager, UserRole
+    allowed = PermissionManager().get_allowed_tools(UserRole.REGULAR)
+    examples = {
+        "广州天气": {"get_weather"},
+        "现在几点了": {"get_time"},
+        "角色图鉴": {"character_detail", "list_characters"},
+        "查乱速概率": {"compare_speed_probability"},
+        "读附件 PDF": {"summarize_pdf", "read_file"},
+        "找一张猫图": {"search_images", "discover_images", "fetch_image"},
+        "查询最新兑换码": {"redeem_code"},
+        "帮忙联网查一下新闻": {"search_web"},
+    }
+    for text, expected in examples.items():
+        selected = select(allowed, text)
+        assert expected <= selected < allowed, (text, expected - allowed)
+        names = [s["function"]["name"] for s in registry.get_schemas_for(selected)]
+        assert names == [n for n in registry.list_tools() if n in selected]
+    for text in ("还有吗", "然后呢", "查天气，顺便写代码"):
+        assert select(allowed, text) == allowed
+    assert select({"find_image_source"}, "图片来源") == {"find_image_source"}
+
+
+def test_web_capture_and_one_archive(monkeypatch):
+    import io
+    from services import web
+    from agent.mcp_adapters import dispatch
+    from tools import builtin_tools
+
+    async def run():
+        raw = b'{"results":[{"title":"fixture","url":"https://example.org"}]}'
+        monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: io.BytesIO(raw))
+        payload = await web.execute("search_web", {"query": "fixture"})
+        assert payload["archive"] and payload["raw"][0]["title"] == "fixture"
+        archive = Mock(return_value="footer")
+        monkeypatch.setattr(builtin_tools, "_archive_tool_result", archive)
+        result = await dispatch("search_web", {"query": "fixture"}, None, AsyncMock(return_value=payload))
+        assert result.endswith("footer")
+        archive.assert_called_once_with("search_web", "fixture", payload["text"], payload["raw"])
+    asyncio.run(run())
+
+
+def test_global_opt_out(monkeypatch, registry):
+    monkeypatch.setenv("QQBOT_MCP", "off")
+    driver = Mock()
+    install(driver, registry)
+    driver.on_startup.assert_not_called()
+    assert all(registry.provider_name(n) == "local" for n in registry.list_tools())
+
+
+def test_ark_scope_guard(monkeypatch):
+    from types import SimpleNamespace
+    from lib import story_router
+    from agent.mcp_adapters import dispatch
+
+    async def run():
+        scope = SimpleNamespace(game="hsr")
+        token = story_router.current_story_scope.set(scope)
+        try:
+            rpc = AsyncMock(return_value="hidden")
+            assert "没有有效" in await dispatch("search_character_effects", {}, None, rpc)
+            rpc.assert_not_called()
+            scope.game = "ark_re"
+            monkeypatch.setattr(story_router, "active", Mock(side_effect=[True, False]))
+            assert "已失效" in await dispatch("search_bond_effects", {}, None, rpc)
+            rpc.assert_awaited_once()
+        finally:
+            story_router.current_story_scope.reset(token)
     asyncio.run(run())

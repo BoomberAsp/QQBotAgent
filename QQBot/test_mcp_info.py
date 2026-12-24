@@ -247,3 +247,45 @@ def test_agent_enforces_policy_before_rpc_and_redacts_audit(tmp_path):
         finally:
             await p.stop()
     asyncio.run(run())
+
+
+def test_notification_invalidation_and_recovery():
+    from contextlib import asynccontextmanager
+
+    async def run():
+        first, second = FakeClient(), FakeClient()
+        first.server_capabilities = NS(tools=NS(list_changed=True))
+        changed = asyncio.Event()
+
+        async def events():
+            await changed.wait()
+            yield object()
+            await asyncio.Event().wait()
+
+        @asynccontextmanager
+        async def listen(**options):
+            assert options == {"tools_list_changed": True}
+            yield events()
+
+        first.listen = listen
+        reg = setup_registry()
+        provider = InfoProvider(reg, settings(), factory=Mock(side_effect=[first, second]))
+        await provider.start()
+        try:
+            assert provider.ready
+            first.list_tools.return_value = types.ListToolsResult(tools=first.tools[:-1], ttl_ms=1000)
+            changed.set()
+            for _ in range(100):
+                if first.closed:
+                    break
+                await asyncio.sleep(0.01)
+            assert first.closed and not reg.available("get_time")
+            for _ in range(150):
+                if provider.ready:
+                    break
+                await asyncio.sleep(0.01)
+            assert provider.ready and reg.available("get_time")
+            assert not first.call_tool.called
+        finally:
+            await provider.stop()
+    asyncio.run(run())

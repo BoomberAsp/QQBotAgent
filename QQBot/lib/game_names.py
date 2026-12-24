@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 def roles_path():
-    root = os.environ.get("GAMEDATA_DIR")
+    root = os.environ.get("GAMEDATA_DIR") or os.environ.get("QQBOT_MCP_GAME_DATA")
     if not root and os.environ.get("USER_DATA_ROOT"):
         root = str(Path(os.environ["USER_DATA_ROOT"]) / "gamedata")
     return Path(root) / "roles.json" if root else None

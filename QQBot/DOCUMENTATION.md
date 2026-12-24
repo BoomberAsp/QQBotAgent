@@ -357,14 +357,38 @@ L4 易变尾部 (system)   → 真实当前时间、人格切换提示、羁绊�
 ### 2.2 `agent/tool_registry.py` — 工具注册表
 
 <a id="mcp-info"></a>
-#### MCP info 服务
+#### MCP 工具服务
 
-- `agent/tool_catalog.py` 维护有序的模型契约与执行绑定，拒绝重复名称。原 `ToolRegistry` 提供本地与远端调用入口。生产 Agent 缺少回合授权时不提供工具，每轮只执行该轮展示过且仍然可用的工具。群校验、预算、委派及审计在 Host 执行。
-- `services/info/contracts.py` 是两端共享的定义。主实例默认把 `get_time`、`geocode`、`reverse_geocode`、`get_weather`、`search_poi`、`plan_route` 交给同一子进程。HSR 实例不启动该进程。时间使用相同时区，地图使用 Host 解析出的 `AMAP_API_KEY`，子进程不读取项目环境文件。
-- 在项目虚拟环境安装 `requirements.txt`。NoneBot 启动后 `agent/mcp_clients.py` 用当前解释器在 QQBot 目录执行 `python -m services.info.server`。使用官方 SDK 2.3.0 和 MCP 2026-07-28。仅用 stdio，标准输出专用于协议。客户端校验服务标识、完整分页、描述与参数，按 TTL 提前刷新，不自动接纳新名称。
-- 在 `config/tool_providers.json` 的 `info.tools` 中指定上述六项的非空子集即可分批切换。未选中项保留本地实现。默认并发 4、单次含排队超时 12 秒。配置与密钥变更后重启。配置非法时启动报错。全部回滚可设置 `QQBOT_MCP_INFO=off` 并重启。
-- 服务不可用时隐藏已绑定项，保持其余工具可用。断线后按 1 至 30 秒退避重连，不自动重复业务调用。关停时限时等待在途查询并释放子进程。审计新增 `provider` 和 `duration_ms`，远端参数与结果摘要省略。目录 `list_tools()` 仍包含不可用项，可用 `available(name)`、`provider_name(name)` 和 `tool_version(name)` 分别核对状态、路由与经验指纹。
-- 在 QQBot 目录执行 `python -m pytest -q test_mcp_contract.py test_mcp_info.py`。测试以真实 stdio 和模拟上游对照六项结果。调整公开契约时先审查名称、顺序、参数与权限差异，再更新 `test_mcp_contract.py` 的基线摘要。
+主实例在 62 项公开工具中将 23 项的查询、检索或解析交给 MCP，另外 39 项保留本地。QQ 消息入口、会话、权限、预算和投递由 Host 负责。HSR 保持全本地。部署前在机器人实际使用的虚拟环境中执行 `python -m pip install -r QQBot/requirements.txt` 和 `python -m pip check`。SDK 为 2.3.0，协议版本为 2026-07-28。
+
+| 服务 | 工具 | 默认启动 | 并发 / 含排队超时 |
+|---|---|---|---|
+| info | get_time、geocode、reverse_geocode、get_weather、search_poi、plan_route | 启动时 | 4 / 12 秒 |
+| ark | list_characters、search_character_effects、search_bond_effects、lookup_character_rating、character_detail、bond_detail、calculate_speed、compare_speed_probability、redeem_code | 按需 | 3 / 60 秒 |
+| web | search_web、web_fetch | 按需 | 3 / 90 秒 |
+| media | search_images、discover_images、find_image_source | 按需 | 2 / 70 秒 |
+| document | read_file、summarize_pdf、parse_battle_screenshots | 按需 | 2 / 150 秒 |
+
+**部署和回滚**
+
+- 入口为 `agent/mcp_clients.py`。Host 用同一解释器在 QQBot 下运行 `python -m services.info.server` 或 `python -m services.server <domain>`。子进程使用 stdio，无需监听端口。地图仍由 Host 解析 `AMAP_API_KEY`。各服务额外环境变量见 `ENV_KEYS`。图鉴和战报读取 Host 解析出的游戏数据目录。OCR 和战报的辅助模型沿用项目本地配置，若只配置了环境变量中的 DeepSeek 密钥，请在模型设置中补充 FLASH_MODEL，子进程不继承该密钥。子进程和 Host 使用相同的操作系统账户，不能作为不受信任代码的隔离沙箱。
+- `config/tool_providers.json` 的每个服务可配置非空工具子集、超时、并发和 `lazy`。未选中的工具保留本地实现。启动时预留所有路由，按需服务在首次进入回合候选集时并行启动，最多等 8 秒，之后复用。若一次回合授权全域，所有服务都可能在该轮启动。
+- 设置 `QQBOT_MCP_WEB=off` 可单独回退 web，其他域同理。原 `QQBOT_MCP_INFO=off` 仅回退时间和地图。全局回退用 `QQBOT_MCP=off`。环境变量请注入启动进程，修改配置或密钥后重启机器人。
+- 只接受配置中批准的工具。校验服务标识、协议、分页完整性和私有契约。按最早 TTL 的 80% 刷新，最长间隔 30 秒。支持通知的服务在订阅确认后发现，收到变更时立即失效并重取。目录异常或服务离线时隐藏对应路由，按 1 至 30 秒退避重连。已发送的调用连续超时且无其他在途请求时重建连接。单次排队超时不重启。禁止自动重放业务调用或故障时切到本地重复执行。
+- 用 `list_tools()` 查看完整登记，`available(name)`、`provider_name(name)`、`tool_version(name)` 核对可见状态、路由与经验指纹。按需进程首次发现前不可见。审计记录服务名及耗时，远端参数和返回摘要省略。
+
+**跨进程边界**
+
+- 模型沿用原有名称和参数。私有参数由 Host 组装，见 `services/domains.py`。兑换码只处理有界快照，刷新、告警与逐条发码在 Host。卡片只接受本地指定缓存目录内的图片。测速键盘在调用者任务预约。网页正文与搜索原始结果回到 Host 后归档，群聊禁用浏览器兜底。
+- 群文件仍需本轮授权引用。私聊文件和测速截图必须属于当前工作区。反查仅处理已授权的目标或复查 ID。Host 用私有临时目录传递本次调用的只读副本，单文件最大 20 MiB，引用 30 秒内仅消费一次，调用退出时清理。PDF 最多 200 页。群会话和私聊认知代次在调用前后复核。候选编号、反查配额、缓存、审核和最终发送留在 Host。
+
+**工具精简**
+
+`QQBOT_TOOL_SELECTION` 默认 `shadow`，计算精简候选并保留完整授权集。用 `on` 灰度启用，`off` 关闭选择和统计。规则只在回合授权集内取子集，保持注册顺序及描述。对意图不明、复合请求和短工具清单保留原集合。群普通用户的网页抓取仍按群策略授权。发现后冻结本轮可用集合，恢复的服务从下一轮生效。
+
+`tool_selection_YYYY-MM-DD.jsonl` 记录授权、候选和实际可见数量与紧凑 JSON 字节数，以及准备耗时。字节数不等同于模型 Token。灰度时对照模型用量、前缀缓存、调用命中和延迟，确认后再扩大范围。
+
+在 QQBot 目录执行 `python -m pytest -q test_mcp_contract.py test_mcp_info.py test_mcp_domains.py test_web_tool_flow.py`。真实 stdio 测试使用离线输入。修改公开契约前先核对名称、顺序、参数以及角色和群权限，再更新 `test_mcp_contract.py` 的基线。
 
 #### 类: `ToolRegistry`
 

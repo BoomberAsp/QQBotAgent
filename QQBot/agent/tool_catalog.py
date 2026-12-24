@@ -1,4 +1,6 @@
 """Host-owned, ordered contracts. A provider can only replace approved bindings."""
+import asyncio
+import json
 import inspect
 from copy import deepcopy
 from typing import Protocol
@@ -37,6 +39,9 @@ class ToolCatalog:
             }},
         }
 
+        self._tools[name]["size"] = len(json.dumps(
+            self._tools[name]["schema"], ensure_ascii=False, separators=(",", ":")).encode())
+
     def unregister(self, name):
         self._routes.pop(name, None)
         self._tools.pop(name, None)
@@ -52,6 +57,18 @@ class ToolCatalog:
 
     def unbind(self, provider: Provider):
         self._routes = {n: p for n, p in self._routes.items() if p is not provider}
+
+    async def prepare(self, names):
+        providers = {id(self._routes[n]): self._routes[n] for n in names if n in self._routes}
+        await asyncio.gather(*(p.prepare() for p in providers.values() if hasattr(p, "prepare")))
+
+    def schema_bytes(self, names):
+        sizes = [self._tools[n]["size"] for n in names if n in self._tools]
+        return 2 + sum(sizes) + max(0, len(sizes) - 1)
+
+    def local_handler(self, name):
+        """Host-side orchestration for tools that delegate only their core."""
+        return self._tools[name]["function"]
 
     def provider_name(self, name):
         if name not in self._tools:

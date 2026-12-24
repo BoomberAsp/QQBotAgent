@@ -477,7 +477,7 @@ _source: GameData | None = None
 
 
 def default_dir() -> str:
-    explicit = os.environ.get("GAMEDATA_DIR")
+    explicit = os.environ.get("GAMEDATA_DIR") or os.environ.get("QQBOT_MCP_GAME_DATA")
     if explicit:
         return explicit
     root = os.environ.get("USER_DATA_ROOT")

@@ -391,6 +391,10 @@ class Agent:
         if group_run is not None:
             persist = False
             allowed_tools = set(group_run.tools) & (set(allowed_tools) if allowed_tools is not None else set(group_run.tools))
+        if self.tools.require_policy:
+            from .tool_selection import prepare
+            allowed_tools = await prepare(self.tools, allowed_tools, user_message, group_run,
+                                          group_web_reference, self._append_audit)
         # Determine which session to use
         if persist and session_type == "special" and self.special_sessions:
             special_session = self.special_sessions.get_active(user_id)

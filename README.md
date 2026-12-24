@@ -636,7 +636,7 @@ class ModelRouter:
 
 ### ToolRegistry (`agent/tool_registry.py`)
 
-主实例默认通过一个常驻 MCP stdio 子进程执行时间和地图工具，其余 55 项在本地执行。升级前在项目虚拟环境执行 `python -m pip install -r QQBot/requirements.txt`。地图功能沿用 `AMAP_API_KEY`。无需开放端口。要回退至全本地模式，在 `QQBot/.env` 设置 `QQBOT_MCP_INFO=off` 后重启。HSR 实例保持本地执行。详见 [工具服务配置与故障处理](QQBot/DOCUMENTATION.md#mcp-info)。
+主实例登记 62 项工具，其中 23 项由 info、ark、web、media、document 五个 MCP stdio 服务处理，39 项本地执行。除 info 外按回合候选集启动，HSR 保持本地。升级前在项目虚拟环境执行 `python -m pip install -r QQBot/requirements.txt` 和 `python -m pip check`。地图沿用 `AMAP_API_KEY`，无需开放端口。设置 `QQBOT_MCP=off` 并重启可全量回退。工具精简默认仅统计，灰度启用用 `QQBOT_TOOL_SELECTION=on`。详见 [工具服务配置与故障处理](QQBot/DOCUMENTATION.md#mcp-info)。
 
 ```python
 class ToolRegistry:

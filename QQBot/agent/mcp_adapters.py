@@ -15,6 +15,16 @@ def valid():
 async def dispatch(name, args, local, rpc):
     if not valid():
         return "[Error] 当前会话已失效。"
+    if name in {"search_character_effects", "search_bond_effects"}:
+        from lib.story_router import active, current_story_scope
+        from tools.character_effects import _error
+        scope = current_story_scope.get()
+        if scope is not None and (scope.game != "ark_re" or not active(scope)):
+            return _error("本轮没有有效的 Ark 资料作用域。")
+        result = await rpc(**args)
+        if scope is not None and not active(scope):
+            return _error("本轮 Ark 资料作用域已失效。")
+        return result
     if name in {"read_file", "summarize_pdf"}:
         from .group_documents import remote_document
         return await remote_document(name, rpc, **args)
@@ -35,7 +45,7 @@ async def dispatch(name, args, local, rpc):
         from tools.builtin_tools import _archive_tool_result
         text = data["text"]
         if data["archive"]:
-            text += _archive_tool_result(name, args.get("url") or args.get("query"), text, data["raw"])
+            text += _archive_tool_result(name, (args["url"] if name == "web_fetch" else args["query"]).strip(), text, data["raw"])
         return text
     if name in {"character_detail", "bond_detail"}:
         from tools import character_detail, bond_detail

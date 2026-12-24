@@ -68,7 +68,8 @@ class StdioProvider:
         self.names = tuple(config["tools"])
         self.timeout = config["timeout_seconds"]
         limit = config["max_concurrency"]
-        if (not self.names or not set(self.names) <= definitions.keys()
+        if (type(config.get("lazy", False)) is not bool
+                or not self.names or not set(self.names) <= definitions.keys()
                 or len(self.names) != len(set(self.names))
                 or type(limit) is not int or not 1 <= limit <= 32
                 or type(self.timeout) not in (int, float) or not 0 < self.timeout <= 180):
@@ -85,9 +86,12 @@ class StdioProvider:
         self._task = None
         self._stop = asyncio.Event()
         self._wake = asyncio.Event()
+        self._reserved = False
+        self._changed = asyncio.Event()
         self._first = asyncio.Event()
         self._idle = asyncio.Event()
         self._idle.set()
+        self._timeouts = 0
         self._active = 0
         self._expires = 0
         self.version = "pending"
@@ -97,76 +101,130 @@ class StdioProvider:
         return (self._client is not None and not self._stop.is_set()
                 and not self._wake.is_set() and time.monotonic() < self._expires)
 
+    def reserve(self):
+        if not self._reserved:
+            self.registry.bind(self, self.names)
+            self._reserved = True
+            self._stop.clear()
+            self._first.clear()
+
     async def start(self):
-        if self._task is not None:
+        self.reserve()
+        await self.prepare()
+
+    async def prepare(self):
+        if not self._reserved or self._stop.is_set():
             return
-        self.registry.bind(self, self.names)
-        if self.name in ("media", "document"):
-            self.resources = TemporaryDirectory(prefix="qqbot-" + self.name + "-")
-        self._stop.clear()
-        self._first.clear()
-        self._task = asyncio.create_task(self._supervise(), name="mcp-" + self.name)
-        try:
-            await asyncio.wait_for(self._first.wait(), timeout=8)
-        except asyncio.TimeoutError:
-            log.warning(f"MCP {self.name} startup pending, other providers remain available")
+        if self._task is None:
+            if self.name in ("media", "document"):
+                self.resources = TemporaryDirectory(prefix="qqbot-" + self.name + "-")
+            # Do not inherit Sender, user, group, quota or workspace from a cold-start turn.
+            from contextvars import Context
+            self._task = Context().run(asyncio.create_task, self._supervise(), name="mcp-" + self.name)
+        if not self._first.is_set():
+            try:
+                await asyncio.wait_for(self._first.wait(), timeout=8)
+            except asyncio.TimeoutError:
+                log.warning("MCP %s startup pending, other providers remain available", self.name)
 
     async def stop(self):
-        if self._task is None:
+        if not self._reserved:
             return
         self._stop.set()
         try:
-            await asyncio.wait_for(self._idle.wait(), timeout=3)
-        except asyncio.TimeoutError:
-            log.warning(f"MCP {self.name} draining timed out")
-        self._wake.set()
-        try:
-            await asyncio.wait_for(self._task, timeout=5)
-        except asyncio.TimeoutError:
-            log.warning(f"MCP {self.name} shutdown timed out")
+            if self._task is None:
+                return
+            try:
+                await asyncio.wait_for(self._idle.wait(), timeout=3)
+            except asyncio.TimeoutError:
+                log.warning("MCP %s draining timed out", self.name)
+            self._changed.set()
+            try:
+                await asyncio.wait_for(self._task, timeout=5)
+            except asyncio.TimeoutError:
+                log.warning("MCP %s shutdown timed out", self.name)
         finally:
             if self.resources:
                 self.resources.cleanup()
                 self.resources = None
             self.registry.unbind(self)
+            self._reserved = False
             self._task = None
 
+    def invalidate(self):
+        self._expires = 0
+        self._changed.set()
+
+    def _disconnect(self):
+        self._wake.set()
+        self.invalidate()
+
+    async def _listen(self, events):
+        try:
+            async for _ in events:
+                self.invalidate()
+        except Exception as exc:
+            log.warning("MCP %s subscription lost (%s)", self.name, type(exc).__name__)
+        self._disconnect()
+
+    async def _session(self, client):
+        if getattr(client.server_capabilities.tools, "list_changed", False) is True:
+            async with client.listen(tools_list_changed=True) as events:
+                await self._refresh(client, events)
+        else:
+            await self._refresh(client)
+
+    async def _refresh(self, client, events=None):
+        from contextlib import suppress
+
+        listener = asyncio.create_task(self._listen(events)) if events is not None else None
+        try:
+            while not self._stop.is_set() and not self._wake.is_set():
+                self._changed.clear()
+                expires = await asyncio.wait_for(
+                    discover(client, self.contracts, self.name), min(8, self.timeout))
+                if self._changed.is_set():
+                    continue
+                self._expires = expires
+                self.version = f"stdio-v1/{client.server_info.version}"
+                if self._client is None:
+                    self._timeouts = 0
+                    log.info("MCP %s ready, %d active routes", self.name, len(self.names))
+                self._client = client
+                self._first.set()
+                self._delay = 1
+                delay = min(30, max(0.1, (expires - time.monotonic()) * 0.8))
+                try:
+                    await asyncio.wait_for(self._changed.wait(), delay)
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            self._client = None
+            if listener:
+                listener.cancel()
+                with suppress(asyncio.CancelledError):
+                    await listener
+
     async def _supervise(self):
-        delay = 1
+        self._delay = 1
         while not self._stop.is_set():
             self._wake.clear()
             try:
                 manager = (self.factory(self.timeout, root=self.resources.name) if self.resources
                            else self.factory(self.timeout))
                 async with manager as client:
-                    while not self._stop.is_set() and not self._wake.is_set():
-                        try:
-                            self._expires = await asyncio.wait_for(
-                                discover(client, self.contracts, self.name), self.timeout)
-                        except Exception:
-                            self._client = None
-                            raise
-                        self.version = f"stdio-v1/{client.server_info.version}"
-                        self._client = client
-                        if not self._first.is_set():
-                            log.info(f"MCP {self.name} ready, %d active routes", len(self.names))
-                        self._first.set()
-                        delay = 1
-                        try:
-                            await asyncio.wait_for(self._wake.wait(),
-                                                   max(0.1, (self._expires - time.monotonic()) * 0.8))
-                        except asyncio.TimeoutError:
-                            continue
+                    await self._session(client)
             except Exception as exc:
-                log.warning(f"MCP {self.name} unavailable (%s), retry in %ds", type(exc).__name__, delay)
+                log.warning("MCP %s unavailable (%s), retry in %ds", self.name,
+                            type(exc).__name__, self._delay)
             finally:
                 self._client = None
                 self._first.set()
             if not self._stop.is_set():
                 try:
-                    await asyncio.wait_for(self._stop.wait(), delay)
+                    await asyncio.wait_for(self._stop.wait(), self._delay)
                 except asyncio.TimeoutError:
-                    delay = min(30, delay * 2)
+                    self._delay = min(30, self._delay * 2)
 
     def valid_arguments(self, name, arguments):
         return name in self.names and self._validators[name].is_valid(arguments)
@@ -197,12 +255,14 @@ class StdioProvider:
                 raise ToolError("unavailable", "当前会话已失效。")
             return json.loads(body)
 
-        return await dispatch(name, arguments, self.registry._tools[name]["function"], rpc)
+        return await dispatch(name, arguments, self.registry.local_handler(name), rpc)
 
     async def _request(self, name, arguments):
         client = self._client
+        sent = False
 
         async def invoke():
+            nonlocal sent
             async with self.slots:
                 if not self.ready or client is not self._client:
                     return "[Error] 查询服务已切换，请重新查询。"
@@ -212,7 +272,9 @@ class StdioProvider:
                 self._active += 1
                 self._idle.clear()
                 try:
+                    sent = True
                     reply = await client.call_tool(name, arguments)
+                    self._timeouts = 0
                 finally:
                     self._active -= 1
                     if not self._active:
@@ -228,10 +290,14 @@ class StdioProvider:
         try:
             return await asyncio.wait_for(invoke(), self.timeout)
         except asyncio.TimeoutError:
+            if sent and client is self._client:
+                self._timeouts += 1
+                if self._timeouts >= 2 and not self._active:
+                    self._disconnect()
             return "[Error] 查询服务超时。"
         except Exception as exc:
             if client is self._client:
-                self._wake.set()
+                self._disconnect()
             log.warning(f"MCP {self.name} call failed (%s)", type(exc).__name__)
             return "[Error] 查询服务暂时不可用。"
 
@@ -243,14 +309,16 @@ class InfoProvider(StdioProvider):
 
 
 ENV_KEYS = {
-    "ark": ("WIKI_CACHE_DIR",),
-    "document": ("WIKI_CACHE_DIR",),
+    "ark": ("WIKI_CACHE_DIR", "GAMEDATA_DIR"),
+    "document": ("WIKI_CACHE_DIR", "GAMEDATA_DIR", "SPEEDCHECK_BLOCKING"),
     "media": ("SEARXNG_ENDPOINT", "MEDIA_DOWNLOAD_PROXY", "PIXIV_PHPSESSID", "PIXIV_PREMIUM_SEARCH",
               "SAUCENAO_API_KEY", "CHROME_BIN", "FIND_SOURCE_PROXY", "FIND_SOURCE_LENS",
               "FIND_SOURCE_LENS_PROXY", "FIND_SOURCE_LENS_COOKIE", "FIND_SOURCE_SAUCENAO_PROXY",
               "FIND_SOURCE_IQDB_PROXY", "FIND_SOURCE_ASCII2D_PROXY", "FIND_SOURCE_TRACEMOE_PROXY",
               "FIND_SOURCE_X_PROFILE_PROXY", "FIND_SOURCE_X_POST_PROXY"),
-    "web": ("SEARXNG_ENDPOINT", "WEB_FETCH_BROWSER", "WEB_FETCH_BROWSER_TIMEOUT"),
+    "web": ("SEARXNG_ENDPOINT", "WEB_FETCH_BROWSER", "WEB_FETCH_BROWSER_TIMEOUT",
+            "WEB_FETCH_X_PROXY", "REDEEM_CODE_PROXY", "FIND_SOURCE_X_POST_PROXY",
+            "FIND_SOURCE_X_PROFILE_PROXY", "FIND_SOURCE_LENS_PROXY"),
 }
 
 
@@ -259,6 +327,11 @@ def domain_client(domain, timeout, *, root=None):
 
     keys = ("TZ", "LANG", "SSL_CERT_FILE", "SSL_CERT_DIR", *ENV_KEYS[domain])
     env = {k: os.environ[k] for k in keys if k in os.environ}
+    if domain in ("ark", "document") and not env.get("GAMEDATA_DIR"):
+        # Match the Host's fallback catalogue without exposing its user storage root
+        # or enabling optional builders that require explicit GAMEDATA_DIR.
+        from lib.gamedata_source import default_dir
+        env["QQBOT_MCP_GAME_DATA"] = os.path.abspath(default_dir())
     if root:
         env["QQBOT_MCP_RESOURCES"] = root
     params = StdioServerParameters(command=sys.executable, cwd=ROOT, env=env,
@@ -270,7 +343,8 @@ def install(driver, registry):
     from functools import partial
     from services.domains import contracts
 
-    if os.getenv("QQBOT_INSTANCE") == "hsr":
+    if (os.getenv("QQBOT_INSTANCE") == "hsr"
+            or os.getenv("QQBOT_MCP", "on").strip().lower() in {"off", "0", "no", "false"}):
         return
     config = json.loads(CONFIG.read_text(encoding="utf-8"))
     providers = []
@@ -287,7 +361,9 @@ def install(driver, registry):
                                            partial(domain_client, domain)))
 
     async def start():
-        await asyncio.gather(*(p.start() for p in providers))
+        for provider in providers:
+            provider.reserve()
+        await asyncio.gather(*(p.prepare() for p in providers if not config[p.name].get("lazy", False)))
 
     async def stop():
         await asyncio.gather(*(p.stop() for p in providers))

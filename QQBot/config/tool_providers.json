@@ -9,7 +9,8 @@
       "plan_route"
     ],
     "timeout_seconds": 12,
-    "max_concurrency": 4
+    "max_concurrency": 4,
+    "lazy": false
   },
   "ark": {
     "tools": [
@@ -24,7 +25,8 @@
       "redeem_code"
     ],
     "timeout_seconds": 60,
-    "max_concurrency": 3
+    "max_concurrency": 3,
+    "lazy": true
   },
   "web": {
     "tools": [
@@ -32,7 +34,8 @@
       "web_fetch"
     ],
     "timeout_seconds": 90,
-    "max_concurrency": 3
+    "max_concurrency": 3,
+    "lazy": true
   },
   "document": {
     "tools": [
@@ -41,7 +44,8 @@
       "parse_battle_screenshots"
     ],
     "timeout_seconds": 150,
-    "max_concurrency": 2
+    "max_concurrency": 2,
+    "lazy": true
   },
   "media": {
     "tools": [
@@ -50,6 +54,7 @@
       "find_image_source"
     ],
     "timeout_seconds": 70,
-    "max_concurrency": 2
+    "max_concurrency": 2,
+    "lazy": true
   }
 }

@@ -3,7 +3,10 @@ from .contracts import PUBLIC
 
 WEB = ("search_web", "web_fetch")
 DOMAINS = {
-    "web": WEB, "ark": tuple(k for k in PUBLIC if k not in WEB),
+    "web": WEB,
+    "ark": ("list_characters", "search_character_effects", "search_bond_effects",
+            "lookup_character_rating", "character_detail", "bond_detail", "calculate_speed",
+            "compare_speed_probability", "redeem_code"),
     "document": ("read_file", "summarize_pdf", "parse_battle_screenshots"),
     "media": ("search_images", "discover_images", "find_image_source"),
 }
