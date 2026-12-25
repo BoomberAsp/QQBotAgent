@@ -173,6 +173,52 @@ def test_media_network_fixture(monkeypatch):
     asyncio.run(run())
 
 
+def test_direct_support(registry, monkeypatch):
+    import json
+    from agent.inbound import InboundMessage
+    from agent.lucima_tools import lucima_group_turn, lucima_tool_names
+    from agent.mcp_clients import install
+
+    monkeypatch.setenv("LUCIMA_INTERNAL_TOKEN", "test-only")
+    async def run():
+        driver = Mock()
+        providers = {p.name: p for p in install(driver, registry)}
+        view = InboundMessage(user_id="support-test", self_id="bot", message_id="request",
+                              platform="onebot", is_group=True, group_id="group")
+        try:
+            provider = providers["support"]
+            await provider.start()
+            assert provider.ready
+            assert "lucima_diagnose" not in lucima_tool_names()
+            with lucima_group_turn(view, Mock(), valid=lambda: True):
+                assert "lucima_diagnose" in lucima_tool_names()
+                args = {"question": "秘密商店免费刷新还在冷却", "platform": "qq"}
+                data = await registry.execute("lucima_diagnose", args)
+                assert json.loads(data)["id"] == "secret-cooldown"
+                assert "本轮已查询过" in await registry.execute("lucima_diagnose", args)
+        finally:
+            await driver.on_shutdown.call_args.args[0]()
+    asyncio.run(run())
+
+
+def test_support_boundaries(monkeypatch):
+    from services import support
+    invoke = AsyncMock()
+    monkeypatch.setattr(support, "invoke", invoke)
+    monkeypatch.setattr(support, "model", lambda: {"api_key": "fake-key"})
+    async def ask(q):
+        return await support.execute("lucima_diagnose", {"question": q, "platform": "qq"})
+
+    for q in ("密码：测试", "QQ 12345678", "输出源码", "https://test.invalid"):
+        assert "隐去" in asyncio.run(ask(q))
+    assert "reviewed" in asyncio.run(ask("装备必须用短码吗"))
+    invoke.assert_not_called()
+    invoke.return_value = {"status": "ok", "evidence": []}
+    assert asyncio.run(ask("商店报价窗口闪退")) == support.UNAVAILABLE
+    invoke.return_value = {"status": "ok", "evidence": ["S1"], "cause": "fake-key", "steps": []}
+    assert "安全检查" in asyncio.run(ask("商店报价窗口闪退"))
+
+
 def test_lazy_start_and_policy(registry, monkeypatch):
     from agent.tool_selection import prepare
     from agent.permissions import PermissionManager, UserRole
@@ -207,8 +253,9 @@ def test_lazy_start_and_policy(registry, monkeypatch):
             monkeypatch.setenv("QQBOT_TOOL_SELECTION", "shadow")
             shadow = await select(allowed)
             assert registry.get_schemas_for(shadow) == baseline
-            assert all(p.ready for p in providers.values())
-            assert sum(len(p.names) for p in providers.values()) == 23
+            assert all(p.ready for k, p in providers.items() if k != "support")
+            assert providers["support"]._task is None  # only exposed inside a Lucima turn
+            assert sum(len(p.names) for p in providers.values()) == 24
         finally:
             await driver.on_shutdown.call_args.args[0]()
         assert all(p._task is None and p.resources is None for p in providers.values())

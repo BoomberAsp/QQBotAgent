@@ -28,7 +28,7 @@ async def dispatch(name, args, local, rpc):
     if name in {"read_file", "summarize_pdf"}:
         from .group_documents import remote_document
         return await remote_document(name, rpc, **args)
-    if name in {"redeem_code", "parse_battle_screenshots", "find_image_source",
+    if name in {"lucima_diagnose", "redeem_code", "parse_battle_screenshots", "find_image_source",
                 "discover_images", "search_images"}:
         token = current_call.set(rpc)
         try:

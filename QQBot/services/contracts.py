@@ -20,6 +20,16 @@ effect_properties = {
 }
 
 PUBLIC = {
+    "lucima_diagnose": (
+        "委派只读技术支持子代理排查 Lucima Tools 的报错或异常。先整理脱敏后的现象、报错原文和操作步骤，"
+        "只传短文本，不含截图链接、账号、密码、令牌或原始日志。普通用法先查 lucima_manual。"
+        "子代理查已审核知识库或只读源码，不能查实时账号或代操作。仅转述有证据的可能原因与玩家可做的步骤。",
+        {"type": "object", "additionalProperties": False, "required": ["question"], "properties": {
+            "question": {"type": "string", "minLength": 3, "maxLength": 600},
+            "platform": {"type": "string", "enum": ["qq", "windows", "android", "web", "unknown"]},
+            "version": {"type": "string", "pattern": r"^(?:[vV]?[0-9]{1,3}(?:\.[0-9]{1,4}){1,3})?$"},
+        }},
+    ),
     "search_web": (
         "搜索互联网获取信息（天气、新闻、百科等），通过SearXNG聚合多引擎结果",
         {

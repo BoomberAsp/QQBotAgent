@@ -301,7 +301,7 @@ def models_write(raw: str) -> dict:
 
 # ── Models: structured per-section edit (probe before write) ──────
 
-MODEL_SECTIONS = ("REASONING_MODEL", "FLASH_MODEL", "MULTIMODAL_MODEL",
+MODEL_SECTIONS = ("REASONING_MODEL", "FLASH_MODEL", "MULTIMODAL_MODEL", "LUCIMA_SUPPORT_MODEL",
                   "AUDIO_MODEL", "OCR_MODEL", "IMAGE_GEN_MODEL", "TTS_MODEL")
 
 # Per-section editable extras beyond api_key/api_base/model.
@@ -427,6 +427,12 @@ def models_section_prepare(section: str, data: dict) -> dict:
         old_section = {}
 
     # masked '***' placeholders → stored originals (frontend convention)
+    if section == "LUCIMA_SUPPORT_MODEL":
+        base = cleaned.get("api_base", "").rstrip("/")
+        if base and (not base.startswith("https://") or base.endswith(("/v1", "/messages"))):
+            return {"error": "请填写 HTTPS Anthropic 基址，不含 /v1/messages"}
+        if "***" in cleaned.get("api_key", "") and base != old_section.get("api_base", "").rstrip("/"):
+            return {"error": "更换排障服务地址时请重新输入密钥"}
     cleaned = _unmask_merge(cleaned, old_section)
     # preserve any extra section fields (e.g. provider-specific keys)
     merged_section = {**old_section, **cleaned}

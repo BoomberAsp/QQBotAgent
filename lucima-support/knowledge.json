@@ -1,0 +1,86 @@
+[
+  {
+    "id": "secret-cooldown",
+    "platform": "all",
+    "match": [
+      [
+        "秘密商店",
+        "黑市"
+      ],
+      [
+        "免费"
+      ],
+      [
+        "冷却",
+        "CantReset",
+        "等多久",
+        "多久一次"
+      ]
+    ],
+    "answer": "免费刷新按货架内最新的重置时间计算。Lucima 在一小时冷却后多等一秒。若游戏仍返回 CantReset，本轮跳过。QQ 端可用 /璐茜玛 商店报价 核对下次免费时间，无需改成钻石刷新。",
+    "reference": "lucima/backend/tasks.py#secret_shop_next_free"
+  },
+  {
+    "id": "gear-code",
+    "platform": "qq",
+    "match": [
+      [
+        "短码"
+      ],
+      [
+        "装备",
+        "戒指",
+        "武器",
+        "铠甲"
+      ],
+      [
+        "怎么",
+        "必须",
+        "没有",
+        "哪里",
+        "需要"
+      ]
+    ],
+    "answer": "给出单件装备的截图或面板就能查询全图鉴适配。只有查询本人背包、持有角色或换装对比时才需要绑定并获取短码。可发 /璐茜玛 推荐装备 查看。",
+    "reference": "bridge/QQBot/agent/lucima_tools.py#match_gear"
+  },
+  {
+    "id": "shop-approval",
+    "platform": "qq",
+    "match": [
+      [
+        "购买命中",
+        "命中装备",
+        "商店命中"
+      ],
+      [
+        "过期",
+        "失效",
+        "五分钟",
+        "5 分钟"
+      ]
+    ],
+    "answer": "命中后请由原发起人在原会话、原账号的 5 分钟有效期内按货架档位确认。过期后先在游戏内核对当前货架，避免重复购买。",
+    "reference": "bridge/QQBot/lucima_bridge/service.py#buy_shop_hit"
+  },
+  {
+    "id": "equip-event",
+    "platform": "qq",
+    "match": [
+      [
+        "装备活动",
+        "定制装备"
+      ],
+      [
+        "怎么选",
+        "采用候选",
+        "自动领取",
+        "怎么刷新",
+        "支持刷新",
+        "怎么领取"
+      ]
+    ],
+    "answer": "QQ 端可用 /璐茜玛 查看装备活动 对比当前与候选词条及角色适配。配置、选择和领取请在游戏或 Lucima 客户端操作。",
+    "reference": "bridge/QQBot/lucima_bridge/menu.py#equip_event"
+  }
+]

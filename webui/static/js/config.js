@@ -157,6 +157,9 @@
     { key: 'REASONING_MODEL', label: '推理模型 REASONING', desc: '复杂任务主推理', extras: VISION_TEXT_EXTRAS },
     { key: 'FLASH_MODEL', label: '轻量模型 FLASH', desc: '复杂度分类与简单任务', extras: VISION_TEXT_EXTRAS },
     { key: 'MULTIMODAL_MODEL', label: '多模态模型 MULTIMODAL', desc: '图片理解', extras: TEXT_EXTRAS },
+    { key: 'LUCIMA_SUPPORT_MODEL', label: 'Lucima 技术支持', desc: 'Claude Agent SDK · Anthropic Messages', extras: [],
+      apiBasePlaceholder: 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic',
+      note: '填写 HTTPS 兼容基址，不含 /v1/messages。知识库未命中时，模型将收到脱敏问题和少量源码。保存后下次查询生效。清空配置仅使用知识库。' },
     { key: 'AUDIO_MODEL', label: '音频模型 AUDIO', desc: '语音/音频分析', extras: TEXT_EXTRAS },
     { key: 'OCR_MODEL', label: 'OCR 模型', desc: '截图文字识别', extras: TEXT_EXTRAS },
     {

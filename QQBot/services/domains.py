@@ -3,6 +3,7 @@ from .contracts import PUBLIC
 
 WEB = ("search_web", "web_fetch")
 DOMAINS = {
+    "support": ("lucima_diagnose",),
     "web": WEB,
     "ark": ("list_characters", "search_character_effects", "search_bond_effects",
             "lookup_character_rating", "character_detail", "bond_detail", "calculate_speed",

@@ -1,0 +1,31 @@
+[Unit]
+Description=Lucima read-only diagnostic
+RequiresMountsFor=/home/ubuntu/datadisk/lucima-support
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/node /opt/lucima-support/runner.mjs
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectHome=tmpfs
+ProtectSystem=strict
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+BindReadOnlyPaths=/home/ubuntu/datadisk/lucima-support/app:/opt/lucima-support
+BindPaths=/home/ubuntu/datadisk/lucima-support/work:/work
+Environment=HOME=/work TMPDIR=/work XDG_CACHE_HOME=/work
+UMask=0077
+RuntimeMaxSec=65
+TimeoutStopSec=3
+KillMode=control-group
+MemoryMax=900M
+TasksMax=96
+LimitCORE=0

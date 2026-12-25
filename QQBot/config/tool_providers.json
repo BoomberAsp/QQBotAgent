@@ -1,4 +1,10 @@
 {
+  "support": {
+    "tools": ["lucima_diagnose"],
+    "timeout_seconds": 65,
+    "max_concurrency": 2,
+    "lazy": true
+  },
   "info": {
     "tools": [
       "get_time",

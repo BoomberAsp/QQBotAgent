@@ -21,8 +21,10 @@ def test_production_snapshot(tmp_path, monkeypatch):
     from agent.turn import _tool_registry as registry
 
     schemas = registry.get_schemas()
-    raw = json.dumps(schemas, ensure_ascii=False, separators=(",", ":")).encode()
-    assert len(schemas) == len(set(registry.list_tools())) == 62
+    assert "lucima_diagnose" in registry
+    original = [s for s in schemas if s["function"]["name"] != "lucima_diagnose"]
+    raw = json.dumps(original, ensure_ascii=False, separators=(",", ":")).encode()
+    assert len(schemas) == len(set(registry.list_tools())) == 63
     assert hashlib.sha256(raw).hexdigest() == "e927a62ae24dd6e0d5b9e66c20ac87520a4cc17861aa78900d53edac055e84bc"
     permissions = PermissionManager()
     for role, count in [(UserRole.REGULAR, 37), (UserRole.VIP, 41), (UserRole.ADMIN, 42)]:

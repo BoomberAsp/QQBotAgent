@@ -1400,7 +1400,7 @@ class Agent:
             "result_summary": result_text[:200].replace("\n", " "),
         }
         from .group_runtime import current_group_run
-        if current_group_run.get() is not None or tool_name in {"fetch_image", "discover_images"}:
+        if current_group_run.get() is not None or tool_name in {"fetch_image", "discover_images", "lucima_diagnose"}:
             entry["arguments"] = {}
             entry["result_summary"] = "[group content omitted]"
         elif entry["provider"] not in {"local", "unknown"}:

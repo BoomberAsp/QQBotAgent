@@ -1,0 +1,14 @@
+[Unit]
+Description=Lucima technical support (local clients only)
+RequiresMountsFor=/home/ubuntu/datadisk/lucima-support
+
+[Socket]
+ListenStream=/home/ubuntu/datadisk/lucima-support/agent.sock
+SocketUser=ubuntu
+SocketMode=0600
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

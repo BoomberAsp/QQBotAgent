@@ -309,6 +309,7 @@ class InfoProvider(StdioProvider):
 
 
 ENV_KEYS = {
+    "support": ("LUCIMA_SUPPORT_SOCKET",),
     "ark": ("WIKI_CACHE_DIR", "GAMEDATA_DIR"),
     "document": ("WIKI_CACHE_DIR", "GAMEDATA_DIR", "SPEEDCHECK_BLOCKING"),
     "media": ("SEARXNG_ENDPOINT", "MEDIA_DOWNLOAD_PROXY", "PIXIV_PHPSESSID", "PIXIV_PREMIUM_SEARCH",

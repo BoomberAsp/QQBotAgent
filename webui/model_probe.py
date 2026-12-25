@@ -66,7 +66,8 @@ def chat_message(response: httpx.Response) -> dict | None:
 
 
 async def _post(url: str, headers: dict, payload: dict, timeout: float, grade,
-                *, client: httpx.AsyncClient | None = None, require_chat_response: bool = False) -> dict:
+                *, client: httpx.AsyncClient | None = None, require_chat_response: bool = False,
+                require_messages: bool = False) -> dict:
     """POST once and pass (status_code, body_text, elapsed_ms) to ``grade``.
 
     Shared transport + exception ladder for both probe flavors; never raises.
@@ -79,6 +80,15 @@ async def _post(url: str, headers: dict, payload: dict, timeout: float, grade,
         else:
             resp = await client.post(url, headers=headers, json=payload, timeout=timeout)
         elapsed = int((time.monotonic() - started) * 1000)
+        if require_messages and resp.status_code == 200:
+            try:
+                msg = resp.json()
+            except ValueError:
+                msg = None
+            if (not isinstance(msg, dict) or msg.get("type") != "message"
+                    or not isinstance(msg.get("content"), list)):
+                return {"ok": False, "status": "invalid_response", "elapsed_ms": elapsed,
+                        "detail": "API 没有返回有效的 Messages 响应"}
         if require_chat_response and resp.status_code == 200 and chat_message(resp) is None:
             return {"ok": False, "status": "invalid_response", "elapsed_ms": elapsed,
                     "detail": "API 没有返回有效的对话响应"}
@@ -161,6 +171,26 @@ async def probe_model(api_key: str, api_base: str, model: str,
 
     headers = {"Authorization": f"Bearer {api_key}",
                "Content-Type": "application/json"}
+
+    if section == "LUCIMA_SUPPORT_MODEL":
+        from urllib.parse import urlsplit
+        base = api_base.rstrip("/")
+        url = urlsplit(base)
+        if url.scheme != "https" or not url.hostname or url.username or url.query or url.fragment:
+            return {"ok": False, "status": "bad_path", "elapsed_ms": 0, "detail": "需要 HTTPS 兼容基址"}
+        if url.hostname == "api.anthropic.com":
+            headers.pop("Authorization")
+            headers["x-api-key"] = api_key
+        headers["anthropic-version"] = "2023-06-01"
+
+        def grade_messages(code, body, elapsed):
+            ok = code == 200
+            return {"ok": ok, "status": "ok" if ok else "rejected", "elapsed_ms": elapsed,
+                    "detail": "Messages 可用" if ok else f"Messages 探测失败 (HTTP {code})"}
+
+        return await _post(base + "/v1/messages", headers, {
+            "model": model, "max_tokens": 16, "messages": [{"role": "user", "content": "Hi"}]
+        }, timeout, grade_messages, client=client, require_messages=True)
 
     if endpoint_kind == "dashscope-image" or (not endpoint_kind and section == "IMAGE_GEN_MODEL"):
         from lib.media_gen import image_endpoint
