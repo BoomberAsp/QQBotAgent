@@ -23,12 +23,14 @@ never blocks on network state.
 """
 
 import hashlib
+from io import BytesIO
 import json
 import os
 import re
 import threading
+from uuid import uuid4
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, PngImagePlugin
 from lib.paths import wiki_cache_dir
 
 
@@ -137,7 +139,7 @@ def _wrap(draw: ImageDraw.ImageDraw, text: str, size: int, max_width: float) -> 
 # ── Image helpers ────────────────────────────────────────────────
 
 def _load_scaled(path: str, w: int, h: int | None = None,
-                 keep_aspect: bool = True) -> Image.Image | None:
+                 keep_aspect: bool = True, *, source: bytes | None = None) -> Image.Image | None:
     """Load an image and resize it to *w* × *h* (or auto-height if *h* is None).
 
     When *keep_aspect* is True and both dimensions are given, the image is
@@ -146,10 +148,9 @@ def _load_scaled(path: str, w: int, h: int | None = None,
     Set *keep_aspect* to False to force an exact stretch (used for icons
     that are later masked to circles).
     """
-    if not os.path.exists(path):
-        return None
     try:
-        im = Image.open(path).convert("RGBA")
+        with Image.open(BytesIO(source) if source is not None else path) as original:
+            im = original.convert("RGBA")
         if h is None:
             h = int(im.height * w / im.width)
         elif keep_aspect:
@@ -212,22 +213,24 @@ def _skill_icon_path(entry: dict, idx: int) -> str:
     return os.path.join(_SKILL_DIR, f"{entry.get('id', '')}_{idx + 1}.png")
 
 
-def _character_images_state(entry: dict) -> str:
-    """Encode which character images (portrait/icon/skills) exist on disk.
+def _file_digest(path: str) -> str:
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return ""
 
-    Folded into the card freshness hash so a placeholder card (rendered before
-    its images downloaded) is re-drawn once the images land.
-    """
-    parts = []
-    if entry.get("id"):
-        parts.append("p=" + ("1" if os.path.exists(_portrait_path(entry)) else "0"))
-        parts.append("s=" + "".join(
-            "1" if os.path.exists(_skill_icon_path(entry, i)) else "0"
-            for i in range(3)
-        ))
-    if entry.get("id"):
-        parts.append("i=" + ("1" if os.path.exists(_icon_path(entry)) else "0"))
-    return "|".join(parts)
+
+def _character_images_state(entry: dict) -> str:
+    """Same-name replacements matter, including same-size synced files."""
+    if not entry.get("id"):
+        return ""
+    portrait = _file_digest(_portrait_path(entry))
+    icon = _file_digest(_icon_path(entry))
+    skills = [_file_digest(_skill_icon_path(entry, i)) for i in range(3)]
+    flags = "".join("1" if d else "0" for d in skills)
+    digest = hashlib.sha256("|".join([portrait, icon, *skills]).encode()).hexdigest()
+    return f"p={int(bool(portrait))}|s={flags}|i={int(bool(icon))}|sha256={digest}"
 
 
 def _skill_meta(sk: dict) -> str:
@@ -345,7 +348,7 @@ def bond_card_path(entry: dict) -> str:
 
 
 def _render_if_stale(entry: dict, hash_file: str, path_fn, render_fn,
-                     images_state_fn=None) -> str:
+                     images_state_fn=None, *, verify_output=False, force=False) -> str:
     """Render a card only if its PNG is missing or stale; return its path.
 
     ``images_state_fn`` (optional) returns a string encoding which expected
@@ -362,30 +365,48 @@ def _render_if_stale(entry: dict, hash_file: str, path_fn, render_fn,
         except Exception:
             pass
 
-    with _hash_lock:
-        if os.path.exists(path) and _load_hashes(hash_file).get(key) == h:
+    # A card copied over the existing PNG (e.g. via SFTP) leaves the local
+    # sidecar untouched. Check both the render inputs and the file on disk.
+    if not force and os.path.isfile(path):
+        with _hash_lock:
+            cached = _load_hashes(hash_file).get(key)
+        if verify_output:
+            digest = _file_digest(path)
+            if digest and cached == h + ":png=" + digest:
+                return path
+        elif cached == h:
             return path
 
-    # Render outside the lock (PIL work is slow); the hash is deterministic so
-    # a benign race only means a redundant draw + identical last-writer write.
-    path = render_fn(entry, path)
-
-    with _hash_lock:
-        hashes = _load_hashes(hash_file)
-        hashes[key] = h
-        _save_hashes(hash_file, hashes)
+    if verify_output:
+        tmp = f"{path}.{uuid4().hex}.tmp.png"
+        try:
+            render_fn(entry, tmp)
+            digest = _file_digest(tmp)
+            if not digest:
+                raise OSError(f"Cannot read rendered character card: {tmp}")
+            h += ":png=" + digest
+            with _hash_lock:
+                os.replace(tmp, path)
+                hashes = _load_hashes(hash_file)
+                hashes[key] = h
+                _save_hashes(hash_file, hashes)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    else:
+        path = render_fn(entry, path)
+        with _hash_lock:
+            hashes = _load_hashes(hash_file)
+            hashes[key] = h
+            _save_hashes(hash_file, hashes)
     return path
 
 
-def render_character_card_if_stale(entry: dict, out_path: str | None = None) -> str:
-    """Render a character card if missing/stale, else return the cached path."""
-    if out_path is not None:
-        return _render_if_stale(entry, _CARD_HASH_FILE,
-                                lambda e: out_path, render_character_card,
-                                _character_images_state)
-    return _render_if_stale(entry, _CARD_HASH_FILE,
-                            character_card_path, render_character_card,
-                            _character_images_state)
+def render_character_card_if_stale(entry: dict, out_path: str | None = None, *, force=False) -> str:
+    """Render when the inputs or the cached character PNG change."""
+    path_fn = (lambda _: out_path) if out_path is not None else character_card_path
+    return _render_if_stale(entry, _CARD_HASH_FILE, path_fn, render_character_card,
+                            _character_images_state, verify_output=True, force=force)
 
 
 def render_bond_card_if_stale(entry: dict, out_path: str | None = None) -> str:
@@ -406,8 +427,18 @@ def render_character_card(entry: dict, out_path: str | None = None) -> str:
     color = _element_color(entry)
 
     # --- prepare images ------------------------------------------
-    portrait = _load_scaled(_portrait_path(entry), PORTRAIT_W)
-    if portrait is None:
+    info = PngImagePlugin.PngInfo()
+    portrait_path = _portrait_path(entry)
+    try:
+        with open(portrait_path, "rb") as f:
+            portrait_bytes = f.read()
+    except OSError:
+        portrait_bytes = b""
+    portrait = _load_scaled(portrait_path, PORTRAIT_W, source=portrait_bytes) if portrait_bytes else None
+    if portrait is not None and portrait.getbbox():
+        info.add_text("ark_role_id", str(entry.get("id") or ""))
+        info.add_text("ark_portrait_sha256", hashlib.sha256(portrait_bytes).hexdigest())
+    else:
         portrait = _placeholder(PORTRAIT_W, PORTRAIT_H, color, entry.get("name_cn", "")[:2])
 
     icon = _load_scaled(_icon_path(entry), ICON_SIZE, ICON_SIZE)
@@ -505,7 +536,7 @@ def render_character_card(entry: dict, out_path: str | None = None) -> str:
         for ln in _wrap(probe, sk.get("des", ""), 20, col_text_w):
             body.append((20, ln, _TEXT_DIM))
         if sk.get("des2"):
-            # des2 is the wiki's "†Before Discipline" text (pre-enhancement).
+            # Official pre-awakening text, with Wiki fallback for old exports.
             for ln in _wrap(probe, f"强化前: {sk['des2']}", 18, col_text_w):
                 body.append((18, ln, _TEXT_FAINT))
         if sk.get("multi"):
@@ -673,7 +704,7 @@ def render_character_card(entry: dict, out_path: str | None = None) -> str:
     if out_path is None:
         out_path = character_card_path(entry)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    canvas.convert("RGB").save(out_path, "PNG")
+    canvas.convert("RGB").save(out_path, "PNG", pnginfo=info)
     return out_path
 
 

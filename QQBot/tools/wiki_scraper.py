@@ -470,7 +470,14 @@ class WikiScraper:
         """
         try:
             if kind == "character":
-                from tools.card_renderer import render_character_card_if_stale as render_fn
+                from lib.character_entry import build_entry
+                from tools.card_renderer import render_character_card_if_stale
+
+                def render_fn(entry):
+                    # The refresh has persisted the Wiki cache. Use the same merged
+                    # text and fingerprint as /角色详情, including Lv3 descriptions.
+                    merged = build_entry(entry["id"]) if entry.get("id") else None
+                    return render_character_card_if_stale(merged or entry)
             else:
                 from tools.card_renderer import render_bond_card_if_stale as render_fn
         except Exception as e:
@@ -494,11 +501,8 @@ class WikiScraper:
                                                entries: list, kind: str):
         """Download images first, then render cards — serialized, non-fatal.
 
-        Rendering before the portrait/icon lands produces a placeholder tile
-        (first char of name), and the content hash never changes when the image
-        later arrives, so the placeholder would be cached permanently. Awaiting
-        the downloads before rendering removes that race. Still fire-and-forget
-        from the caller's perspective (wrapped in ``asyncio.create_task``).
+        Await downloads to avoid rendering a temporary placeholder. Any later
+        image replacement is also detected by the character renderer.
         """
         await self._background_downloads(download_tasks, label)
         await self._background_render_cards(entries, kind)

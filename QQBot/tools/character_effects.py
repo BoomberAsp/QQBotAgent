@@ -222,9 +222,11 @@ def _search_descriptions(required, alternatives, query, release_status, offset, 
         catalog = {row['id']: row for row in wiki.query()['items'] if row.get('id')}
         documents = (
             (skill['role'], {'kind': 'skill', 'id': sid, 'slot': skill.get('slot'),
-                             'type': skill.get('type'), 'names': skill.get('names') or {}},
+                             'type': skill.get('type'), 'names': skill.get('names') or {},
+                             'awaken_level': skill.get('awaken_level')},
              skill.get('descriptions') or {})
             for sid, skill in source.skills.items() if skill.get('role')
+            and sid not in (source.roles.get(skill['role'], {}).get('hidden_skill_ids') or ())
         )
     ids = _entity_ids(query, entities, catalog, artifact=artifact)
     allowed_ids = {eid.upper() for eid in ids} if ids is not None else None

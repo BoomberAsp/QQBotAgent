@@ -16,18 +16,19 @@ import os
 from functools import lru_cache
 
 from lib.paths import wiki_cache_dir
+from lib.gamedata_source import default_dir
 from lib.game_names import file_stamp
 from pathlib import Path
 
 
 def _gd_dir() -> str:
-    return os.environ.get("GAMEDATA_DIR") or ""
+    return default_dir()
 
 
 def _signature():
     gd = Path(_gd_dir() or ".")
     return tuple(file_stamp(gd / name) for name in
-                 ("manifest.json", "roles.json", "skills.json", "status_catalog.json", "stats_base.json", "role_grants.json")) + (
+                 ("manifest.json", "roles.json", "skills.json", "status_catalog.json", "stats_base.json", "skill_grants.json")) + (
                      file_stamp(Path(wiki_cache_dir()) / "character_details.json"),)
 
 

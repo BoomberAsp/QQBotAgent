@@ -253,7 +253,7 @@ def format_character(entry: dict) -> str:
             if sk.get("des"):
                 lines.append(_indent(sk["des"]))
             if sk.get("des2"):
-                # des2 is the wiki's "†Before Discipline" (pre-enhancement) text.
+                # Official pre-awakening text, with Wiki fallback for old exports.
                 lines.append(_indent(f"强化前: {sk['des2']}"))
             if sk.get("multi"):
                 lines.append("    倍率:")

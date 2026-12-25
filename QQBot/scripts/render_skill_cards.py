@@ -2,7 +2,7 @@
 
 字段归属：
   来自 gamedata：name_cn/title/id/stars/element/class_cn/constellation/desc(签名)/
-                 birthday/height/weight/skills[].name/des/cd/stats(全部 7 维)
+                 birthday/height/weight/skills[].name/des/des2/cd/stats(全部 7 维)
   保留 wiki   ：仅补充解包缺失字段及 skills[].multi/soul/focus/burst*
   新增        ：gamedata 有、wiki 无的角色也会出卡（缺的字段留空/隐藏）
 
@@ -26,7 +26,9 @@ import sys
 QQBOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, QQBOT)
 
-from lib.paths import wiki_cache_dir  # noqa: E402  （依赖上面的 sys.path 引导）
+from lib.paths import wiki_cache_dir  # noqa: E402
+from lib.game_names import localized_text  # noqa: E402
+from lib.gamedata_source import default_dir  # noqa: E402
 
 CACHE = wiki_cache_dir()
 DETAILS = os.path.join(CACHE, "character_details.json")
@@ -38,13 +40,7 @@ CONST_HINT = {}
 
 
 def _gamedata_dir() -> str:
-    env = (os.environ.get("GAMEDATA_DIR") or "").strip()
-    if env:
-        return env
-    root = (os.environ.get("USER_DATA_ROOT") or "").strip()
-    if root:
-        return os.path.join(root, "gamedata")
-    return os.path.join(QQBOT, "..", "data", "gamedata")
+    return default_dir()
 
 
 def load_gamedata(gd_dir: str) -> dict:
@@ -85,9 +81,7 @@ def build_maps(roles: dict, wiki_entries: dict) -> None:
 
 
 def skill_des(gs: dict, sid: str) -> str:
-    sk = gs.get(sid) or {}
-    descs = sk.get("descriptions") or {}
-    return descs.get("zh_hans") or descs.get("zh_hant") or descs.get("en") or ""
+    return localized_text((gs.get(sid) or {}).get("descriptions"))
 
 
 def build_entry(rid: str, g: dict, wiki: dict | None, gd: dict) -> dict:
@@ -164,22 +158,40 @@ def build_entry(rid: str, g: dict, wiki: dict | None, gd: dict) -> dict:
             if mx:
                 entry["stats_max"] = mx
     # 技能：gamedata 覆盖 名字/描述/CD，保留 wiki 的 multi/soul/focus/burst*
-    gskills = g.get("skills") or []
+    # Old roles.json retained :Hide follow-up attacks as slots 4/5.
+    hidden = set(g.get("hidden_skill_ids") or ())
+    gskills = [s for s in (g.get("skills") or []) if s.get("id") not in hidden][:3]
     wskills = (wiki or {}).get("skills") or []
+    exported = gd.get("skills") or {}
+    has_awakening = any((exported.get(ref.get("id")) or {}).get("awaken_level")
+                        for ref in gskills)
     merged = []
     for i, gsk in enumerate(gskills):
         sid = gsk.get("id") or ""
         names = gsk.get("name") or {}
         slot = gsk.get("slot") or i + 1
-        w = next((skill for skill in wskills
-                  if (sid and skill.get("id") == sid)
-                  or (names.get("en") and skill.get("name_en") == names["en"])), None)
+        w = next((sk for sk in wskills if sid and sk.get("id") == sid), None)
+        if w is None and names.get("en"):
+            w = next((sk for sk in wskills if not sk.get("id") and sk.get("name_en") == names["en"]), None)
         if w is None:
-            w = wskills[slot - 1] if isinstance(slot, int) and 1 <= slot <= len(wskills) else {}
+            candidate = wskills[slot - 1] if isinstance(slot, int) and 1 <= slot <= len(wskills) else {}
+            w = {} if candidate.get("id") and candidate["id"] != sid else candidate
         item = dict(w)
+        skill = exported.get(sid) or {}
+        if sid:
+            item["id"] = sid
+        if skill.get("type"):
+            item["type"] = skill["type"]
         item["name"] = names.get("zh_hans") or names.get("zh_hant") or w.get("name") or names.get("en") or ""
         item["name_en"] = (gsk.get("name") or {}).get("en") or w.get("name_en") or ""
-        item["des"] = skill_des(gd.get("skills") or {}, sid) or w.get("des") or ""
+        official = skill_des(exported, sid)
+        item["des"] = official or w.get("des") or ""
+        prior = localized_text(skill.get("descriptions_before_awaken"))
+        if prior:
+            item["des2"] = prior if prior != item["des"] else ""
+        elif has_awakening and official and not skill.get("awaken_level"):
+            # A different slot may have been enhanced in an older Wiki revision.
+            item.pop("des2", None)
         cd = ((gd.get("grants") or {}).get(sid) or {}).get("cooldown")
         item["cd"] = str(cd) if cd is not None else w.get("cd", "")
         item["slot"] = gsk.get("slot") or w.get("slot")
@@ -198,7 +210,7 @@ def build_entry(rid: str, g: dict, wiki: dict | None, gd: dict) -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--force", action="store_true", help="忽略指纹强制重画（换了立绘时用）")
+    ap.add_argument("--force", action="store_true", help="忽略指纹强制重画全部卡片")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--gamedata", default="")
     args = ap.parse_args(argv)
@@ -209,8 +221,13 @@ def main(argv=None) -> int:
         return 2
     gd = load_gamedata(gd_dir)
     roles = gd["roles"]
-    with open(DETAILS, encoding="utf-8") as f:
-        wiki_entries = (json.load(f) or {}).get("data") or {}
+    if not gd["skills"]:
+        print("[错误] skills.json 缺失或为空，停止批量渲染")
+        return 2
+    wiki_entries = {}
+    if os.path.isfile(DETAILS):
+        with open(DETAILS, encoding="utf-8") as f:
+            wiki_entries = (json.load(f) or {}).get("data") or {}
     wiki_by_id = {(e.get("id") or "").strip(): e for e in wiki_entries.values()}
     build_maps(roles, wiki_entries)
 
@@ -242,12 +259,9 @@ def main(argv=None) -> int:
                   f"{'  (新建)' if is_new else ''}")
             continue
         try:
-            before = os.path.isfile(out)
-            if args.force:
-                cr.render_character_card(et)
-            else:
-                cr.render_character_card_if_stale(et)
-            if os.path.isfile(out) and (not before or os.path.getmtime(out) > 0):
+            before = os.stat(out).st_mtime_ns if os.path.isfile(out) else None
+            cr.render_character_card_if_stale(et, force=args.force)
+            if os.stat(out).st_mtime_ns != before:
                 renders += 1
             else:
                 skipped += 1
@@ -258,7 +272,7 @@ def main(argv=None) -> int:
         print(f"渲染 {renders} 张，跳过 {skipped} 张，异常 {len(errors)} 个")
         for rid, err in errors[:8]:
             print(f"  [失败] {rid}: {err}")
-    return 0
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":
