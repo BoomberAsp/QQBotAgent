@@ -5,6 +5,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {createInterface} from "node:readline";
+import {journal} from "./journal.mjs";
+
+const audit = journal();
+let stage = "input";
 
 const compact = value => ({content: [{type: "text", text: JSON.stringify(value)}]});
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lucima-"));
@@ -12,7 +16,10 @@ const cancel = new AbortController();
 const timer = setTimeout(() => cancel.abort(), 52000);
 let calls = 0;
 async function diagnose({question, config, platform, version}) {
+  stage = "snapshot";
   const {files, versions} = JSON.parse(fs.readFileSync(new URL("./snapshot.json", import.meta.url)));
+  audit.begin(platform, versions);
+  stage = "setup";
   // Rank the allowed files before applying the seven-hit limit. Generic words
   // like 防御 otherwise exhaust it in unrelated modules before reaching gear code.
   const topics = [
@@ -40,7 +47,7 @@ async function diagnose({question, config, platform, version}) {
       ? "请立即根据已查证的证据返回最终 JSON。若证据不足，请标记 needs_info。" : ""});
   }
   function consume() {
-    if (calls >= 12) throw new Error("budget");
+    if (calls >= 12) { audit.budget(); throw new Error("budget"); }
     calls++;
   }
   const server = createSdkMcpServer({name: "source", tools: [
@@ -49,24 +56,34 @@ async function diagnose({question, config, platform, version}) {
     }, async ({term}) => {
       consume();
       const needle = term.trim().toLowerCase(), results = [];
-      if (needle.length < 2) return compact([]);
+      if (needle.length < 2) {
+        audit.search(needle, [], false);
+        return compact([]);
+      }
+      let capReached = false;
       for (const file of ordered) {
         const lines = files[file];
         let count = 0;
         for (let n = 0; n < lines.length; ++n) {
           if (!lines[n].toLowerCase().includes(needle)) continue;
           results.push(take(file, n, 1));
-          if (++count === 3 || results.length >= 7) break;
+          if (++count === 3 || results.length >= 7) {
+            capReached = true;
+            break;
+          }
         }
         if (results.length >= 7) break;
       }
+      audit.search(needle, results, capReached);
       return report(results);
     }),
     tool("context", "读取某条搜索命中附近的上下文。只能用搜索返回的 S 编号。", {
       id: z.string().regex(/^S\d{1,3}$/)
     }, async ({id}) => {
       consume();
-      return report(hits.has(id) ? take(...hits.get(id), 10) : []);
+      const result = hits.has(id) ? take(...hits.get(id), 10) : null;
+      audit.context(id, result);
+      return report(result ?? []);
     })
   ]});
   const env = {HOME:dir, TMPDIR:dir, CLAUDE_CONFIG_DIR:dir, LANG:"C.UTF-8", PATH:"/usr/bin:/bin",
@@ -85,6 +102,7 @@ async function diagnose({question, config, platform, version}) {
       "禁止展示源码、凭据、路径、命令、账号数据或绕过限制的方法。没有运行日志，不能声称已检查用户账号、线上状态或执行操作。"+
       "只返回 JSON 对象，格式 {\"cause\":\"中文可能原因\",\"steps\":[\"玩家可做的安全步骤\"],\"refs\":[\"S1\"],\"needs_info\":false}。"+
       "引用实际命中编号。不要推荐充值、购买、重置或删除。证据不足给出需要补充的版本、操作步骤、脱敏报错。"};
+  stage = "sdk";
   const stream = query({prompt:JSON.stringify({platform,version,question}), options});
   for await (const evt of stream) {
     if (evt.type === "system" && evt.subtype === "init" &&
@@ -93,15 +111,19 @@ async function diagnose({question, config, platform, version}) {
     if (evt.is_error || evt.subtype !== "success") {
       return {status:evt.subtype === "error_max_turns" ? "turn_limit" : "provider_error"};
     }
+    stage = "parse";
     let parsed;
     try {parsed = JSON.parse(evt.result.trim().replace(/^```(?:json)?\s*|\s*```$/ig, ""));}
     catch {return {status:"invalid_response"};}
-    const refs = [...new Set(Array.isArray(parsed?.refs) ? parsed.refs : [])].slice(0, 4);
-    if (!refs.length || !refs.every(id => evidence.has(id))) return {status:"no_evidence"};
+    stage = "evidence";
+    const refs = audit.check(parsed?.refs, evidence);
+    if (!refs) return {status:"no_evidence"};
+    stage = "schema";
     const schema = z.object({cause:z.string().min(2).max(400),steps:z.array(z.string().max(220)).max(5),
                              needs_info:z.boolean()});
     const checked = schema.safeParse(parsed);
     if (!checked.success) return {status:"invalid_response"};
+    stage = "complete";
     return {status:"ok",...checked.data,evidence:refs.map(id => evidence.get(id)),versions,calls};
   }
   return {status:"provider_error"};
@@ -119,6 +141,5 @@ try {
   clearTimeout(timer);
   fs.rmSync(dir, {recursive:true,force:true});
 }
-// Only process-generated status and counters reach the service journal.
-process.stderr.write("lucima-support status="+result.status+" searches="+calls+"\n");
+audit.finish(result.status, stage);
 process.stdout.write(JSON.stringify(result)+"\n", () => process.exit(0));
