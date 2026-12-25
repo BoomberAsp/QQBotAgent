@@ -10,7 +10,6 @@ WEB = {"search_web", "web_fetch", "recall_search_result", "resolve_shared_card"}
 MEDIA = {"search_images", "discover_images", "fetch_image"}
 DOCS = {"read_file", "summarize_pdf"}
 RULES = (
-    (r"lucima|璐茜玛|璐西玛|露西玛|报错|闪退|异常|无法登录", {"lucima_diagnose", "lucima_manual"}),
     (r"天气|气温|下雨|降雨|气象", {"get_weather", "get_time", "geocode"}),
     (r"几点了|现在几点|今天几号|当前时间|星期几|周几", {"get_time"}),
     (r"路线|公交|导航|经纬度|附近|怎么走|驾车|步行",
@@ -35,6 +34,9 @@ def select(allowed, message, group=None, reference=None):
     if getattr(group, "game_intent", "") in ("story", "mixed", "clarify"):
         return allowed
     matches = [set(names) for pattern, names in RULES if re.search(pattern, text, re.I)]
+    if re.search(r"lucima|璐茜玛|璐西玛|露西玛|报错|闪退|异常|无法登录", text, re.I):
+        # Troubleshooting can also require the manual, gear matching or a quote.
+        matches.append({name for name in allowed if name.startswith("lucima_")})
     if reference:
         matches.append(WEB)
     if getattr(group, "document_paths", None):
