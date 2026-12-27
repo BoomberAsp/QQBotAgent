@@ -118,7 +118,7 @@ def test_bili_detail_distinguishes_restrictions_from_missing_videos():
 def test_bili_missing_ocr_dependencies_warn_once_without_fetching(monkeypatch):
     warning = unittest.mock.Mock()
     lookup = AsyncMock()
-    monkeypatch.setattr(bili_card_lookup, "logger", SimpleNamespace(warning=warning))
+    monkeypatch.setattr(bili_card_lookup, "logger", SimpleNamespace(warning=warning, info=unittest.mock.Mock()))
     monkeypatch.setattr(bili_card_lookup, "find_spec", lambda name: None)
     monkeypatch.setattr(bili_card_lookup.ocr_client, "configured_ocr", lambda: None)
     monkeypatch.setattr(bili_card_lookup, "_next_ocr_warning", 0.0)
@@ -357,3 +357,179 @@ class GroupCardRuntimeTests(unittest.IsolatedAsyncioTestCase):
             original.message_id = "auto-disabled"
             self.store.configure(scope, receive_all=True, card_auto_preview=False)
             assert not group_runtime.automatic_card_preview(original, self.store.group(scope)["config"], time.time())
+
+
+def test_corner_badge_is_excluded_without_hiding_other_differences():
+    from io import BytesIO
+    import numpy as np
+
+    # Synthetic 160x90 cover. No originals, OCR output or expiring URLs in fixtures.
+    rng = np.random.default_rng(42)
+    raw = rng.integers(24, 170, size=(90, 160, 3), dtype=np.uint8)
+    buf = BytesIO()
+    Image.fromarray(raw).save(buf, format="PNG")
+    clean = raw.astype(np.float32) / 255
+    marked = clean.copy()
+    marked[:15, 118:] = (1, 0, 0.6)
+    # Demonstrate the false negative with the original mask.
+    mask = np.ones((90, 160), dtype=bool)
+    mask[25:58, 62:98] = False
+    mask[:4] = mask[-15:] = False
+    mask[:, :3] = mask[:, -3:] = False
+    assert np.corrcoef(clean[mask].ravel(), marked[mask].ravel())[0, 1] < 0.98
+
+    def score(pixels):
+        return bili_card_lookup._scores(pixels, [(None, buf.getvalue())])[0][:2]
+
+    assert score(marked) == pytest.approx((1, 0))
+    assert score(clean) == pytest.approx((1, 0))
+    # Identical-sized differences just below / left of the badge still count.
+    for area in (np.s_[15:30, 118:], np.s_[:15, 76:118]):
+        changed = marked.copy()
+        changed[area] = (1, 0, 0.6)
+        assert score(changed)[0] < 0.98
+
+
+@pytest.fixture
+def card_logs(monkeypatch):
+    from collections import OrderedDict
+    logger = unittest.mock.Mock()
+    monkeypatch.setattr(bili_card_lookup, "logger", logger)
+    monkeypatch.setattr(bili_card_lookup, "_CACHE", OrderedDict())
+    monkeypatch.setattr(bili_card_lookup, "_wbi_cache", (0, ""))
+    monkeypatch.setattr(bili_card_lookup.ocr_client, "configured_ocr", lambda: {"key": "private_key"})
+    monkeypatch.setattr(bili_card_lookup, "_missing_local_ocr", lambda: ["easyocr"])
+
+    def records():
+        assert "private_" not in str(logger.mock_calls)
+        return [json.loads(call.args[1]) for call in logger.info.call_args_list]
+    return records
+
+
+@pytest.mark.parametrize("stage,reason", [
+    ("preview_download", "http_status"),
+    ("preview_crop", "invalid_image_or_layout"),
+    ("ocr", "invalid_nickname"),
+    ("ocr", "ocr_error"),
+    ("navigation", "missing_navigation_data"),
+    ("author_search", "api_rejected"),
+    ("author_search", "author_not_found"),
+    ("candidates", "insufficient_candidates"),
+    ("cover_download", "http_status"),
+    ("cover_match", "unscorable_covers"),
+    ("cover_match", "low_score"),
+    ("cover_match", "high_error"),
+    ("cover_match", "ambiguous_cover"),
+    ("details", "identity_mismatch"),
+    ("details_fallback", None),
+])
+def test_lookup_diagnostics(stage, reason, monkeypatch, card_logs):
+    b = bili_card_lookup
+    def respond(request):
+        host, path = request.url.host, request.url.path
+        if host == "qq.ugcimg.cn":
+            if stage == "preview_download":
+                return httpx.Response(403)
+        elif path.endswith("/nav"):
+            images = {key: "https://i.hdslb.com/" + "a" * 32 + ".png" for key in ("img_url", "sub_url")}
+            return httpx.Response(200, json={"code": -101, "data": {} if stage == "navigation" else {"wbi_img": images}})
+        elif path.endswith("/search/type"):
+            if reason == "api_rejected":
+                return httpx.Response(200, json={"code": -412, "message": "private_message"})
+            videos = [{"title": "private_title", "pic": f"https://i.hdslb.com/{i}.jpg",
+                       "bvid": f"BV{i}xx411c7mD"} for i in (1, 2)]
+            users = [{"mid": 1, "uname": "private_author", "res": videos[:1] if stage == "candidates" else videos}]
+            return httpx.Response(200, json={"code": 0, "data": {"result": [] if stage == "author_search" else users}})
+        elif path.endswith("/view"):
+            if stage == "details_fallback":
+                return httpx.Response(412)
+            return httpx.Response(200, json={"code": 0, "data": {"bvid": "wrong"}})
+        elif stage == "cover_download" and path.startswith("/1.jpg"):
+            return httpx.Response(429)
+        return httpx.Response(200, content=b"private_image", headers={"content-type": "image/jpeg"})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
+    if stage != "preview_crop":
+        monkeypatch.setattr(b, "_preview_parts", lambda _: (Image.new("L", (80, 45)), object()))
+    request = AsyncMock(return_value={"content": "private_author" if stage != "ocr" else "private_url/"})
+    if reason == "ocr_error":
+        request.side_effect = httpx.ReadTimeout("private_exception")
+    monkeypatch.setattr(b.ocr_client, "request_ocr", request)
+
+    def ranks(_, covers):
+        if reason == "unscorable_covers":
+            return []
+        score = 0.92206 if reason == "low_score" else 0.998
+        error = 0.046 if reason == "high_error" else 0.01
+        return [(score, error, covers[0][0]), (0.99 if reason == "ambiguous_cover" else 0.4, 0.1, covers[1][0])]
+    monkeypatch.setattr(b, "_scores", ranks)
+    result = asyncio.run(b.recover(PREVIEW + "?token=private_token"))
+    assert bool(result) == (reason is None)
+    record, = card_logs()
+    assert (record["stage"], record.get("reason")) == (stage, reason)
+    assert record["outcome"] == ("resolved" if result else "failed")
+    assert record["elapsed_ms"] >= 0
+    if reason == "low_score":
+        assert record["score"] == 0.92206 and record["candidates"] == 2
+    if reason == "api_rejected":
+        assert record["api_code"] == -412
+    if stage == "details_fallback":
+        assert record["http_status"] == 412
+
+
+def test_lookup_error_and_cache_are_correlated_with_public_ref(monkeypatch, card_logs):
+    lookup = AsyncMock(side_effect=httpx.ConnectError("private_exception"))
+    monkeypatch.setattr(bili_card_lookup, "_lookup", lookup)
+    monkeypatch.setattr(conversation_events, "record", lambda *args, **kw: "a" * 16)
+    monkeypatch.setattr(shared_cards, "_cards", lambda *args, **kw: [])
+    for _ in range(2):
+        card = shared_cards.SharedCard("哔哩哔哩", "private_title", preview_url=PREVIEW)
+        session = shared_cards.CardSession(SimpleNamespace(event="private_event"), card, (), None, True)
+        result, ref = asyncio.run(session.read(focus=False))
+        assert ref and not result.url
+    first, cached = card_logs()
+    assert first["reason"] == "exception" and first["exception"] == "ConnectError"
+    assert cached["reason"] == "negative_cache"
+    assert first["ref"] == cached["ref"] == ref
+    lookup.assert_awaited_once()
+
+
+@pytest.mark.parametrize("top,mae,gap,expected", [
+    # Anonymized post-mask measurements from the four production replays.
+    (0.07928, 0.30067, 0.10264, False),
+    (0.32897, 0.28726, 0.27679, False),
+    (0.99539, 0.01826, 0.77516, True),
+    (0.99761, 0.01271, 1.01406, True),
+])
+def test_replayed_match_decisions(top, mae, gap, expected, monkeypatch, card_logs):
+    b = bili_card_lookup
+    candidates = [b._Candidate(b.Video(f"BV{i}xx411c7mD", "private_title", "private_author", ""),
+                               str(i), f"cover{i}") for i in (1, 2, 3)]
+    monkeypatch.setattr(b, "_read", AsyncMock(return_value=b"cover"))
+    monkeypatch.setattr(b, "_read_preview", AsyncMock(return_value=("author", object())))
+    monkeypatch.setattr(b, "_author_covers", AsyncMock(return_value=candidates))
+    ranks = [(top, mae, candidates[0]), (top - gap, 0.3, candidates[1]), (-0.5, 0.4, candidates[2])]
+    monkeypatch.setattr(b, "_scores", lambda *_: ranks)
+    details = AsyncMock(side_effect=b._DetailsBlocked)
+    monkeypatch.setattr(b, "_api", details)
+    result = asyncio.run(b.recover(PREVIEW))
+    assert result == (candidates[0].video if expected else None)
+    assert details.await_count == int(expected)
+    entry, = card_logs()
+    assert (entry["score"], entry["gap"], entry["error"]) == (top, gap, mae)
+    assert entry.get("reason") == (None if expected else "low_score")
+
+
+def test_direct_and_missing_link_diagnostics(monkeypatch, card_logs):
+    monkeypatch.setattr(conversation_events, "record", lambda *args, **kw: "b" * 16)
+    monkeypatch.setattr(shared_cards, "_cards", lambda *args, **kw: [])
+    monkeypatch.setattr(builtin_tools, "_fetch_raw", AsyncMock(return_value="private_fetch_error"))
+    for url in ("https://b23.tv/private_url", ""):
+        card = shared_cards.SharedCard("哔哩哔哩", "private_title", url=url)
+        session = shared_cards.CardSession(SimpleNamespace(event="private_event"), card, (), None, True)
+        result, _ = asyncio.run(session.read(focus=False))
+        assert not result.url
+    direct, missing = card_logs()
+    assert direct["stage"] == "direct_link" and direct["link_failure"] == "fetch_failed"
+    assert missing["stage"] == "input" and missing["reason"] == "no_usable_link_or_preview"

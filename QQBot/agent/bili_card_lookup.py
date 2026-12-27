@@ -2,6 +2,8 @@
 
 import asyncio
 from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
 from html import unescape
@@ -43,6 +45,45 @@ _LOOKUP_LOCK = asyncio.Lock()
 _CACHE = OrderedDict()
 _wbi_cache = (0.0, "")
 _next_ocr_warning = 0.0
+_diagnostic = ContextVar("bili_card_diagnostic", default=None)
+
+
+@contextmanager
+def diagnostics():
+    """One safe summary per resolution. The Host can attach the generated card ref."""
+    current = _diagnostic.get()
+    if current is not None:
+        yield current
+        return
+    fields = {}
+    token = _diagnostic.set(fields)
+    started = time.monotonic()
+    try:
+        yield fields
+    finally:
+        _diagnostic.reset(token)
+        if "stage" in fields:
+            fields["elapsed_ms"] = round((time.monotonic() - started) * 1000)
+            logger.info("[bili_card] {}", json.dumps(fields, separators=(",", ":"), allow_nan=False))
+
+
+def _step(stage, **counts):
+    trace = _diagnostic.get()
+    if trace is not None:
+        trace.update(stage=stage, **counts)
+        trace.pop("reason", None)
+
+
+def link_failure(reason, status=None):
+    _step("direct_link", link_failure=reason, link_status=status)
+
+
+def _problem(reason, **metrics):
+    # Never log URLs, names, titles, OCR output, API payloads or exception messages.
+    trace = _diagnostic.get()
+    if trace is not None:
+        trace.setdefault("reason", reason)
+        trace.update(metrics)
 
 
 @dataclass(frozen=True)
@@ -102,15 +143,22 @@ def _cover_url(value):
 
 async def _read(client, url, content_type, limit, *, report_block=False):
     async with client.stream("GET", url) as response:
-        if report_block and response.status_code in (412, 429):
-            raise _DetailsBlocked
-        if response.status_code != 200 or not response.headers.get("content-type", "").lower().startswith(content_type):
+        if response.status_code != 200:
+            _problem("http_status", http_status=response.status_code)
+            if report_block and response.status_code in (412, 429):
+                raise _DetailsBlocked
+            return b""
+        if not response.headers.get("content-type", "").lower().startswith(content_type):
+            _problem("unexpected_content_type")
             return b""
         data = bytearray()
         async for chunk in response.aiter_bytes():
             if len(data) + len(chunk) > limit:
+                _problem("response_too_large")
                 return b""
             data.extend(chunk)
+        if not data:
+            _problem("empty_response")
         return bytes(data)
 
 
@@ -119,13 +167,17 @@ async def _api(client, path, query="", *, guest_nav=False, report_block=False):
                        512 * 1024, report_block=report_block)
     payload = json.loads(body) if body else {}
     if not isinstance(payload, dict):
+        _problem("invalid_api_payload")
         return {}
     if report_block and payload.get("code") in (-412, -429):
+        _problem("details_restricted", api_code=payload["code"])
         raise _DetailsBlocked
     if payload.get("code") == 0 or guest_nav:
         data = payload.get("data")
         if isinstance(data, dict):
             return data
+    code = payload.get("code")
+    _problem("api_rejected", api_code=code if type(code) is int else None)
     return {}
 
 
@@ -236,15 +288,18 @@ def _missing_local_ocr():
 def _recognize_local(name):
     from lib.ocr_engine import _get_reader
     if not _OCR_LOCK.acquire(blocking=False):
+        _problem("local_ocr_busy")
         return ""
     try:
         rows = _get_reader(download_enabled=False).recognize(np.asarray(name), detail=1)
     except (ImportError, OSError, RuntimeError) as exc:
+        _problem("local_ocr_error", exception=type(exc).__name__)
         _warn_ocr_unavailable(type(exc).__name__)
         return ""
     finally:
         _OCR_LOCK.release()
     if len(rows) != 1 or rows[0][2] < 0.45:
+        _problem("local_ocr_unreliable", rows=len(rows))
         return ""
     return _nickname(rows[0][1])
 
@@ -252,18 +307,24 @@ def _recognize_local(name):
 async def _read_preview(body, config):
     name, cover = await asyncio.to_thread(_preview_parts, body)
     if name is None:
+        _problem("invalid_image_or_layout")
         return "", None
+    _step("ocr")
     if config:
         try:
             crop = name.resize((name.width * 2, name.height * 2), Image.Resampling.LANCZOS)
             response = await ocr_client.request_ocr(crop, config, _AUTHOR_PROMPT, timeout=6, max_tokens=160)
             if author := _qwen_nickname(response):
                 return author, cover
+            _problem("invalid_nickname")
         except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError) as exc:
+            status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+            _problem("ocr_error", exception=type(exc).__name__, ocr_status=status)
             if _missing_local_ocr():
                 _warn_ocr_unavailable("OCR_MODEL " + type(exc).__name__)
                 return "", None
     if not _missing_local_ocr():
+        _step("local_ocr")
         return await asyncio.to_thread(_recognize_local, name), cover
     return "", None
 
@@ -280,17 +341,22 @@ def _duration(value):
 
 
 async def _author_covers(client, author):
+    _step("navigation")
     key = await _wbi_key(client)
     if not key:
+        _problem("missing_navigation_data")
         return []
     params = {"search_type": "bili_user", "keyword": author, "page": 1, "wts": int(time.time())}
     query = urlencode(sorted(params.items()))
     signature = hashlib.md5((query + key).encode(), usedforsecurity=False).hexdigest()
+    _step("author_search")
     search = await _api(client, "x/web-interface/wbi/search/type", query + "&w_rid=" + signature)
     users = [row for row in (search.get("result") or []) if isinstance(row, dict) and row.get("mid")
              and isinstance(row.get("uname"), str) and _author_key(row["uname"]) == author]
     if not 1 <= len(users) <= 3:
+        _problem("author_not_found" if not users else "ambiguous_author", exact_authors=len(users))
         return []
+    _step("candidates", exact_authors=len(users))
     covers = {}
     for user in users:
         for row in (user.get("res") or [])[:3]:
@@ -307,9 +373,10 @@ async def _author_covers(client, author):
 
 
 def _scores(preview, covers):
-    # QQ overlays cover the middle and the view counts at the bottom.
+    # Coordinates refer to the normalized 160 x 90 cover, not the full card.
     mask = np.ones(preview.shape[:2], dtype=bool)
-    mask[25:58, 62:98] = False
+    mask[25:58, 62:98] = False  # central play button
+    mask[:15, 118:] = False     # top-right QQ badge
     mask[:4] = mask[-15:] = False
     mask[:, :3] = mask[:, -3:] = False
     target = preview[mask].ravel()
@@ -329,35 +396,57 @@ def _scores(preview, covers):
 async def _lookup(url, ocr_config=None):
     async with httpx.AsyncClient(headers=_HEADERS, trust_env=False, follow_redirects=False, timeout=4,
                                  limits=httpx.Limits(max_connections=4)) as client:
+        _step("preview_download")
         body = await _read(client, url, "image/", _MAX_IMAGE_BYTES)
+        if not body:
+            _problem("empty_preview")
+            return None
+        _step("preview_crop")
         author, preview = await _read_preview(body, ocr_config)
         if not author:
+            _problem("unreadable_author")
             return None
         candidates = await _author_covers(client, author)
         if len(candidates) < 2:
+            _problem("insufficient_candidates", candidates=len(candidates))
             return None
+        _step("cover_download", candidates=len(candidates))
         bodies = await asyncio.gather(*(_read(client, item.cover_url, "image/", _MAX_IMAGE_BYTES) for item in candidates),
                                       return_exceptions=True)
-        available = [(item, data) for item, data in zip(candidates, bodies) if isinstance(data, bytes)]
+        available = [(item, data) for item, data in zip(candidates, bodies) if isinstance(data, bytes) and data]
+        if len(available) != len(candidates):
+            failures = [type(data).__name__ for data in bodies if isinstance(data, Exception)]
+            _problem("incomplete_downloads", downloaded=len(available), exceptions=failures)
+            return None
+        _step("cover_match", downloaded=len(available))
         ranked = await asyncio.to_thread(_scores, preview, available)
         if len(ranked) != len(candidates):
+            _problem("unscorable_covers", ranked=len(ranked))
             return None
         score, error, selected = ranked[0]
-        if score < 0.98 or error > 0.04 or score - ranked[1][0] < 0.1:
-            return None
+        gap = score - ranked[1][0]
+        metrics = dict(score=round(score, 5), error=round(error, 5), gap=round(gap, 5))
+        for rejected, reason in ((score < 0.98, "low_score"), (error > 0.04, "high_error"),
+                                 (gap < 0.1, "ambiguous_cover")):
+            if rejected:
+                _problem(reason, **metrics)
+                return None
+        _step("details", **metrics)
         bvid = selected.video.bvid
         try:
             video = await _api(client, "x/web-interface/view", urlencode({"bvid": bvid}), report_block=True)
         except _DetailsBlocked:
             # The exact author and unique cover already match a video in Bilibili's public results.
             if not selected.video.title:
+                _problem("restricted_missing_title", missing_title=True)
                 return None
-            logger.info("[bili_card] Video details restricted; using the matched author's public video record")
+            _step("details_fallback")
             return selected.video
         account = video.get("owner") or {}
         title = video.get("title")
         if (not isinstance(account, dict) or video.get("bvid") != bvid or str(account.get("mid")) != selected.owner_id
                 or not isinstance(title, str) or not title.strip() or _author_key(account.get("name")) != author):
+            _problem("identity_mismatch" if video else "missing_details")
             return None
         return Video(bvid, title, account["name"], video.get("desc") or "",
                      _duration(video.get("duration")), video.get("tname") or "")
@@ -365,23 +454,47 @@ async def _lookup(url, ocr_config=None):
 
 async def recover(url):
     """Bound network and OCR work and reuse recent resolutions across triggers."""
+    with diagnostics() as trace:
+        _step("preview_url")
+        trace["outcome"] = "failed"
+        try:
+            result = await _recover(url)
+        except asyncio.CancelledError:
+            trace["outcome"] = "cancelled"
+            raise
+        if result is not None:
+            trace["outcome"] = "resolved"
+        else:
+            trace.setdefault("reason", "no_match")
+        return result
+
+
+async def _recover(url):
     url = preview_url(url)
     if not url:
+        _problem("invalid_preview_url")
         return None
     try:
+        _step("queue")
         async with asyncio.timeout(13):
             async with _LOOKUP_LOCK:
                 cached = _CACHE.get(url)
                 if cached and cached[0] > time.monotonic():
                     _CACHE.move_to_end(url)
+                    _step("cache")
+                    if cached[1] is None:
+                        _problem("negative_cache")
                     return cached[1]
+                _step("ocr_config")
                 config = ocr_client.configured_ocr()
                 if not config and (missing := _missing_local_ocr()):
+                    _problem("ocr_unavailable")
                     _warn_ocr_unavailable("OCR_MODEL unconfigured; missing " + ", ".join(missing))
                     return None
                 try:
                     result = await _lookup(url, config)
-                except (httpx.HTTPError, ValueError, TypeError, RuntimeError, OSError):
+                except (httpx.HTTPError, ValueError, TypeError, RuntimeError, OSError) as exc:
+                    _problem("exception", exception=type(exc).__name__)
                     result = None
                 _CACHE[url] = (time.monotonic() + (600 if result else 30), result)
                 _CACHE.move_to_end(url)
@@ -389,4 +502,5 @@ async def recover(url):
                     _CACHE.popitem(last=False)
                 return result
     except TimeoutError:
+        _problem("timeout")
         return None

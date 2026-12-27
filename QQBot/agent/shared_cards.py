@@ -201,14 +201,17 @@ async def _resolve_link(card):
     try:
         result = await asyncio.wait_for(_fetch_raw(card.url), 9)
     except asyncio.TimeoutError:
+        bili_card_lookup.link_failure("timeout")
         return fallback
     if isinstance(result, str):
+        bili_card_lookup.link_failure("fetch_failed")
         return fallback
     body, status, content_type, final_url, _ = result
     final = _bili_url(final_url) if card.source == "哔哩哔哩" else _ordinary_url(final_url)
     if card.source == "哔哩哔哩" and urlsplit(final).hostname in _SHORT_HOSTS:
         final = ""
     if not final:
+        bili_card_lookup.link_failure("unrecognized_destination", status)
         return fallback
     title, summary = card.title, card.summary
     if status < 400 and "text/html" in content_type:
@@ -323,19 +326,27 @@ class CardSession:
         if source is None or self.attempted:
             return None, ""
         self.attempted = True
-        card = replace(await resolve(source), preview_url="")
-        if not valid():
-            return None, ""
-        if row:
-            ref = row[0]
-            if card.url:
-                events.update_shared_card(self.context, ref, aliases=self.aliases, card=asdict(card), summary=preview(card))
+        with bili_card_lookup.diagnostics() as trace:
+            card = replace(await resolve(source), preview_url="")
+            if not valid():
+                trace.update(stage="session", outcome="discarded", reason="expired")
+                return None, ""
+            if row:
+                ref = row[0]
+                if card.url:
+                    events.update_shared_card(self.context, ref, aliases=self.aliases, card=asdict(card), summary=preview(card))
+                else:
+                    card = existing
             else:
-                card = existing
-        else:
-            detail = {"card": asdict(card), "aliases": self.aliases}
-            ref = events.record(_KIND, preview(card), detail, context=self.context, public=True,
-                                event_key=self.aliases[0] if self.aliases else self.context.event)
+                detail = {"card": asdict(card), "aliases": self.aliases}
+                ref = events.record(_KIND, preview(card), detail, context=self.context, public=True,
+                                    event_key=self.aliases[0] if self.aliases else self.context.event)
+            if "stage" in trace or not card.url:
+                if "stage" not in trace:
+                    trace.update(stage="input", reason="no_usable_link_or_preview")
+                trace["outcome"] = "resolved" if card.url else "failed"
+                if ref and re.fullmatch("[0-9a-f]{16}", ref):
+                    trace["ref"] = ref
         self.row = next(iter(_cards(self.context, ref=ref)), row) if ref else row
         if focus:
             self._remember_focus(ref)
