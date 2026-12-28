@@ -8,6 +8,15 @@ import time
 
 
 _TTL = 300
+GROUP_FOLLOWUP_SECONDS = 30
+_GROUP_FOLLOWUP = re.compile(
+    r"(?:请|麻烦)?(?:帮我|帮忙)?(?:"
+    r"(?:这|那)(?:个|里|边)?(?:是)?(?:啥|什么|为什么)"
+    r"|(?:[这那](?:个|里|边)?)?(?:是)?(?:怎么回事|咋回事|什么情况|怎么了|咋了|什么问题)"
+    r"|(?:这(?:个|里)?|那(?:个|里)?)?(?:是)?(?:什么(?:意思|原因)|啥意思|怎么(?:办|解决|处理|弄|修)|咋(?:办|解决|弄))"
+    r"|(?:看一?看|看下|看一下|分析一下|解释一下)(?:这(?:个|里)|那(?:个|里))?"
+    r")(?:啊|呀|呢|嘛|吗|呗)?[？?！!。～~]*"
+)
 _MAX_SCOPES = 512
 _recent = OrderedDict()
 _private_batches = {}
@@ -22,6 +31,11 @@ _REF = re.compile(
     r"|^(?:那|这)?(?:左边|右边|上边|下边|中间|左上|右下).{0,4}(?:呢|那个|这个|[？?])"
 )
 _CN_NUMBERS = dict(zip("一二三四五六七八九十", range(1, 11)), 两=2)
+
+
+def group_followup(text):
+    """Short deictic questions need a recent upload from this speaker."""
+    return bool(_GROUP_FOLLOWUP.fullmatch(re.sub(r"\s+", "", text)))
 
 
 def reference(text):

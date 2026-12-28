@@ -1,15 +1,18 @@
 """Group-only orchestration. Personal session routers are never entered here."""
 import asyncio
+import hashlib
 import json
 import os
 import re
 import time
 from collections import deque
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
+
+from loguru import logger
 
 from lib.game_intent import GAMEPLAY_TOOLS, classify_group_followup, game_intent, game_reply_rule
 from lucima_bridge.client import GROUP_LOGIN_CONFIRM_HINT, is_bare_login_confirmation
@@ -77,8 +80,29 @@ def get_store():
 
 
 def member_tag(view):
-    import hashlib
     return hashlib.sha256(identity_for(view).encode()).hexdigest()[:10]
+
+
+def _previous_group_image(ring, view, now, *, implicit):
+    """Use the original upload time, even if an earlier follow-up already loaded it."""
+    for timestamp, _, _, event, previous in reversed(ring):
+        if previous is None or event == view.message_id or timestamp > now:
+            continue
+        if view.reply_message_id:
+            if event == view.reply_message_id:
+                return previous
+            continue
+        if identity_for(previous) != identity_for(view):
+            continue
+        if not implicit:
+            return previous if now - timestamp <= 300 else None
+        if previous.is_sticker or previous.addressed_elsewhere:
+            return None
+        window = image_context.GROUP_FOLLOWUP_SECONDS
+        if now - timestamp <= window and 0 <= view.received_at - previous.received_at <= window:
+            return previous
+        return None
+    return None
 
 
 def story_topic_anchor(view, store, scope, generation, actor, ring, now, *, with_timestamp=False):
@@ -194,6 +218,7 @@ class GroupRun:
     history_anchor: str = ""
     prefix_length: int = 0
     event_limit: int = 5
+    vision_trace: str = ""
 
     def messages(self, agent, text, images=None):
         from .context import _delegate_depth
@@ -835,7 +860,7 @@ async def run_group_turn(view, sender=None):
             if offer_stickers and persona != "assistant" and "send_sticker" in allowed and intent in {"", "undecided"}:
                 from .media_tools import group_sticker_candidates
                 run.sticker_choices = group_sticker_candidates(persona, scope, question)
-            group_workspace = store.root / "workspaces" / __import__('hashlib').sha256(scope.encode()).hexdigest()
+            group_workspace = store.root / "workspaces" / hashlib.sha256(scope.encode()).hexdigest()
             group_workspace.mkdir(parents=True,exist_ok=True)
             try:
                 from .survey_flow import prompt_hint as _survey_prompt_hint
@@ -871,43 +896,66 @@ async def run_group_turn(view, sender=None):
                 image_key = (scope, generation, identity_for(view))
                 referring, ordinal = image_context.reference(question)
                 referring = referring or image_source_tools.wants_search(question)
+                quoted = bool(view.reply_message_id or view.has_image_quote or view.reply_context
+                              or view.reply_author_id or view.card_quote_refs or view.quoted_card)
+                implicit = (
+                    not (summary or quoted or referring or view.other_mentions or view.shared_card)
+                    and ((explicit and not question) or image_context.group_followup(question))
+                )
+                previous = None
+                source = "current" if has_image else "none"
+                error = ""
                 attachments = []
-                if summary or view.reply_message_id:
+                if summary or view.reply_message_id or view.has_image_quote:
                     try:
                         attachments = await view.load_attachments()
-                    except Exception:
-                        attachments = []
+                    except Exception as exc:
+                        error = type(exc).__name__
                 event_attachments = attachments
-                # Keep upload provenance before ordinary vision adds quoted images.
+                # A current attachment or an exact quote wins. Resolve the target
+                # before looking in the cache: a newer overheard upload may still be lazy.
                 battle_uploads = [att for att in attachments if not att.quoted]
-                if "parse_battle_screenshots" in allowed and (referring or view.reply_message_id):
+                current_images = image_context.images_only(attachments)
+                if current_images:
+                    if any(att.quoted for att in current_images):
+                        source = "quote"
+                elif not has_image and (implicit or view.reply_message_id or (referring and not quoted)):
+                    previous = _previous_group_image(ring, view, now, implicit=implicit)
+                    if implicit:
+                        source = "recent_mention" if not question else "recent_question"
+                    else:
+                        source = "quote" if view.reply_message_id else "reference"
+                        if previous is None:
+                            recalled = image_context.recall(image_key, view.reply_message_id)
+                            if image_context.local_images(recalled, str(group_workspace)):
+                                attachments = [*attachments, *recalled]
+                                source += "_cache"
+                if "parse_battle_screenshots" in allowed and previous is None and (referring or view.reply_message_id):
                     battle_uploads.extend(
                         image_context.recall(image_key, view.reply_message_id, uploads_only=True)
                     )
-                if not image_context.images_only(attachments) and (referring or view.reply_message_id):
-                    recalled = image_context.recall(image_key, view.reply_message_id)
-                    if image_context.local_images(recalled, str(group_workspace)):
-                        attachments = [*attachments, *recalled]
-                    if not image_context.images_only(attachments):
-                        previous = next((
-                            item for item in reversed(ring)
-                            if item[4] is not None and item[3] != view.message_id and
-                            (item[3] == view.reply_message_id if view.reply_message_id else
-                             item[1] == member_tag(view) and now - item[0] <= 300)
-                        ), None)
-                        if previous:
-                            from dataclasses import replace
-                            try:
-                                previous_view = previous[4]
-                                previous_attachments = await previous_view.load_attachments()
-                                if identity_for(previous_view) == identity_for(view):
-                                    battle_uploads.extend(att for att in previous_attachments if not att.quoted)
-                                attachments = [replace(att, quoted=True) for att in previous_attachments]
-                            except Exception:
-                                attachments = []
+                if previous is not None:
+                    try:
+                        prior = image_context.images_only(await previous.load_attachments())
+                        if implicit:
+                            prior = [att for att in prior if not att.quoted]
+                        elif identity_for(previous) == identity_for(view):
+                            battle_uploads.extend(att for att in prior if not att.quoted)
+                        attachments = attachments + [replace(att, quoted=True) for att in prior]
+                    except Exception as exc:
+                        error = type(exc).__name__
+                if has_image or referring or implicit or quoted:
+                    run.vision_trace = hashlib.sha256(view.message_id.encode()).hexdigest()[:12]
+                    candidates = image_context.images_only(attachments)
+                    local_count = len(image_context.local_images(candidates, str(group_workspace)))
+                    target = previous or view
+                    count = max(len(candidates), target.attachment_kinds.count("image"))
+                    logger.info("[group_vision] event={} source={} candidates={} local={} failed={} error={}",
+                                run.vision_trace, source, count, local_count, count - local_count, error or "-")
                 if not valid():
                     return ""
-                image_context.remember(image_key, view.message_id, attachments, str(group_workspace))
+                if not implicit:
+                    image_context.remember(image_key, view.message_id, attachments, str(group_workspace))
                 if referring or ordinal is not None:
                     attachments = image_context.select(attachments, ordinal)
                     if not image_context.images_only(attachments):
@@ -933,9 +981,11 @@ async def run_group_turn(view, sender=None):
                         client = alternate
                 if not getattr(client, "supports_vision", False):
                     images = []
-                if images and any(att.quoted for att in local):
+                if implicit and not question and images:
+                    prompt = "（成员单独 @ 了你，请结合该成员刚刚上传的图片回应。）"
+                elif images and any(att.quoted for att in local):
                     prompt += "（结合本轮引用的图片回应。）"
-                if (has_image or referring or image_context.images_only(attachments)) and not images:
+                if (has_image or referring or previous is not None or image_context.images_only(attachments)) and not images:
                     prompt += "（本轮没有直接读取图像内容，请勿猜测。）"
                 if image_source_tools.TOOL_NAME in allowed:
                     allowed.discard(image_source_tools.TOOL_NAME)

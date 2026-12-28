@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from uuid import uuid4
 
+from loguru import logger
+
 from lib.token_ledger import cache_probe
 from .tool_registry import ToolRegistry
 from .tool_budget import WEB_LIMITS, ToolBudget, delegated_budget, tool_outcome
@@ -549,6 +551,16 @@ class Agent:
             )
             has_history = (history_head is not None and len(messages) > prefix_length
                            and messages[prefix_length] is history_head)
+            if group_run is not None and group_run.vision_trace and not inherited_budget:
+                # Count surviving content parts after encoding and budget trimming,
+                # including any text-only retry after an upstream vision rejection.
+                image_count = sum(
+                    part.get("type") == "image_url"
+                    for message in messages if isinstance(message.get("content"), list)
+                    for part in message["content"]
+                )
+                logger.info("[group_vision] event={} round={} model={} images={}",
+                            group_run.vision_trace, iteration, getattr(llm_client, "model", "-"), image_count)
             with cache_probe(
                 messages, request_tools, iteration, prefix_length=prefix_length,
                 anchor=group_run.history_anchor if has_history else "",

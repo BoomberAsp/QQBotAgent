@@ -1238,6 +1238,143 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         await runtime.run_group_turn(view(message="unrelated-next-message"), self.sender)
         self.assertIn("请引用原文件", self.sender.send_group_text.await_args.args[0])
 
+    async def test_bare_mention_and_followup_use_same_upload_in_model_requests(self):
+        from PIL import Image
+        from agent.agent import Agent
+        from agent.context import _current_user_workspace
+        from agent.inbound import Attachment
+        from agent.tool_registry import ToolRegistry
+
+        photo = view(message="overheard-photo", attachment_kinds=("image",))
+        photo.text = ""
+        photo.mentioned = False
+        self.store.configure(scope_for(photo), receive_all=True, mode="follow", active_enabled=True)
+
+        async def download(_):
+            path = Path(_current_user_workspace.get()) / "photo.png"
+            Image.new("RGB", (16, 16), "blue").save(path)
+            return [Attachment("image", str(path))]
+
+        photo.resolver = NS(resolve=AsyncMock(side_effect=download))
+        client = self.fake._model_router.flash_client
+        client.supports_vision = True
+        client.model = "vision-test"
+        client.chat_completion_with_tools = AsyncMock(return_value={"content": "看到了"})
+        self.fake.agent = Agent(client, ToolRegistry(), str(self.store.root))
+        self.fake.agent._audit_dir = str(self.store.root)
+        await runtime.run_group_turn(photo, self.sender)
+        photo.resolver.resolve.assert_not_awaited()
+
+        mention = view(message="mention-only")
+        mention.text = ""
+        follow = view(message="followup")
+        follow.mentioned = False
+        follow.text = "这是怎么回事"
+        with (patch("agent.group_runtime.logger") as binding_log,
+              patch("agent.agent.logger") as request_log):
+            await runtime.run_group_turn(mention, self.sender)
+            await runtime.run_group_turn(follow, self.sender)
+        photo.resolver.resolve.assert_awaited_once()
+        self.assertEqual(client.chat_completion_with_tools.await_count, 2)
+        for call in client.chat_completion_with_tools.await_args_list:
+            parts = [part for message in call.kwargs["messages"] if isinstance(message["content"], list)
+                     for part in message["content"] if part["type"] == "image_url"]
+            self.assertEqual(len(parts), 1)
+            self.assertTrue(parts[0]["image_url"]["url"].startswith("data:image/"))
+        self.assertEqual([call.args[2] for call in binding_log.info.call_args_list],
+                         ["recent_mention", "recent_question"])
+        self.assertEqual([call.args[-1] for call in request_log.info.call_args_list], [1, 1])
+        self.assertNotIn("photo.png", str(binding_log.info.call_args_list))
+
+    async def test_short_image_questions_respect_owner_quote_and_original_timestamp(self):
+        from hashlib import sha256
+        from agent.inbound import Attachment
+
+        scope = scope_for(view())
+        self.store.configure(scope, receive_all=True)
+        directory = self.store.root / "workspaces" / sha256(scope.encode()).hexdigest()
+        directory.mkdir(parents=True)
+        now = time.time()
+        for sender in ("a", "b"):
+            path = directory / f"{sender}.png"
+            path.touch()
+            photo = view(user=sender, message="photo-" + sender, received_at=now - 15)
+            photo.mentioned = False
+            photo.text = ""
+            photo.attachments = [Attachment("image", str(path))]
+            await runtime.run_group_turn(photo, self.sender)
+
+        self.fake._model_router.flash_client.supports_vision = True
+        self.fake.agent.run = AsyncMock(return_value="收到")
+        for index, (user, question, options, expected) in enumerate((
+            ("a", "什么意思？", {}, ["a"]),
+            ("b", "帮我看看这个", {}, ["b"]),
+            ("a", "怎么解决", {"reply_message_id": "photo-b"}, ["b"]),
+            ("a", "这是怎么回事", {"reply_message_id": "missing"}, []),
+            ("a", "这是怎么回事", {"reply_context": "引用的文字"}, []),
+            ("c", "这是怎么回事", {}, []),
+            ("a", "明天天气如何？", {}, []),
+            ("a", "怎么解决", {"received_at": now + 16}, []),
+        )):
+            with self.subTest(question=question, user=user, options=options):
+                request = view(user=user, message=f"question-{index}", **options)
+                request.text = question
+                self.fake.agent.run.reset_mock()
+                await runtime.run_group_turn(request, self.sender)
+                self.fake.agent.run.assert_awaited_once()
+                images = self.fake.agent.run.await_args.kwargs["images"] or []
+                self.assertEqual([Path(path).stem for path in images], expected)
+
+    async def test_explicit_reference_prefers_new_overheard_upload_to_downloaded_image(self):
+        from hashlib import sha256
+        from agent.inbound import Attachment
+
+        scope = scope_for(view())
+        self.store.configure(scope, receive_all=True)
+        directory = self.store.root / "workspaces" / sha256(scope.encode()).hexdigest()
+        directory.mkdir(parents=True)
+        self.fake._model_router.flash_client.supports_vision = True
+        self.fake.agent.run = AsyncMock(return_value="收到")
+        for name in ("cached", "new"):
+            path = directory / f"{name}.png"
+            path.touch()
+            photo = view(message=name, attachment_kinds=("image",))
+            photo.text = ""
+            photo.mentioned = name == "cached"
+            photo.resolver = NS(resolve=AsyncMock(return_value=[Attachment("image", str(path))]))
+            await runtime.run_group_turn(photo, self.sender)
+        self.assertEqual(self.fake.agent.run.await_args.kwargs["images"], [str(directory / "cached.png")])
+        photo.resolver.resolve.assert_not_awaited()
+        question = view(message="question")
+        question.text = "刚才那张图是什么？"
+        await runtime.run_group_turn(question, self.sender)
+        photo.resolver.resolve.assert_awaited_once()
+        self.assertEqual(self.fake.agent.run.await_args.kwargs["images"], [str(directory / "new.png")])
+
+    async def test_failed_recent_image_does_not_fall_back_to_an_older_image(self):
+        from agent.inbound import Attachment
+
+        self.store.configure(scope_for(view()), receive_all=True)
+        for event in ("old", "new"):
+            photo = view(message=event, attachment_kinds=("image",))
+            photo.mentioned = False
+            photo.text = ""
+            photo.resolver = NS(resolve=AsyncMock(return_value=[Attachment("image", error="timeout")]))
+            await runtime.run_group_turn(photo, self.sender)
+            if event == "old":
+                old_resolver = photo.resolver.resolve
+        self.fake.agent.run = AsyncMock(return_value="请再发一次")
+        self.fake._model_router.flash_client.supports_vision = True
+        question = view(message="ask")
+        question.text = "看看这个"
+        with patch("agent.group_runtime.logger") as log:
+            await runtime.run_group_turn(question, self.sender)
+        old_resolver.assert_not_awaited()
+        photo.resolver.resolve.assert_awaited_once()
+        self.assertIsNone(self.fake.agent.run.await_args.kwargs["images"])
+        self.assertIn("请勿猜测", self.fake.agent.run.await_args.args[0])
+        self.assertEqual(log.info.call_args.args[3:6], (1, 0, 1))
+
     async def test_group_image_references_preserve_speaker_and_explicit_quote(self):
         from hashlib import sha256
         from PIL import Image
