@@ -25,7 +25,10 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from .group_announcements import Reader
 
 
 # The official route may supply either generation of encoded member tags.
@@ -101,6 +104,8 @@ class InboundMessage:
     card_quote_refs: tuple[str, ...] = ()
     card_preview_ref: str = ""
     full_group_event: bool = False
+    announcement_reader: Reader | None = field(default=None, repr=False)
+    member_events_enabled: bool | None = None
 
     @property
     def addressed_elsewhere(self) -> bool:

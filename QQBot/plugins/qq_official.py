@@ -44,7 +44,7 @@ from nonebot import get_bots, get_driver, logger, on_message, on_notice
 from nonebot.adapters.qq import Bot as QQBot, MessageSegment
 from nonebot.adapters.qq.event import (
     C2CMsgReceiveEvent, C2CMsgRejectEvent, QQMessageEvent,
-    GroupAddRobotEvent, GroupDelRobotEvent, GroupMsgRejectEvent, GroupMsgReceiveEvent,
+    GroupAddRobotEvent, GroupDelRobotEvent, GroupMemberAddEvent, GroupMsgRejectEvent, GroupMsgReceiveEvent,
 )
 
 from adapters.qq_official import (
@@ -1211,8 +1211,13 @@ async def handle_official_notice(bot: QQBot, event):
     matcher；bot 注解把 OneBot 事件挡在外面。GROUP_MSG_REJECT/RECEIVE
     由独立群运行时处理，并使旧 generation 的结果失效。
     """
+    from agent.group_runtime import get_store
+
+    if isinstance(event, GroupMemberAddEvent):
+        from adapters.qq_official import welcome_member
+        await welcome_member(bot, event, get_store())
+        return
     if isinstance(event,(GroupAddRobotEvent,GroupDelRobotEvent,GroupMsgRejectEvent,GroupMsgReceiveEvent)):
-        from agent.group_runtime import get_store
         from agent.group_state import key
         scope = key("qq_official",str(bot.self_id),"group",str(event.group_openid))
         from agent.group_service import GroupService

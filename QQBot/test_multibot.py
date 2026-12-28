@@ -82,8 +82,14 @@ def test_hsr_admin_only_changes_hsr_context(deployment, monkeypatch):
         assert group["bot_id"] == "456"
         group_headers = {**headers, "If-Match": str(group["config_revision"])}
         result = client.put(f'/api/hsr/groups/{group["gid"]}', headers=group_headers,
-                            json={"memo": "HSR only", "persona": "herta", "history": "keep"})
+                            json={"memo": "HSR only", "persona": "herta", "history": "keep",
+                                  "welcome_enabled": True, "announcements_enabled": False,
+                                  "welcome_template": "欢迎{人数}位"})
         assert result.json()["config"]["memo"] == "HSR only"
+        saved = client.get(f'/api/hsr/groups/{group["gid"]}').json()["config"]
+        assert saved["welcome_enabled"] and not saved["announcements_enabled"]
+        assert saved["welcome_template"] == "欢迎{人数}位"
+        assert not legacy_groups.group(old_scope)["config"]["welcome_enabled"]
         assert client.put(f'/api/hsr/groups/{group["gid"]}', headers=group_headers,
                           json={"memo": "stale"}).status_code == 409
     assert legacy_groups.group(old_scope)["config"]["memo"] == ""

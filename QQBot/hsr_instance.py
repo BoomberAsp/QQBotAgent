@@ -80,9 +80,11 @@ def serve(app: Path, root: Path, story_root: Path, appid: str, secret: str, port
     nonebot.init(_env_file=(), driver="~fastapi+~httpx+~websockets",
                  host="127.0.0.1", port=port, log_level="INFO")
     driver = nonebot.get_driver()
+    group_members = str(primary_env().get("HSR_QQ_GROUP_MEMBERS") or "").lower() in {"1", "true", "on"}
     driver.config.qq_bots = [{
         "id": appid, "secret": secret, "use_websocket": True,
-        "intent": {"c2c_group_at_messages": True, "guilds": False, "guild_members": False,
+        "intent": {"c2c_group_at_messages": True, "group_members": group_members,
+                   "guilds": False, "guild_members": False,
                    "guild_message_reactions": False, "message_audit": False, "at_messages": False},
     }]
     driver.register_adapter(Adapter)

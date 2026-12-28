@@ -31,6 +31,8 @@ Official-route realities that shape this module (plan §7.5 / analysis):
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
+from functools import partial
 import os
 import re
 import time
@@ -39,6 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from nonebot import logger
+from nonebot.drivers import Request
 from nonebot.adapters.qq import Bot as QQBot, MessageSegment
 from nonebot.adapters.qq.event import (
     C2CMessageCreateEvent,
@@ -56,6 +59,7 @@ from nonebot.adapters.qq.models.qq import QQReplyMessage
 
 from agent import shared_cards
 from agent.inbound import QQ_MEMBER_MENTION, Attachment, InboundMessage
+from agent.group_announcements import Announcement
 from agent.outbound import OutAudio, OutImage, OutKeyboard
 from lib.button_spec import clip_rows, to_text
 from lib.button_spec import validate as validate_buttons
@@ -567,6 +571,55 @@ def _shared_card(event, text):
     return None
 
 
+async def welcome_member(bot, event, store):
+    from agent.group_welcome import welcome
+
+    async def check_active():
+        state = await bot.get_group_bot_state(group_id=event.group_openid)
+        return state.member_openid if state.allow_proactive_msg else None
+
+    async def send(members, text):
+        # GROUP_MEMBER_ADD isn't a supported passive event_id for group messages.
+        tags = [f'<qqbot-at-user id="{uid}" />' for uid in members
+                if re.fullmatch(r"[A-Za-z0-9_-]+", uid)]
+        markdown = " ".join([*tags, _escape_group_text(text)]) if tags else None
+        result = await send_active_group(bot, event.group_openid, text, markdown, retry=False)
+        return result == "ok"
+
+    await welcome(store, platform="qq_official", bot_id=str(bot.self_id),
+                  group_id=event.group_openid, member_id=event.member_openid,
+                  timestamp=event.timestamp.timestamp(), event_id=event.event_id,
+                  check_active=check_active, send=send)
+
+
+async def _announcements(bot, group_id, cursor):
+    # adapter-qq 1.7.3 has no GET group announces wrapper. Use its authenticated
+    # request path (including the existing token refresh), never the guild API.
+    request = Request(
+        "GET", bot.adapter.get_api_base().joinpath("v2", "groups", group_id, "announces"),
+        params={"cursor": cursor, "limit": 20},
+    )
+    try:
+        result = await bot._request(request)
+    except ActionFailed as exc:
+        if exc.code == 40034105 or exc.status_code == 403:
+            raise PermissionError from exc
+        raise
+    items = result["announces"] or []
+    rows = []
+    for item in items:
+        stamp = item.get("publish_time")
+        rows.append(Announcement(
+            text=item.get("content") or "",
+            published=datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() if stamp else 0,
+            instruction=item.get("type") == "instruction",
+            pinned=item.get("pinned") is True,
+            images=len(item.get("images") or []),
+            publisher=item.get("publisher_name") or "",
+        ))
+    return rows, result.get("next_cursor") or ""
+
+
 def build_view(bot: QQBot, event: QQMessageEvent) -> InboundMessage:
     """QQ official event -> platform-agnostic view (attachments stay lazy)."""
     is_group = isinstance(event, GroupMessageCreateEvent)
@@ -627,6 +680,8 @@ def build_view(bot: QQBot, event: QQMessageEvent) -> InboundMessage:
         attachment_kinds=tuple(_classify_attachment(att,att.url or "")[0]
             for att in [*(event.attachments or []),*(quoted.attachments if quoted else [])]),
         resolver=QQOfficialAttachmentResolver(event, quoted),
+        announcement_reader=partial(_announcements, bot, event.group_openid) if is_group else None,
+        member_events_enabled=getattr(getattr(getattr(bot, "bot_info", None), "intent", None), "group_members", None),
         platform="qq_official",
         raw=event,
         shared_card=_shared_card(event, text) if is_group else None,
@@ -933,7 +988,7 @@ class QQOfficialSender:
             return await self._send_group_reply(plain)
 
         # Group member mentions render only in markdown on the official API.
-        body = re.sub(r"([\\\x60*_~\[\]<>])", r"\\\1", text)
+        body = _escape_group_text(text)
         markdown = MessageSegment.markdown(f'<qqbot-at-user id="{mention_user}" /> {body}')
         return await self._send_group_reply(markdown, fallback=plain)
 
@@ -1470,8 +1525,12 @@ async def send_active_c2c_markdown(bot: QQBot, openid: str, md_text: str,
 _GROUP_LEFT_CODES = (40034101, 40034105)
 
 
+def _escape_group_text(text):
+    return re.sub(r"([\\\x60*_~\[\]<>])", r"\\\1", text)
+
+
 async def send_active_group(bot: QQBot, group_openid: str, text: str,
-                            md_text: str | None = None) -> str:
+                            md_text: str | None = None, *, retry: bool = True) -> str:
     """Send one ACTIVE group message → "ok" | "left" | "failed".
 
     ``md_text`` (announcement format=markdown) rides msg_type=2 when the
@@ -1479,7 +1538,7 @@ async def send_active_group(bot: QQBot, group_openid: str, text: str,
     breaker and degrade to ``text`` once — the c2c envelope ladder minus
     keyboard (v1 announcements carry no buttons). Error policy mirrors
     send_active_c2c: ActionFailed → no retry; NetworkError /
-    RateLimitException → one retry per tier.
+    RateLimitException → one retry per tier unless disabled by the caller.
     """
     group_openid = str(group_openid or "").strip()
     if not group_openid:
@@ -1501,14 +1560,14 @@ async def send_active_group(bot: QQBot, group_openid: str, text: str,
                         _md_record_success()
                     return "ok"
                 except (NetworkError, RateLimitException):
-                    if attempt == 0:
+                    if retry and attempt == 0:
                         await asyncio.sleep(1.0)
                         continue
                     raise
         except (NetworkError, RateLimitException) as e:
             logger.warning(
                 f"[qq_official] active group ({tier}) to "
-                f"{group_openid[:8]}… failed after retry: {e!r}")
+                f"{group_openid[:8]}… failed: {type(e).__name__}")
             return "failed"
         except ActionFailed as e:
             code = getattr(e, "code", None)

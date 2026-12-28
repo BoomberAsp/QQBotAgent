@@ -40,7 +40,7 @@
     const form = byId(id);
     form.addEventListener('submit', async event => {
       event.preventDefault();
-      const button = form.querySelector('button');
+      const button = form.querySelector('button:not([type="button"])');
       button.disabled = true;
       try {
         await save();
@@ -55,6 +55,7 @@
 
   function renderGroup(group) {
     activeGroup = group;
+    groupNotices.load(group);
     byId('hsr-memo').value = group.config.memo || '';
     byId('hsr-quiet').value = group.config.quiet || '';
     const persona = settings.personas.includes(group.config.persona) ? group.config.persona : settings.default_persona;
@@ -102,7 +103,8 @@
   attachSave('hsr-group-form', async () => {
     if (!activeGroup || activeGroup.gid !== byId('hsr-group').value) throw new Error('请等待所选群加载');
     const group = activeGroup;
-    const body = {memo: byId('hsr-memo').value, quiet: byId('hsr-quiet').value};
+    const body = {memo: byId('hsr-memo').value, quiet: byId('hsr-quiet').value,
+                  ...groupNotices.changes(group.config)};
     const persona = byId('hsr-group-persona').value;
     if (persona !== (settings.personas.includes(group.config.persona) ? group.config.persona : settings.default_persona)) {
       Object.assign(body, {persona, history: 'keep'});

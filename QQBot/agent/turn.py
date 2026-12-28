@@ -7323,6 +7323,11 @@ except ValueError:
     pass  # offline tests may import without a running driver
 
 
+from . import group_announcements, group_welcome
+_tool_registry.register(group_welcome.TOOL, group_welcome.configure_group_welcome,
+                        group_welcome.DESCRIPTION, group_welcome.SCHEMA)
+_tool_registry.register(group_announcements.TOOL, group_announcements.get_group_announcements,
+                        group_announcements.DESCRIPTION, group_announcements.SCHEMA)
 from .group_resources import group_media as _group_media
 _tool_registry.register("group_media",_group_media,"群已发布图片/表情包：空ID列出可用资源，指定ID排队发送。",{"type":"object","properties":{"asset_id":{"type":"string"}}})
 

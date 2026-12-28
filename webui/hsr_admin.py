@@ -90,7 +90,8 @@ async def group(gid: str):
 @router.put("/groups/{gid}")
 async def save_group(gid: str, request: Request):
     data, revision = await group_admin.payload(request)
-    if set(data) - {"memo", "quiet", "persona", "history"}:
+    if set(data) - {"memo", "quiet", "persona", "history",
+                    "announcements_enabled", "welcome_enabled", "welcome_template"}:
         raise HTTPException(400, "包含不可写字段")
     if "persona" in data and data["persona"] not in instances.HSR_PERSONAS:
         raise HTTPException(400, "请选择星穹铁道人格")

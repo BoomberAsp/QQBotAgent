@@ -159,6 +159,9 @@ def _render(request: Request, template: str, **ctx):
     ctx.setdefault("pages", PAGES)
     ctx.setdefault("active", request.url.path)
     ctx.setdefault("now", time.strftime("%Y-%m-%d %H:%M:%S"))
+    if template in {"groups.html", "hsr.html"}:
+        from agent.group_welcome import DEFAULT_TEXT
+        ctx["default_welcome"] = DEFAULT_TEXT
     return templates.TemplateResponse(request, template, ctx)
 
 

@@ -1,0 +1,31 @@
+<fieldset class="group-notices">
+  <legend>群公告与入群欢迎</legend>
+  <div class="notice-options">
+    <label class="notice-option">
+      <span>群公告读取</span>
+      <input type="checkbox" role="switch" id="announcements_enabled" aria-describedby="announcement-help">
+      <small class="muted" id="announcement-help">允许成员通过 /群公告 或直接提问查询本群公告。</small>
+    </label>
+    <label class="notice-option">
+      <span>入群欢迎</span>
+      <input type="checkbox" role="switch" id="welcome_enabled" aria-describedby="welcome-help">
+      <small class="muted" id="welcome-help">新人加入后自动发送欢迎语，遵守安静时段与发言配额。</small>
+    </label>
+  </div>
+  <p class="muted" id="welcome-official" hidden>QQ 官方机器人需订阅群成员事件，并在群内获准主动发言。</p>
+  <div class="notice-heading">
+    <label for="welcome_template">欢迎模板</label>
+    <button class="btn btn-sm" id="welcome-reset" type="button">恢复默认</button>
+  </div>
+  <input id="welcome_template" type="text" placeholder="{{ default_welcome }}"
+         aria-describedby="welcome-hint welcome-error" autocomplete="off">
+  <div class="notice-heading muted">
+    <small id="welcome-hint">单行纯文本，{人数} 会替换为入群人数。留空使用默认文案。</small>
+    <small id="welcome-count"></small>
+  </div>
+  <div class="form-error" id="welcome-error" role="alert" hidden></div>
+  <div class="notice-sample">
+    <small class="muted">预览 · 2 人入群</small>
+    <div id="welcome-preview"></div>
+  </div>
+</fieldset>

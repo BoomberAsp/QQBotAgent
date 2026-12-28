@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 
+{% block head %}<link rel="stylesheet" href="/static/css/group-notices.css">{% endblock %}
 {% block content %}
 <div class="card-grid">
   <section class="card">
@@ -53,8 +54,9 @@
       <input id="hsr-memo" maxlength="40">
       <label for="hsr-quiet">安静时段</label>
       <input id="hsr-quiet" placeholder="23:00-07:00" size="12">
-      <button class="btn btn-sm">保存</button>
     </div>
+    {% include "_group_notices.html" %}
+    <button class="btn btn-primary" type="submit">保存群配置</button>
   </form>
 </section>
 
@@ -69,5 +71,6 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="/static/js/group-notices.js"></script>
 <script src="/static/js/hsr.js"></script>
 {% endblock %}

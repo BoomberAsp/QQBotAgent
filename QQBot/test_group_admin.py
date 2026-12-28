@@ -65,6 +65,50 @@ class GroupAdminTests(unittest.TestCase):
   self.service.migrate(entries[0]['id'],'','web',None,True)
   self.assertEqual(self.service.legacy(root)[0]['status'],'ignored')
 
+def test_webui_group_notices_roundtrip(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from webui import group_admin, main
+    from agent.group_welcome import DEFAULT_TEXT
+
+    store = GroupStore(tmp_path / "groups")
+    service = GroupService(store, PM)
+    other = key("onebot", "other", "group", "same")
+    scope = key("onebot", "bot", "group", "same")
+    store.group(scope)
+    store.group(other)
+    monkeypatch.setattr(group_admin, "service", lambda: service)
+    monkeypatch.setattr(main.auth, "require_setup", lambda: False)
+    monkeypatch.setattr(main.auth, "is_authenticated", lambda request: True)
+    monkeypatch.setattr(main.audit, "log_action", lambda *args, **kwargs: None)
+    client = TestClient(main.app)
+    path = f"/api/groups/{service.gid(scope)}"
+    fields = ("announcements_enabled", "welcome_enabled", "welcome_template")
+    for route in ("/groups", "/hsr"):
+        html = client.get(route).text
+        assert all(html.count(f'id="{name}"') == 1 for name in fields)
+        assert DEFAULT_TEXT in html and "/static/js/group-notices.js" in html
+    # Existing groups created before these fields were introduced.
+    with store.db() as db:
+        db.execute("UPDATE groups SET config='{}' WHERE scope=?", (scope,))
+    current = client.get(path).json()
+    assert [current["config"][name] for name in fields] == [True, False, ""]
+    headers = {"X-Admin-Write": "1", "If-Match": str(current["config_revision"])}
+    changes = dict(announcements_enabled=False, welcome_enabled=True, welcome_template="欢迎{人数}位新朋友")
+    assert client.put(path + "/config", json=changes, headers=headers).status_code == 200
+    saved = client.get(path).json()
+    assert all(saved["config"][k] == v for k, v in changes.items())
+    assert saved["generation"] > current["generation"]
+    assert store.group(other)["config"]["welcome_enabled"] is False
+    assert store.group(other)["config"]["announcements_enabled"] is True
+    assert client.put(path + "/config", json={"welcome_enabled": False}, headers=headers).status_code == 409
+    headers["If-Match"] = str(saved["config_revision"])
+    for invalid in ({"announcements_enabled": 1}, {"welcome_enabled": "on"},
+                    {"welcome_template": "a" * 201}, {"welcome_template": "[CQ:at,qq=all]"}):
+        assert client.put(path + "/config", json=invalid, headers=headers).status_code == 400
+    reset = client.put(path + "/config", json={"welcome_template": ""}, headers=headers).json()
+    assert reset["config"]["welcome_template"] == "" and reset["config"]["welcome_enabled"]
+
+
 def test_webui_group_growth_policy_routes(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from webui import group_admin, main

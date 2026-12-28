@@ -10,6 +10,8 @@ WEB = {"search_web", "web_fetch", "recall_search_result", "resolve_shared_card"}
 MEDIA = {"search_images", "discover_images", "fetch_image"}
 DOCS = {"read_file", "summarize_pdf"}
 RULES = (
+    (r"群公告|群规|入群须知|本群.{0,6}公告", {"get_group_announcements"}),
+    (r"入群欢迎|群欢迎|欢迎语|欢迎新", {"configure_group_welcome"}),
     (r"天气|气温|下雨|降雨|气象", {"get_weather", "get_time", "geocode"}),
     (r"几点了|现在几点|今天几号|当前时间|星期几|周几", {"get_time"}),
     (r"路线|公交|导航|经纬度|附近|怎么走|驾车|步行",

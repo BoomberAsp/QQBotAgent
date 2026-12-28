@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% block head %}<link rel="stylesheet" href="/static/css/group-notices.css">{% endblock %}
 {% block content %}
 <p><a class="btn" id="profile-review-link" href="/profile-reviews">主页立绘审核</a> <a class="btn" id="image-log-link" href="/image-logs">生图日志</a></p>
 <div class="row" style="align-items:flex-start;gap:16px;flex-wrap:wrap">
@@ -13,6 +14,7 @@
 <label><input id="receive_all" type="checkbox">非 @ 上下文接收</label><p class="muted">平台推送需群主在机器人设置中开启；本地开关无法代替。</p>
 <label>安静时段<input id="quiet" placeholder="22:00-08:00，留空关闭"></label>
 <label><input id="proactive_stickers" type="checkbox">群主动贴图</label>
+{% include "_group_notices.html" %}
 <p>功能策略（开启不代表尚未接入的工具已经可用）</p>
 <label><input id="image" type="checkbox">图片</label><label><input id="gacha" type="checkbox">抽卡</label><label><input id="voice" type="checkbox">语音</label>
 <label><input id="wallet" type="checkbox" aria-describedby="growth-feature-help">群币</label>
@@ -70,5 +72,8 @@
 <button type="button" id="growth-global-refresh" class="btn">刷新</button>
 <output id="growth-global-status" role="status"></output>
 </form></div>
+{% endblock %}
+{% block scripts %}
+<script src="/static/js/group-notices.js"></script>
 <script src="/static/groups.js"></script>
 {% endblock %}

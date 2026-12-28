@@ -22,13 +22,17 @@ def test_production_snapshot(tmp_path, monkeypatch):
 
     schemas = registry.get_schemas()
     assert "lucima_diagnose" in registry
-    original = [s for s in schemas if s["function"]["name"] != "lucima_diagnose"]
+    scoped = {"get_group_announcements", "configure_group_welcome"}
+    assert scoped <= set(registry.list_tools())
+    # These tools are granted dynamically by the group runtime.
+    original = [s for s in schemas if s["function"]["name"] not in scoped | {"lucima_diagnose"}]
     raw = json.dumps(original, ensure_ascii=False, separators=(",", ":")).encode()
-    assert len(schemas) == len(set(registry.list_tools())) == 63
+    assert len(schemas) == len(set(registry.list_tools())) == 65
     assert hashlib.sha256(raw).hexdigest() == "e927a62ae24dd6e0d5b9e66c20ac87520a4cc17861aa78900d53edac055e84bc"
     permissions = PermissionManager()
     for role, count in [(UserRole.REGULAR, 37), (UserRole.VIP, 41), (UserRole.ADMIN, 42)]:
         allowed = permissions.get_allowed_tools(role)
+        assert not scoped.intersection(allowed)
         assert len(registry.get_schemas_for(allowed)) == count
         assert len(registry.get_schemas_for(allowed_group_tools(allowed))) == 29
     monkeypatch.setenv("QQBOT_INSTANCE", "hsr")

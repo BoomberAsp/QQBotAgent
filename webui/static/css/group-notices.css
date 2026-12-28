@@ -1,0 +1,54 @@
+/* Shared by the main and secondary bot's group forms. */
+.group-notices {
+  min-width: 0;
+  margin: 18px 0;
+  padding: 12px 16px 16px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.group-notices legend { padding: 0 7px; font-weight: 600; }
+.group-notices small, #welcome-official { font-size: 12.5px; }
+.notice-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 12px 28px;
+}
+.notice-option {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 4px 12px;
+  cursor: pointer;
+}
+.notice-option small { grid-column: 1 / -1; }
+.notice-option input {
+  appearance: none;
+  margin: 0;
+  width: 36px;
+  height: 20px;
+  padding: 3px;
+  border: 0;
+  border-radius: 12px;
+  background: #495875;
+  cursor: pointer;
+}
+.notice-option input::before {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: white;
+}
+.notice-option input:checked { background: var(--accent); }
+.notice-option input:checked::before { transform: translateX(16px); }
+.notice-option input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.notice-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.notice-options + p { margin: 10px 0 0; }
+#welcome-official + .notice-heading { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+#welcome_template { width: 100%; margin: 7px 0; }
+#welcome_template:invalid { border-color: var(--red); }
+#welcome-count { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.notice-sample { margin-top: 12px; border-left: 3px solid var(--accent); padding-left: 12px; }
+#welcome-preview { white-space: pre-wrap; overflow-wrap: anywhere; }

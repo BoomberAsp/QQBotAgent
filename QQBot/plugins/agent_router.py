@@ -30,7 +30,7 @@ import time
 
 from nonebot import on_message, on_notice, get_driver
 from nonebot import logger as nonebot_logger
-from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, MessageEvent
+from nonebot.adapters.onebot.v11 import Bot, GroupIncreaseNoticeEvent, GroupMessageEvent, MessageEvent
 
 from agent import turn
 from agent.turn import (
@@ -521,6 +521,17 @@ async def handle_continuous_message(bot: Bot, event: MessageEvent):
         return  # agent_router will handle this (manual @mention detection)
 
     await run_continuous_turn(build_view(bot, event))
+
+
+welcome_router = on_notice(priority=5, block=False)
+
+
+@welcome_router.handle()
+async def handle_group_increase(bot: Bot, event: GroupIncreaseNoticeEvent):
+    from adapters.onebot import welcome_member
+    from agent.group_runtime import get_store
+
+    await welcome_member(bot, event, get_store())
 
 
 # ── P2: 戳一戳互动（Bond-System-Design.md §4.4 / §12）─────────────────

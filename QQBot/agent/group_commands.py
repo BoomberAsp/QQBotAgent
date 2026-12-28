@@ -81,6 +81,8 @@ COMMANDS = (*IMAGE_JOB_COMMANDS, *GROWTH_COMMANDS,
  GroupCommand('/群面板','group_or_bot','打开管理卡片',('/toggle',)),
  GroupCommand('/群功能',usage='gacha|image|voice|wallet|bond|淫乱榜 开|关'),GroupCommand('/群参与',usage='仅召唤|跟随|自然'),
  GroupCommand('/群接收',usage='开|关'),GroupCommand('/群安静',usage='22:00-08:00|关'),
+ GroupCommand('/群公告','any','[最新|入群须知|置顶|关键词]，读取本群公告'),
+ GroupCommand('/群欢迎',usage='开|关|状态|模板 文字|重置，管理入群欢迎'),
  GroupCommand('/群卡片预览',usage='开|关，全量群自动附上原站和预览'),
  GroupCommand('/卡片','any','引用分享卡片并 @ 机器人，查看原站和预览'),
  GroupCommand('/群主动贴图',usage='开|关', requires=('image',)),
@@ -166,7 +168,11 @@ def command_prompt_parts(config, role, actor_role):
         "本群功能 " + "、".join(label + ("开" if flags.get(key) else "关") for key, label in (
             ("image", "图片"), ("wallet", "群币"), ("bond", "群好感"), ("judge", "淫乱榜"), ("gacha", "抽卡"), ("voice", "语音"))),
     ]
+    if not config.get("announcements_enabled", True):
+        lines.append("本群已关闭群公告读取。询问公告时请引导成员在 QQ 中查看，不根据历史推测。")
     for command in COMMANDS:
+        if command.name == "/群公告" and not config.get("announcements_enabled", True):
+            continue
         if not command.agent_visible or not authorized(command.who, role, actor_role):
             continue
         if not all(flags.get(key) for key in command.requires):
@@ -210,6 +216,8 @@ def status(config):
             '平台全量事件：'+{'unknown':'未知/尚未观测','on':'已观测到全量消息','off':'已关闭'}.get(config.get('platform_full_events','unknown'),'未知'),
             '群主需在机器人设置中开启全量推送；本地开关无法代替。',
             '安静时段：'+(config['quiet'] or '未设置'),
+            '群公告读取：'+('开启' if config.get('announcements_enabled', True) else '关闭'),
+            '入群欢迎：'+('开启' if config.get('welcome_enabled') else '关闭'),
             '卡片自动预览：'+('开启' if config['card_auto_preview'] else '关闭'),
             '功能策略：'+ '、'.join(name+('开' if _feature_enabled(config, key) else '关')
                                   for key, name in _FEATURES.items()),
@@ -233,7 +241,7 @@ def panel(service,scope,actor,role,state):
         rows[-1].append(operation_button(service, scope, actor, label, action, rev))
     rows.append([Btn('参与模式','/群参与 ',enter=False,reply=True),Btn('接收开','/群接收 开',reply=True),Btn('接收关','/群接收 关',reply=True)])
     if role=='admin':rows.append([Btn('切换人格','/群人格 ',enter=False,reply=True),operation_button(service,scope,actor,'恢复默认',dict(kind='persona',patch={'persona':'默认','history':'keep'}),rev,True),operation_button(service,scope,actor,'关闭',dict(kind='close'),rev,True)])
-    return GroupReply('群管理面板',status(c)+['/群功能 image|gacha|voice|wallet|bond|淫乱榜 开|关；/群参与 仅召唤|跟随|自然；/群接收 开|关', '/群安静 22:00-08:00|关；/群帮助 查看全部命令。']+([] if role=='admin' else ['人格修改需机器人管理员权限。']),rows)
+    return GroupReply('群管理面板',status(c)+['/群功能 image|gacha|voice|wallet|bond|淫乱榜 开|关；/群参与 仅召唤|跟随|自然；/群接收 开|关', '/群欢迎 开|关；/群安静 22:00-08:00|关；/群帮助 查看全部命令。']+([] if role=='admin' else ['人格修改需机器人管理员权限。']),rows)
 
 def switch_reply(service,scope,actor,state):
     p=state['config'].get('persona_pending')
@@ -381,6 +389,38 @@ async def dispatch(view,sender,role,store):
                              for c in COMMANDS if c not in GROWTH_COMMANDS and c.name != '/群操作')
                 lines.append('身份与个人事实可用 /绑定身份 和 /记住 我……。管理个人记忆请私聊。')
                 reply = GroupReply('群命令', lines)
+        elif name == '/群公告':
+            if not state["config"]["announcements_enabled"]:
+                await runtime.send_text(sender, "本群已关闭群公告读取，请在 QQ 群公告中查看。")
+                return True
+            from .group_announcements import command
+            result = await command(view, rest)
+            current = store.group(scope)
+            if current["generation"] == state["generation"] and current["config"]["status"] == "active":
+                await runtime.send_text(sender, "【本群公告】\n" + result)
+            return True
+        elif name == '/群欢迎':
+            from .group_welcome import DEFAULT_TEXT
+            if rest in ("开", "关"):
+                changes = {"welcome_enabled": onoff(rest)}
+            elif rest == "重置":
+                changes = {"welcome_template": ""}
+            elif rest.startswith("模板 ") and rest[3:].strip():
+                changes = {"welcome_template": rest[3:].strip()}
+            elif rest in ("", "状态"):
+                changes = {}
+            else:
+                raise ValueError("用法：/群欢迎 开|关|状态|模板 文字|重置")
+            if changes:
+                state = service.patch(scope, changes, actor, effective, rev)
+            cfg = state["config"]
+            lines = ["欢迎语：" + (cfg["welcome_template"] or DEFAULT_TEXT),
+                     "使用 /群欢迎 模板 文字 自定义，可用 {人数}。/群欢迎 重置 恢复默认文案。"]
+            if view.platform == "qq_official":
+                if view.member_events_enabled is False:
+                    lines.append("本实例尚未订阅群成员事件，请机器人管理员开启 group_members 并重启。")
+                lines.append("请在 QQ 群设置中允许机器人主动发送消息。")
+            reply = GroupReply("入群欢迎已" + ("开启" if cfg["welcome_enabled"] else "关闭"), lines)
         elif name=='/群状态':
             reply=GroupReply('本群状态',status(state['config']))
             if not service.personas.is_builtin(state['config']['persona']):reply.lines.append('配置人格无效，运行时使用assistant；请机器人管理员重新设置。')

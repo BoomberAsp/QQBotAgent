@@ -28,6 +28,7 @@ import json
 import os
 import re
 import uuid
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -38,6 +39,7 @@ from nonebot.adapters.onebot.v11 import (
 
 from agent.context import _current_user_workspace
 from agent.inbound import Attachment, InboundMessage
+from agent.group_announcements import Announcement
 from agent.outbound import OutAudio, OutImage, SendFailed
 from agent import shared_cards
 from agent.turn import _AGENT_DIR, _recent_files
@@ -361,6 +363,39 @@ class OneBotAttachmentResolver:
         return out
 
 
+async def welcome_member(bot, event, store):
+    from agent.group_welcome import welcome
+
+    async def send(members, text):
+        message = Message()
+        for member in members:
+            message += MessageSegment.at(int(member))
+            message += MessageSegment.text(" ")
+        message += MessageSegment.text(text)
+        await bot.send_group_msg(group_id=event.group_id, message=message)
+        return True
+
+    await welcome(store, platform="onebot", bot_id=str(bot.self_id),
+                  group_id=str(event.group_id), member_id=str(event.user_id),
+                  timestamp=event.time, send=send)
+
+
+async def _announcements(bot, group_id, cursor):
+    # NapCat exposes a single list, without a cursor or reliable instruction flag.
+    items = await bot.call_api("_get_group_notice", group_id=str(group_id))
+    if not isinstance(items, list):
+        raise ValueError("Unexpected group notice response")
+    rows = []
+    for item in items:
+        message = item["message"]
+        rows.append(Announcement(
+            text=message.get("text") or "",
+            published=float(item.get("publish_time") or 0),
+            images=len(message.get("images") or message.get("image") or []),
+        ))
+    return rows, ""
+
+
 def build_view(bot: Bot, event: MessageEvent) -> InboundMessage:
     """OneBot event -> platform-agnostic view (attachments stay lazy)."""
     is_group = isinstance(event, GroupMessageEvent)
@@ -400,6 +435,7 @@ def build_view(bot: Bot, event: MessageEvent) -> InboundMessage:
         attachment_kinds=tuple({'record':'voice','mface':'image'}.get(seg.type,seg.type)
                                for seg in event.message if seg.type not in ('text','at','reply')),
         resolver=OneBotAttachmentResolver(bot, event),
+        announcement_reader=partial(_announcements, bot, event.group_id) if is_group else None,
         platform="onebot",
         raw=event,
         shared_card=shared_cards.from_onebot(event.message) if is_group else None,

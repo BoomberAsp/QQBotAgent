@@ -94,8 +94,8 @@ COMMAND_START=["/", ""]
 COMMAND_SEP=[" "]
 
 # ── QQ 官方机器人渠道（可选，与 OneBot 并存）──
-# QQ_BOTS=[{"id":"appid","secret":"secret","use_websocket":true,
-#           "intent":{"c2c_group_at_messages":true}}]
+# QQ_BOTS=[{"id":"appid","secret":"secret","use_websocket":true,"intent":{"c2c_group_at_messages":true}}]
+# 需要入群欢迎时，在已有 intent 内增加 "group_members":true，保留其他订阅。
 
 # ── 权限（两条渠道各自独立名单）──
 SUPERUSERS=["管理员的QQ号1","管理员的QQ号2"]
@@ -1117,6 +1117,34 @@ docker compose run --rm searxng cat /etc/searxng/settings.yml  # 验证挂载
 
 管理入口为 `scripts/experience_admin.py`，持久数据位于 `{USER_DATA_ROOT}/_experience/`。`mode off` 可关闭运行中已初始化的经验服务；`inject` 需先复核发布，最多注入 2 条、800 字符，并服从共享上下文预算。离线验收入口：`QQBot/test_experience_p4.py` 和 `QQBot/benchmarks/experience/run.py`；详细操作见本地 `docs/P4实施验收记录.md`。本阶段未部署服务器，合成检索成绩不代表真实模型任务效果。
 
+
+## 群公告与入群欢迎
+
+在 WebUI 的「群管理」选择目标群，进入「群公告与入群欢迎」即可分别切换群公告读取和入群欢迎，编辑欢迎模板并预览。点击「保存配置」后仅对当前群生效。星穹铁道实例在「星穹铁道 Bot → 群配置」中独立设置。
+
+群公告读取默认开启，关闭后同时停用本群的公告命令和自然语言查询。入群欢迎默认关闭，关闭时仍保留模板。模板支持单行纯文本，最多 200 字。留空或点击「恢复默认」并保存即可使用默认欢迎语。
+
+在目标群 @ 机器人后发送以下命令。公告查询只读取当前群，不发布或修改公告。
+
+| 命令 | 用途 | 谁可以用 |
+| --- | --- | --- |
+| `/群公告` | 查看至多 3 条公告和入群须知 | 群成员 |
+| `/群公告 最新` | 查看最新一条普通公告 | 群成员 |
+| `/群公告 入群须知`、`/群公告 置顶` | 单独查看入群须知或置顶公告，限 QQ 官方渠道 | 群成员 |
+| `/群公告 活动` | 按正文关键词“活动”筛选 | 群成员 |
+| `/群欢迎 开`、`/群欢迎 关`、`/群欢迎 状态` | 管理本群自动欢迎，默认关闭 | 群主、群管理员、机器人管理员 |
+| `/群欢迎 模板 欢迎{人数}位新朋友，请先阅读群公告。` | 设置单行纯文本，最长 200 字，自动提及新人 | 同上 |
+| `/群欢迎 重置` | 恢复默认欢迎语，保留开关 | 同上 |
+
+也可以直接问“帮我总结最新群公告”。模型通过 `get_group_announcements` 读取本群资料。腾讯渠道一次最多检索三页，每页 20 条，入群须知仅出现在首页。NapCat 通过 `_get_group_notice` 读取当前接口返回的普通公告，可能遗漏入群须知。长文会标明节选，图片只报告数量。
+
+管理员可用自然语言要求“帮我开启入群欢迎，欢迎语设为欢迎加入攻略群”。`configure_group_welcome` 只生成预览。发起人需在本群 10 分钟内使用确认按钮或卡片中的 `/群操作` 命令，确认时重新核对权限和配置版本。上表的管理命令直接生效。
+
+- **腾讯 QQ 机器人**需获群成员事件权限。在主实例 `QQBot/.env` 的 `QQ_BOTS` 对应账号内，将 `intent.group_members` 设为 `true`，保留已有订阅。星穹铁道实例在同一文件独立设置 `HSR_QQ_GROUP_MEMBERS=on`。修改订阅后重启对应实例。群主或管理员还需允许机器人主动发送消息。无需开启全量消息接收。
+- **NapCat / OneBot V11** 监听批准或邀请入群后的 `group_increase` 通知，机器人需可在群里发言。
+- 入群欢迎由真实成员加入事件触发。3 秒内的新人合并为一条，超过 5 人不逐一提及。官方渠道关闭 Markdown 时发送纯文本。遵守群安静时段、群和全局自动回复冷却及每日限额，跳过重复、过期或无法确认主动消息权限的事件，不补发。
+
+接口参考 [腾讯群公告](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_announces.get.html)、[成员加入事件](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_member_add.html)、[机器人群内状态](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html)、[NapCat 接口表](https://napcat.napneko.icu/develop/)和 [OneBot 通知](https://github.com/botuniverse/onebot-11/blob/master/event/notice.md)。
 
 ## 独立群会话（2026-11-03）
 

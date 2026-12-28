@@ -1145,6 +1145,77 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             route.assert_awaited_with(polite, self.sender, self.store, "/生图", polite.text)
 
 
+    async def test_welcome_tool_confirmed_by_original_admin_only(self):
+        import re
+        from agent import group_welcome
+        from agent.group_commands import dispatch
+
+        scope = scope_for(view())
+        seen = []
+
+        async def respond(*args, **kwargs):
+            visible = group_welcome.TOOL in kwargs["allowed_tools"]
+            seen.append(visible)
+            if visible:
+                self.assertIn("关闭", await group_welcome.configure_group_welcome())
+                self.assertIn("尚未生效", await group_welcome.configure_group_welcome(True, "欢迎{人数}位"))
+            return "模型不能直接确认"
+
+        self.fake.agent.run = respond
+        regular = view(message="ordinary")
+        regular.text = "开启入群欢迎"
+        await runtime.run_group_turn(regular, self.sender)
+        owner = view(message="setting", actor_role="owner")
+        owner.text = regular.text
+        await runtime.run_group_turn(owner, self.sender)
+        self.assertEqual(seen, [False, True])
+        preview = self.sender.send_group_text.await_args.args[0]
+        self.assertIn("欢迎{人数}位", preview)
+        self.assertNotIn("模型不能直接确认", preview)
+        self.assertFalse(self.store.group(scope)["config"]["welcome_enabled"])
+        token = re.search(r"/群操作 [a-f0-9]{24}", preview).group(0)
+        for who, role in (("another", "admin"), ("a", "member")):
+            other = view(user=who, actor_role=role)
+            other.text = token
+            await dispatch(other, self.sender, "regular", self.store)
+            self.assertFalse(self.store.group(scope)["config"]["welcome_enabled"])
+        owner.text = token
+        await dispatch(owner, self.sender, "regular", self.store)
+        config = self.store.group(scope)["config"]
+        self.assertTrue(config["welcome_enabled"])
+        self.assertEqual(config["welcome_template"], "欢迎{人数}位")
+        await dispatch(owner, self.sender, "regular", self.store)
+        self.assertIn("失效", self.sender.send_group_text.await_args.args[0])
+
+    async def test_announcement_tool_only_for_bound_direct_turns(self):
+        from agent import group_announcements as notice
+        from agent.tool_selection import select
+
+        reader = AsyncMock(return_value=([notice.Announcement("本周聚会")], ""))
+        calls = []
+
+        async def respond(*args, **kwargs):
+            allowed = kwargs["allowed_tools"]
+            if notice.TOOL in select(allowed, "最新群公告", runtime.current_group_run.get()):
+                calls.append(await notice.get_group_announcements())
+            return "收到"
+
+        self.fake.agent.run = respond
+        request = view(message="announce", announcement_reader=reader)
+        request.text = "最新群公告"
+        await runtime.run_group_turn(request, self.sender)
+        await runtime.run_group_turn(view(message="unbound"), self.sender)
+        self.store.configure(scope_for(request), announcements_enabled=False)
+        request.message_id = "disabled-announce"
+        await runtime.run_group_turn(request, self.sender)
+        request.message_id = "disabled-command"
+        request.text = "/群公告 最新"
+        await runtime.run_group_turn(request, self.sender)
+        self.assertIn("已关闭群公告读取", self.sender.send_group_text.await_args.args[0])
+        reader.assert_awaited_once_with("")
+        self.assertEqual(len(calls), 1)
+        self.assertIn("本周聚会", calls[0])
+
     async def test_group_document_tools_read_current_attachments_and_reject_other_paths(self):
         from hashlib import sha256
 
