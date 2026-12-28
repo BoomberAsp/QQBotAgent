@@ -23,10 +23,18 @@ PUBLIC = {
     "lucima_diagnose": (
         "委派只读技术支持子代理排查 Lucima Tools 的报错或异常。先整理脱敏后的现象、报错原文和操作步骤，"
         "只传短文本，不含截图链接、账号、密码、令牌或原始日志。普通用法先查 lucima_manual。"
-        "子代理查已审核知识库或只读源码，不能查实时账号或代操作。仅转述有证据的可能原因与玩家可做的步骤。",
+        "也用于版本差异、功能缺失或更新后异常。platform 指使用工具的平台，群聊中问电脑版填 windows，只有机器人功能才填 qq。"
+        "version 是 Lucima 版本，不填游戏或系统版本。根据本人描述或截图提供版本和渠道，不确定就留空，不能默认为服务器版。"
+        "结果只转述适用版本、可能原因和步骤。用户版本不明应按条件回答，不展示内部路径。",
         {"type": "object", "additionalProperties": False, "required": ["question"], "properties": {
             "question": {"type": "string", "minLength": 3, "maxLength": 600},
-            "platform": {"type": "string", "enum": ["qq", "windows", "android", "web", "unknown"]},
+            "platform": {"type": "string", "enum": ["qq", "windows", "android", "ios", "web", "unknown"]},
+            "edition": {"type": "string", "enum": ["official", "enhanced", "bot", "unknown"]},
+            "build_id": {"type": "string", "pattern": "^(?:[0-9a-fA-F]{7,40})?$",
+                         "description": "仅填关于页明确标注的源码提交号，禁止传入用户标识。"},
+            "version_source": {"type": "string", "enum": ["user", "screenshot", "log", "context", "inferred", "unknown"]},
+            "compare_version": {"type": "string", "pattern": r"^(?:[vV]?[0-9]{1,3}(?:\.[0-9]{1,4}){2})?$",
+                                "description": "用户明确对比两个官方版本时，version 填主版本，这里填参照版本。"},
             "version": {"type": "string", "pattern": r"^(?:[vV]?[0-9]{1,3}(?:\.[0-9]{1,4}){1,3})?$"},
         }},
     ),

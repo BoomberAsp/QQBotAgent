@@ -1,0 +1,110 @@
+[
+  {
+    "id": "gacha",
+    "version": "1.3.7",
+    "anchor": "新增抽卡记录",
+    "pattern": "抽卡记录|抽卡历史|招募记录",
+    "label": "抽卡记录",
+    "note": "",
+    "kind": "introduced"
+  },
+  {
+    "id": "decompose",
+    "version": "1.3.7",
+    "anchor": "工具箱新增装备自动分解",
+    "pattern": "自动分解|装备分解",
+    "label": "装备自动分解",
+    "note": "",
+    "kind": "introduced"
+  },
+  {
+    "id": "mail",
+    "version": "1.3.8",
+    "anchor": "新增自动邮件领取",
+    "pattern": "自动.{0,4}邮件|邮件自动|自动收信",
+    "label": "自动领取邮件",
+    "note": "",
+    "kind": "introduced"
+  },
+  {
+    "id": "chip",
+    "version": "1.3.8",
+    "anchor": "新增自动炼制芯片",
+    "pattern": "自动炼制芯片|芯片自动炼制",
+    "label": "自动炼制芯片",
+    "note": "",
+    "kind": "introduced"
+  },
+  {
+    "id": "ios",
+    "version": "1.4.0",
+    "anchor": "新增 iOS 客户端",
+    "pattern": "ios|苹果|iphone|ipa安装",
+    "label": "iOS 客户端",
+    "note": "需要 iOS 15 或以上，安装和更新前需自行给 IPA 签名。",
+    "kind": "introduced"
+  },
+  {
+    "id": "bag",
+    "version": "1.4.0",
+    "anchor": "背包新增装备页",
+    "pattern": "背包.{0,7}装备|装备背包",
+    "label": "背包的装备页",
+    "note": "",
+    "kind": "introduced"
+  },
+  {
+    "id": "skip",
+    "version": "1.4.0",
+    "anchor": "新增登录动画",
+    "pattern": "登录动画|登陆动画",
+    "label": "可跳过的登录动画",
+    "note": "",
+    "kind": "introduced"
+  },
+  {
+    "id": "single-mail",
+    "version": "1.4.0",
+    "anchor": "可单封领取",
+    "pattern": "单封.{0,5}领|邮件.{0,5}单封|邮件.{0,6}排序",
+    "label": "主动任务单封领取邮件和按时间排序",
+    "note": "",
+    "kind": "introduced"
+  },
+  {
+    "id": "all",
+    "version": "1.4.0",
+    "anchor": "商店新增「全选」",
+    "pattern": "商店.{0,10}全选|全选.{0,8}商店",
+    "label": "主动和自动商店的全选按钮",
+    "note": "",
+    "kind": "introduced"
+  },
+  {
+    "id": "friends",
+    "version": "1.4.0",
+    "anchor": "助战新增",
+    "pattern": "全部好友|搜索玩家",
+    "label": "助战的全部好友和搜索玩家",
+    "note": "",
+    "kind": "introduced"
+  },
+  {
+    "id": "shop-check",
+    "version": "1.4.0",
+    "anchor": "刷新前会先检查货架",
+    "pattern": "秘密商店.{0,12}检查货架|刷新前.{0,5}货架",
+    "label": "秘密商店刷新前检查货架",
+    "note": "",
+    "kind": "introduced"
+  },
+  {
+    "id": "shop-stuck",
+    "version": "1.4.0",
+    "anchor": "卡在等待结果",
+    "pattern": "(秘密商店|星源商店|商店刷新).{0,32}(等待结果|停止中|刷新卡住|卡在刷新)|(?:停止中|等待结果).{0,20}商店",
+    "label": "秘密商店和星源商店刷新卡在等待结果或停止中",
+    "note": "",
+    "kind": "fixed"
+  }
+]

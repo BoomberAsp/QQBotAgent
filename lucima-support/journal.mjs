@@ -29,29 +29,32 @@ export function journal(write = line => writeSync(2, line)) {
     catch { /* Logging failures must not change a diagnostic result. */ }
   }
   return {
-    begin(platform, versions) {
+    begin(platform, versions, route={}) {
       log("begin", {
-        platform: ["qq","windows","android","web"].includes(platform) ? platform : "unknown",
-        lucima: revision(versions.lucima), bridge: revision(versions.bridge)
+        platform: ["qq","windows","android","ios","web"].includes(platform) ? platform : "unknown",
+        lucima: revision(versions.lucima), bridge: revision(versions.bridge),
+        primary: route.primary, compare: route.compare,
+        match: ["deployed","version","build","reference","ambiguous","unspecified"].includes(route.match) ? route.match : "unknown",
+        version: /^\d{1,3}(\.\d{1,4}){1,3}$/.test(route.version) ? route.version : "unknown"
       });
     },
     budget() {
       if (!limited) log("budget_exhausted", {calls: searches+contexts});
       limited = true;
     },
-    search(term, results, capReached) {
+    search(term, results, capReached, releases=[]) {
       searches++;
       returned += results.length;
       const terms = tags(term);
       log("search", {
         call: searches+contexts, keywords: terms, hits: results.length, cap_reached: capReached,
-        locations: results.map(({id,file,line}) => ({id,file,line}))
+        releases, locations: results.map(({id,file,line,release}) => ({id,file,line,release}))
       });
     },
     context(id, result) {
       contexts++;
       log("context", {call: searches+contexts, from: validId(id) ? id : null,
-        found: !!result, location: result ? {id:result.id,file:result.file,line:result.line} : null});
+        found: !!result, location: result ? {id:result.id,file:result.file,line:result.line,release:result.release} : null});
     },
     // Preserve the existing four-unique-reference limit and validation behavior.
     check(raw, evidence) {
