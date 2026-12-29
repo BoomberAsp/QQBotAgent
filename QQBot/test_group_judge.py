@@ -229,7 +229,6 @@ def test_scope_isolation_membership_threshold_and_persistence(group):
     store.configure(other, features={"judge": True})
     stats.record(store, scope, epoch, [(actor, day, 0)] * 30 + [(actor, day, 10)] * 2)
     with store.db() as db:
-        db.execute("UPDATE growth_members SET judge_listed=1 WHERE scope=? AND actor=?", (scope, actor))
         assert stats.leaderboard(db, scope, "今日") == []
         assert stats.personal(db, other, actor).samples == 0
     stats.record(store, scope, epoch, [(actor, day, 1)])
@@ -265,9 +264,10 @@ async def test_membership_and_privacy_are_independent(group, monkeypatch):
         assert await dispatch(replace(view, text=text), sender, "regular", store)
         return sender.send_group_text.await_args.args[0]
 
+    growth_profiles.observe(store, view)
     stats.record(store, scope, epoch, [(actor, day, 6)]*29)
-    assert "小林" not in await command("/淫乱榜")
-    assert "已加入" in await command("/淫乱榜 加入")
+    reply = await command("/淫乱榜")
+    assert "小林" not in reply and "暂未达标" in reply and "/淫乱榜 退出" in reply
     assert "小林" not in await command("/群榜 淫乱度")
     stats.record(store, scope, epoch, [(actor, day, 6)])
     assert "小林 · 36.0" in await command("/排行榜 淫乱")
@@ -286,6 +286,77 @@ async def test_membership_and_privacy_are_independent(group, monkeypatch):
     assert "未开启" in await command("/群榜 淫乱")
     assert "已退出" in await command("/淫乱榜 退出")
     assert "未开启" in await command("/淫乱榜 加入")
+
+
+@pytest.mark.asyncio
+async def test_upgrade_lists_existing_scores_once_and_preserves_later_exits(group):
+    store, scope, view, actor = group
+    previous = stats.interval("上周")[1]
+    today = str(growth_policy.day_at())
+    other = scope_for(replace(view, group_id="another"))
+    store.configure(other, features={"judge": False})
+    # Recreate the former schema and a mix of old opt-in flags.
+    with store.db() as db:
+        db.execute("DELETE FROM meta WHERE key='judge_default_listed_v1'")
+        db.execute("ALTER TABLE growth_members DROP COLUMN judge_listed")
+        db.execute("ALTER TABLE growth_members ADD COLUMN judge_listed INTEGER NOT NULL DEFAULT 0")
+        for who, listed in ((actor, 0), ("joined", 1)):
+            db.execute("INSERT INTO growth_members(scope,actor,judge_listed) VALUES (?,?,?)",
+                       (scope, who, listed))
+            db.execute("INSERT INTO growth_judge_days VALUES (?,?,?,40,4,20)", (scope, who, previous))
+        db.execute("INSERT INTO growth_members(scope,actor) VALUES (?,?)", (other, actor))
+        growth.update_visibility(db, scope, actor, {"exp": True})
+    store = GroupStore(store.root)
+    assert not store.group(other)["config"]["features"]["judge"]
+    assert growth.profile(store, scope, actor)["visibility"] == {"judge": False, "level": False, "exp": True}
+    with store.db() as db:
+        assert {row[0] for row in stats.leaderboard(db, scope, "上周")} == {actor, "joined"}
+        assert stats.personal(db, scope, actor, "上周") == stats.Stats(40, 4, 20)
+        assert growth._member(db, scope, "new")["judge_listed"] == 1
+        assert growth._member(db, other, actor)["judge_listed"] == 1
+
+    sender = SimpleNamespace(send_group_text=AsyncMock(return_value="sent"))
+    await dispatch(replace(view, text="/淫乱榜 退出"), sender, "regular", store)
+    store.configure(scope, features={"judge": False})
+    store = GroupStore(store.root)
+    config = store.configure(scope, features={"judge": True, "image": False})["config"]
+    stats.record(store, scope, config["judge_epoch"], [(actor, today, 6)] * 30)
+    store = GroupStore(store.root)
+    with store.db() as db:
+        assert [row[0] for row in stats.leaderboard(db, scope, "上周")] == ["joined"]
+        assert stats.leaderboard(db, scope, "本周") == []
+        assert stats.personal(db, scope, actor).samples == 30
+        assert growth._member(db, other, actor)["judge_listed"] == 1
+    await dispatch(replace(view, text="/淫乱榜 加入"), sender, "regular", store)
+    with store.db() as db:
+        assert len(stats.leaderboard(db, scope, "上周")) == 2
+        assert stats.leaderboard(db, scope, "本周")[0][0] == actor
+
+
+@pytest.mark.asyncio
+async def test_default_buttons_opt_out_and_view_without_rejoining(group):
+    from lib.button_spec import validate
+
+    store, scope, view, actor = group
+    sender = SimpleNamespace(send_group_keyboard=AsyncMock(return_value="sent"))
+
+    async def buttons(text):
+        assert await dispatch(replace(view, text=text), sender, "regular", store)
+        reply = sender.send_group_keyboard.await_args
+        assert not validate(reply.args[1])
+        return [b.data for row in reply.args[1] for b in row]
+
+    assert "/淫乱榜" in await buttons("/群榜")
+    assert "/淫乱榜 退出" in await buttons("/淫乱榜")
+    assert "/淫乱榜 退出" in await buttons("/我的淫乱度")
+    assert "/淫乱榜 加入" in await buttons("/淫乱榜 退出")
+    assert "/淫乱榜 加入" in await buttons("/群榜 淫乱 本月")
+    assert "/淫乱榜 加入" in await buttons("/我的淫乱度 上周")
+    with store.db() as db:
+        assert not growth._member(db, scope, actor)["judge_listed"]
+    assert "/淫乱榜 退出" in await buttons("/淫乱榜 加入")
+    store.configure(scope, features={"judge": False})
+    assert "/淫乱榜" not in await buttons("/群榜")
 
 
 @pytest.mark.asyncio

@@ -188,6 +188,10 @@ class GroupStore:
                 db.execute('UPDATE groups SET config=?,generation=generation+1,config_revision=config_revision+1 WHERE scope=?',
                            (json.dumps(cfg,ensure_ascii=False),scope))
             db.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version','2')")
+            # The old 0 meant either "never joined" or "left". Switch both just once.
+            # Commit the marker and the change together so later opt-outs survive every restart.
+            if db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES ('judge_default_listed_v1','1')").rowcount:
+                db.execute("UPDATE growth_members SET judge_listed=1 WHERE judge_listed=0")
             if not db.execute("SELECT 1 FROM meta WHERE key='auto_limits_v2'").fetchone():
                 for scope,raw in db.execute('SELECT scope,config FROM groups').fetchall():
                     cfg=json.loads(raw)

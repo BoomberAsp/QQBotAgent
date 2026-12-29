@@ -489,6 +489,8 @@ async def rank(store, view, sender, args):
     if category in RANK_SWITCH_CATEGORIES:
         buttons = [[Btn(f"{other}榜", f"/群榜 {other}", reply=True)
                     for other in RANK_SWITCH_CATEGORIES if other != category]]
+    if config["features"].get("judge"):
+        buttons.append([Btn("淫乱榜", "/淫乱榜", reply=True)])
     message = f"你的本群排名为第 {own} 位" if own is not None else "你暂未上榜"
     await _present_rank(store, sender, config, title, rows, message, buttons)
 

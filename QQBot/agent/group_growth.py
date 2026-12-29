@@ -131,7 +131,7 @@ def init(db):
     db.execute("BEGIN IMMEDIATE")
     members = {row[1] for row in db.execute("PRAGMA table_info(growth_members)")}
     if "judge_listed" not in members:
-        db.execute("ALTER TABLE growth_members ADD COLUMN judge_listed INTEGER NOT NULL DEFAULT 0")
+        db.execute("ALTER TABLE growth_members ADD COLUMN judge_listed INTEGER NOT NULL DEFAULT 1")
     if "stat_visibility" not in members:
         db.execute("ALTER TABLE growth_members ADD COLUMN stat_visibility TEXT NOT NULL DEFAULT '{}'")
     if "layout_version" not in members:
@@ -158,7 +158,8 @@ def _config(db, scope):
 
 
 def _member(db, scope, actor):
-    db.execute("INSERT OR IGNORE INTO growth_members(scope,actor) VALUES (?,?)", (scope, actor))
+    # Databases created under opt-in still have a column default of 0.
+    db.execute("INSERT OR IGNORE INTO growth_members(scope,actor,judge_listed) VALUES (?,?,1)", (scope, actor))
     return db.execute("SELECT * FROM growth_members WHERE scope=? AND actor=?", (scope, actor)).fetchone()
 
 

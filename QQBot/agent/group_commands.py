@@ -54,7 +54,7 @@ GROWTH_COMMANDS = (
  GroupCommand('/主页授权','any','<网页配对码>，授权正在打开的浏览器', requires=('editor',), requires_confirmation=True),
  GroupCommand('/发布主页','any','<预览编号>'),
  GroupCommand('/群榜','any','[余额|累计|好感|收藏|好运|狗托|淫乱] [页码]',('/排行榜',)),
- GroupCommand('/淫乱榜','any','[加入|退出|本周|今日|上周|本月] [页码]，只控制上榜', requires=('judge',)),
+ GroupCommand('/淫乱榜','any','[本周|今日|上周|本月] [页码]，默认加入，可用「退出」或「加入」', requires=('judge',)),
  GroupCommand('/我的淫乱度','any','[周期]，在本群公开回复本人分数', requires=('judge',)),
  GroupCommand('/主页隐私','any','[淫乱度|好感经验|好感等级 显示|隐藏]'),
  GroupCommand('/狗托榜','any','[加入|刷新|退出|页码] 星陨真实抽卡',('/托榜',)),
@@ -182,7 +182,8 @@ def command_prompt_parts(config, role, actor_role):
         target = lines if command.who == "any" else restricted
         target.append(command.description(for_agent=True))
     if flags.get("judge"):
-        lines.append("淫乱度仅是本群成人向玩梗指数。全员后台统计，默认不上榜，退出只隐藏名次。"
+        lines.append("淫乱度仅是本群成人向玩梗指数。全员后台统计，默认加入，达标后上榜。"
+                     "用 /淫乱榜 退出 隐藏各期排名，退出后仍可查看榜单，用 /淫乱榜 加入 恢复。"
                      "主页指标默认隐藏，和榜单独立。不要推断成员性格或编造分数。")
     if not flags.get("wallet"):
         lines.append("群币未开启，不能进行群币抽卡或兑换。")
@@ -203,8 +204,8 @@ def _feature_enabled(config, key):
 
 def _judge_notice():
     from .judge_model import api_key
-    notice = "本群收到的有效发言会分批交给百炼评估成人向玩梗。全员后台统计，默认不上榜。" \
-             "用 /淫乱榜 加入 或 退出 控制排名显示，/主页隐私 单独控制主页。"
+    notice = "本群收到的有效发言会分批交给百炼评估成人向玩梗。全员默认加入，达标后在群里展示昵称、头像和分数。" \
+             "用 /淫乱榜 退出 隐藏排名，仍可查榜并继续计分。用 /淫乱榜 加入 恢复，主页另行设置。"
     if not api_key():
         notice += "当前缺少百炼凭据，暂无法计分。"
     return notice
@@ -379,7 +380,7 @@ async def dispatch(view,sender,role,store):
             if rest == '养成':
                 lines = [c.description() for c in GROWTH_COMMANDS]
                 lines.extend(['/排行榜 同 /群榜', '/群功能 群币|群好感 开|关（群管理员）',
-                              '/群功能 淫乱榜 开|关（群管理员），开启后全员统计，默认不上榜。',
+                              '/群功能 淫乱榜 开|关（群管理员），开启后全员默认加入，退出后仍可查榜并继续计分。',
                               '看群友主页时发送 @机器人 /主页 @群成员。'])
                 reply = GroupReply('群聊养成命令', lines)
             else:

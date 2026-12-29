@@ -1,4 +1,4 @@
-"""Group-local aggregates and voluntary leaderboard for adult wordplay."""
+"""Group-local aggregates and opt-out leaderboard for adult wordplay."""
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -125,28 +125,34 @@ async def rank(store, view, sender, args, *, personal_only=False):
                        (int(action == "加入"), scope, actor))
         member = db.execute("SELECT judge_listed FROM growth_members WHERE scope=? AND actor=?",
                             (scope, actor)).fetchone()
-        listed = bool(member and member[0])
+        listed = member is None or bool(member[0])
         if not action:
             if personal_only:
                 own = personal(db, scope, actor, period)
             else:
                 board = leaderboard(db, scope, period)
-    note = "只统计成人向玩梗。群功能开启时全员后台计分，退出仅隐藏榜单名次，主页展示独立。"
+    note = "只统计成人向玩梗。默认加入，达标后公开排名。退出后各期榜单均隐藏，仍可查榜、继续计分。主页展示独立。"
+    switch = "退出" if listed else "加入"
+    toggle = Btn(f"{switch}榜单", f"/淫乱榜 {switch}", reply=True)
     if action:
-        await GroupReply("已加入淫乱榜" if listed else "已退出淫乱榜", [note]).send(sender)
+        title = "已加入淫乱榜" if listed else "已退出淫乱榜"
+        lines = (["本周期已累计的成绩会参与排名。", note] if listed else
+                 ["本群各期榜单均已隐藏你的排名。退出不影响后台计分、查榜和主页设置。"])
+        buttons = [[Btn("查看榜单", "/淫乱榜", reply=True), toggle]] if enabled else []
+        await GroupReply(title, lines, buttons, command_fallback=bool(buttons)).send(sender)
         return
     if personal_only:
         await GroupReply(f"我的{period}淫乱度 · {own.score:.1f}",
-                         [f"已评 {own.samples} 段 · 命中 {own.hits} 段", note]).send(sender)
+                         [f"已评 {own.samples} 段 · 命中 {own.hits} 段", note],
+                         [[Btn("查看榜单", f"/淫乱榜 {period}", reply=True), toggle]],
+                         command_fallback=True).send(sender)
         return
     first = (page - 1) * 8
     rows = [(i, name, avatar, f"{item.score:.1f}") for i, (_, name, avatar, item)
             in enumerate(board[first:first+8], first+1)]
     own_rank = next((i for i, row in enumerate(board, 1) if row[0] == actor), None)
-    status = f"你排名第 {own_rank} 位" if own_rank else ("已加入，暂未达标" if listed else "你未加入榜单")
-    switch = "退出" if listed else "加入"
-    buttons = [[Btn(p, f"/淫乱榜 {p}", reply=True) for p in PERIODS if p != period],
-               [Btn(f"{switch}榜单", f"/淫乱榜 {switch}", reply=True)]]
+    status = f"你排名第 {own_rank} 位" if own_rank else ("已加入，暂未达标" if listed else "你已退出榜单")
+    buttons = [[Btn(p, f"/淫乱榜 {p}", reply=True) for p in PERIODS if p != period], [toggle]]
     if page > 1:
         buttons[1].append(Btn("上一页", f"/淫乱榜 {period} {page-1}", reply=True))
     if first + 8 < len(board):
