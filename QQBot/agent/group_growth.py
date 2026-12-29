@@ -53,6 +53,11 @@ def init(db):
         hits INTEGER NOT NULL, points REAL NOT NULL, PRIMARY KEY(scope, actor, day)
     );
     CREATE INDEX IF NOT EXISTS growth_judge_day ON growth_judge_days(day);
+    CREATE TABLE IF NOT EXISTS growth_judge_batches (
+        id INTEGER PRIMARY KEY, scope TEXT NOT NULL, finished REAL NOT NULL, metrics TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS judge_batches_group ON growth_judge_batches(scope,finished);
+    CREATE INDEX IF NOT EXISTS judge_batches_expiry ON growth_judge_batches(finished);
     CREATE TABLE IF NOT EXISTS growth_bonds (
         scope TEXT, actor TEXT, persona TEXT, exp INTEGER NOT NULL,
         PRIMARY KEY(scope, actor, persona)

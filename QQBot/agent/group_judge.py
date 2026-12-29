@@ -8,7 +8,7 @@ import unicodedata
 from collections import deque
 from dataclasses import dataclass, field
 
-from . import group_growth as growth, growth_judge, growth_policy, judge_model
+from . import group_growth as growth, growth_judge, growth_policy, judge_metrics, judge_model
 from .group_state import identity_for, scope_for
 
 log = logging.getLogger(__name__)
@@ -51,6 +51,7 @@ class Buffer:
         self.pending = deque()
         self.history = deque(maxlen=24)
         self.seen = {}
+        self.duplicates = self.dropped = 0
         self.last_actor = None
         self.wake = asyncio.Event()
         self.task = None
@@ -64,6 +65,7 @@ class Buffer:
             del self.seen[next(iter(self.seen))]
         signature = (actor, re.sub(r"\s+", "", text).casefold())
         if signature in self.seen:
+            self.duplicates += 1
             return
         tail = self.pending[-1] if self.pending else None
         if (tail and previous == actor == tail.actor and tail.day == day
@@ -74,6 +76,7 @@ class Buffer:
             tail.ids.append(message_id)
         else:
             if len(self.pending) >= MAX_PENDING:
+                self.dropped += 1
                 log.warning("Group judge backlog full, skipping segment")
                 return
             tail = Segment(actor, day, text, now, now, [message_id])
@@ -85,9 +88,18 @@ class Buffer:
             self.wake.set()
 
     def ready(self, now):
-        return bool(self.pending) and (
-            now - self.pending[0].first >= INTERVAL or len(self.pending) >= MAX_BATCH
-            or sum(token_estimate(s.text) for s in self.pending) >= MAX_TOKENS)
+        return bool(self.trigger(now))
+
+    def trigger(self, now):
+        if not self.pending:
+            return None
+        if now - self.pending[0].first >= INTERVAL:
+            return "timer"
+        if len(self.pending) >= MAX_BATCH:
+            return "segments"
+        if sum(token_estimate(s.text) for s in self.pending) >= MAX_TOKENS:
+            return "length"
+        return None
 
     def take(self):
         batch, cases = [], []
@@ -121,24 +133,40 @@ async def _run(store, scope, epoch, key, buffer):
                 if not buffer.history or now - buffer.history[-1].last >= CONTEXT_SECONDS:
                     return
                 timeout = CONTEXT_SECONDS - (now - buffer.history[-1].last)
-            elif not buffer.ready(now):
+            elif not (trigger := buffer.trigger(now)):
                 timeout = INTERVAL - (now - buffer.pending[0].first)
             else:
                 if not allowed():
                     return
                 batch, cases = buffer.take()
+                report = judge_metrics.Batch(
+                    trigger, len(batch), wait_ms=round((now - batch[0].first) * 1000),
+                    merged=sum(len(item.ids) - 1 for item in batch),
+                    duplicates=buffer.duplicates, dropped=buffer.dropped)
+                buffer.duplicates = buffer.dropped = 0
+                stage = "评判"
                 try:
-                    scores = await judge_model.evaluate(cases, allowed)
+                    scores = await judge_model.evaluate(cases, allowed, batch=report)
                     results = [(s.actor, s.day, points) for s, points in zip(batch, scores)
                                if points is not None]
                     if results:
+                        stage = "成绩写入"
                         changed = growth_judge.record(store, scope, epoch, results)
+                        report.completed = len(results)
+                        report.hits = sum(points > 0 for _, _, points in results)
+                        stage = "主页刷新"
                         if changed:
                             from . import growth_profiles
                             for actor in changed:
                                 growth_profiles.schedule(store, scope, actor)
                 except Exception as exc:
+                    report.failure = stage + "异常"
                     log.warning("Group judge batch failed (%s)", type(exc).__name__)
+                report.elapsed_ms = round((time.monotonic() - now) * 1000)
+                try:
+                    judge_metrics.save(store, scope, epoch, report)
+                except Exception as exc:
+                    log.warning("Group judge metrics unavailable (%s)", type(exc).__name__)
                 continue
             buffer.wake.clear()
             try:

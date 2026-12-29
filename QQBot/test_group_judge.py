@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from agent import group_growth as growth, group_judge as judge, growth_judge as stats
-from agent import growth_policy, growth_profiles, judge_model as model
+from agent import growth_policy, growth_profiles, judge_metrics, judge_model as model
 from agent.group_commands import dispatch
 from agent.group_service import GroupService
 from agent.group_state import GroupStore, identity_for, scope_for
@@ -87,10 +87,12 @@ def test_volume_and_size_triggers():
     for i in range(12):
         buf.push(str(i), str(i), "短句", "", 0, "d")
         assert buf.ready(0) == (i == 11)
+    assert buf.trigger(0) == "segments"
     assert len(buf.take()[0]) == 12
     for i in range(3):
         buf.push(str(i), str(i), "文"*500, "", 20, "d")
     assert buf.ready(20)
+    assert buf.trigger(20) == "length"
     assert len(buf.take()[0]) == 3
 
 
@@ -162,7 +164,7 @@ async def test_real_worker_timer_and_receive_policy(group, monkeypatch):
     ran = asyncio.Event()
     calls = []
 
-    async def evaluate(cases, allowed):
+    async def evaluate(cases, allowed, *, batch=None):
         calls.append(cases)
         assert allowed()
         ran.set()
@@ -177,6 +179,7 @@ async def test_real_worker_timer_and_receive_policy(group, monkeypatch):
     assert key not in judge._workers
     judge.observe(store, view, config)
     judge.observe(store, replace(view, text="补充", message_id="b"), config)
+    judge.observe(store, replace(view, text="补 充", message_id="c"), config)
     worker = judge._workers[key].task
     try:
         assert not calls
@@ -186,10 +189,42 @@ async def test_real_worker_timer_and_receive_policy(group, monkeypatch):
             assert stats.personal(db, scope, actor) == stats.Stats(1, 1, 3)
             assert not stats.leaderboard(db, scope, "本周")
             assert "上文" not in "\n".join(db.iterdump())
+        ops = judge_metrics.snapshot(store, scope, "今日")["operations"]
+        assert ops["triggers"] == {"timer": 1}
+        assert ops["segments"] == ops["merged"] == ops["duplicates"] == 1
+        assert ops["completed"] == ops["hits"] == 1
+        assert ops["recent"][0]["wait_ms"] >= 29
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
     assert key not in judge._workers
+
+
+@pytest.mark.asyncio
+async def test_metric_failure_does_not_drop_scores_or_stop_next_batch(group, monkeypatch):
+    store, scope, view, actor = group
+    config = store.group(scope)["config"]
+    monkeypatch.setattr(judge, "MAX_BATCH", 1)
+    monkeypatch.setattr(judge, "CONTEXT_SECONDS", 0)
+    monkeypatch.setattr(model, "evaluate", AsyncMock(return_value=[2]))
+    save = judge_metrics.save
+    saved = []
+
+    def flaky(store, scope, epoch, batch):
+        saved.append(batch)
+        if len(saved) == 1:
+            raise OSError("unavailable")
+        save(store, scope, epoch, batch)
+
+    monkeypatch.setattr(judge_metrics, "save", flaky)
+    judge.observe(store, view, config)
+    judge.observe(store, replace(view, user_id="other", message_id="b", text="另一段"), config)
+    key = (str(store.path), scope, config["judge_epoch"])
+    await asyncio.wait_for(judge._workers[key].task, 2)
+    data = judge_metrics.snapshot(store, scope, "今日")
+    assert data["scores"]["samples"] == data["scores"]["hits"] == 2
+    assert data["operations"]["triggers"] == {"segments": 1}
+    assert len(saved) == 2 and key not in judge._workers
 
 
 @pytest.mark.asyncio
@@ -199,7 +234,7 @@ async def test_full_mode_inflight_disable_and_reenable(group, monkeypatch):
     service = GroupService(store, personas=object())
     done = asyncio.Event()
 
-    async def evaluate(cases, allowed):
+    async def evaluate(cases, allowed, *, batch=None):
         assert allowed() and len(cases) == 2
         for setting in (False, True):
             service.patch(scope, {"features": {"judge": setting}}, actor, "group_or_bot")
@@ -216,6 +251,7 @@ async def test_full_mode_inflight_disable_and_reenable(group, monkeypatch):
         await asyncio.wait_for(done.wait(), 2)
         with store.db() as db:
             assert not db.execute("SELECT 1 FROM growth_judge_days").fetchone()
+            assert not db.execute("SELECT 1 FROM growth_judge_batches").fetchone()
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
@@ -244,8 +280,20 @@ def test_scope_isolation_membership_threshold_and_persistence(group):
         assert stats.personal(db, scope, actor).samples == 33
 
 
+def test_display_scores_are_monotone_and_keep_progress_separate():
+    values = [stats.Stats(80, 3, x) for x in (0, .5, 3, 10, 20, 30, 300, 800)]
+    assert all(a.score < b.score for a, b in zip(values, values[1:]))
+    assert values[0].score == 0 and values[-1].score < 100
+    assert values[3].raw_score == 1 and values[3].score == 50.5
+    few_hits = stats.Stats(30, 1, 8)
+    assert not few_hits.qualified and "还差 2 段命中" in few_hits.progress("本周", True)
+    assert "已退出" in few_hits.progress("本周", False)
+    assert "已结算" in few_hits.progress("上周", True)
+
+
 def test_beijing_periods():
     when = datetime(2026, 12, 21, 0, 1, tzinfo=growth.LOCAL_TIME).timestamp()
+    assert stats.interval("近7天", when) == ("2026-12-15", "2026-12-21")
     assert stats.interval("上周", when) == ("2026-12-14", "2026-12-20")
     assert stats.interval("本周", when) == ("2026-12-21", "2026-12-21")
     assert stats.interval("本月", when) == ("2026-12-01", "2026-12-21")
@@ -269,19 +317,23 @@ async def test_membership_and_privacy_are_independent(group, monkeypatch):
     reply = await command("/淫乱榜")
     assert "小林" not in reply and "暂未达标" in reply and "/淫乱榜 退出" in reply
     assert "小林" not in await command("/群榜 淫乱度")
+    assert "还差 1 段有效发言" in await command("/我的淫乱度 近7天")
+    rules = await command("/淫乱榜 规则")
+    assert "公开查分" in rules and "30 段" in rules and "3 段" in rules
+    assert "近7天" in await command("/淫乱榜 近七天")
     stats.record(store, scope, epoch, [(actor, day, 6)])
-    assert "小林 · 36.0" in await command("/排行榜 淫乱")
-    assert "36.0" in await command("/我的淫乱度 今日")
+    assert "小林 · 98.3" in await command("/排行榜 淫乱")
+    assert "98.3" in await command("/我的淫乱度 今日")
     assert "本周淫乱度 --" in await command("/主页")
     await command("/主页隐私 淫乱度 显示")
     assert "已退出" in await command("/淫乱榜 退出")
     stats.record(store, scope, epoch, [(actor, day, 0)])
     assert "小林" not in await command("/淫乱榜")
-    assert "本周淫乱度 35.3" in await command("/主页")
+    assert "本周淫乱度 98.2" in await command("/主页")
     await command("/主页隐私 淫乱度 隐藏")
     assert "本周淫乱度 --" in await command("/主页")
     await command("/淫乱榜 加入")
-    assert "小林 · 35.3" in await command("/淫乱榜")
+    assert "小林 · 98.2" in await command("/淫乱榜")
     store.configure(scope, features={"judge": False})
     assert "未开启" in await command("/群榜 淫乱")
     assert "已退出" in await command("/淫乱榜 退出")
@@ -347,7 +399,7 @@ async def test_default_buttons_opt_out_and_view_without_rejoining(group):
         return [b.data for row in reply.args[1] for b in row]
 
     assert "/淫乱榜" in await buttons("/群榜")
-    assert "/淫乱榜 退出" in await buttons("/淫乱榜")
+    assert {"/淫乱榜 退出", "/淫乱榜 规则", "/淫乱榜 近7天", "/我的淫乱度 本周"} <= set(await buttons("/淫乱榜"))
     assert "/淫乱榜 退出" in await buttons("/我的淫乱度")
     assert "/淫乱榜 加入" in await buttons("/淫乱榜 退出")
     assert "/淫乱榜 加入" in await buttons("/群榜 淫乱 本月")

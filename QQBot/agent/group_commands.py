@@ -54,8 +54,8 @@ GROWTH_COMMANDS = (
  GroupCommand('/主页授权','any','<网页配对码>，授权正在打开的浏览器', requires=('editor',), requires_confirmation=True),
  GroupCommand('/发布主页','any','<预览编号>'),
  GroupCommand('/群榜','any','[余额|累计|好感|收藏|好运|狗托|淫乱] [页码]',('/排行榜',)),
- GroupCommand('/淫乱榜','any','[本周|今日|上周|本月] [页码]，默认加入，可用「退出」或「加入」', requires=('judge',)),
- GroupCommand('/我的淫乱度','any','[周期]，在本群公开回复本人分数', requires=('judge',)),
+ GroupCommand('/淫乱榜','any','[本周|近7天|今日|上周|本月] [页码]，默认加入，可用「规则」「退出」「加入」', requires=('judge',)),
+ GroupCommand('/我的淫乱度','any','[周期]，在本群公开回复本人分数和上榜进度', requires=('judge',)),
  GroupCommand('/主页隐私','any','[淫乱度|好感经验|好感等级 显示|隐藏]'),
  GroupCommand('/狗托榜','any','[加入|刷新|退出|页码] 星陨真实抽卡',('/托榜',)),
  GroupCommand('/收藏','any','[分类 页码 星级] 或 [藏品名称 立绘槽位]'),
@@ -184,7 +184,7 @@ def command_prompt_parts(config, role, actor_role):
     if flags.get("judge"):
         lines.append("淫乱度仅是本群成人向玩梗指数。全员后台统计，默认加入，达标后上榜。"
                      "用 /淫乱榜 退出 隐藏各期排名，退出后仍可查看榜单，用 /淫乱榜 加入 恢复。"
-                     "主页指标默认隐藏，和榜单独立。不要推断成员性格或编造分数。")
+                     "可用 /淫乱榜 近7天 查看跨周排名，/淫乱榜 规则 查看上榜条件。「公开查分」会在群内回复本人得分和进度。主页指标默认隐藏，和榜单独立。不要推断成员性格或编造分数。")
     if not flags.get("wallet"):
         lines.append("群币未开启，不能进行群币抽卡或兑换。")
     if flags["editor"]:

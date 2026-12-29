@@ -124,6 +124,34 @@ async def change_growth_limits(request: Request):
     return result
 
 
+@router.get("/judge-options")
+async def judge_options(response: Response):
+    from agent import growth_judge
+
+    def options():
+        groups = []
+        with service().store.db() as db:
+            for scope, value in db.execute("SELECT scope,config FROM groups"):
+                platform, bot, _, group = json.loads(scope)
+                config = json.loads(value)
+                label = " · ".join(str(s) for s in (config.get("memo"), group, platform, bot) if s)
+                groups.append(dict(gid=GroupService.gid(scope), label=label,
+                                   enabled=bool(growth_judge.active(config))))
+        return sorted(groups, key=lambda item: (not item["enabled"], item["label"]))
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return await call(options)
+
+
+@router.get("/{gid}/judge")
+async def judge_snapshot(gid: str, response: Response, period: str = "近7天"):
+    from agent import judge_metrics
+    groups = service()
+    scope = await call(groups.scope, gid)
+    response.headers["Cache-Control"] = "private, no-store"
+    return await call(judge_metrics.snapshot, groups.store, scope, period)
+
+
 @router.get("/{gid}/growth")
 async def growth_settings(gid: str):
     s = service()

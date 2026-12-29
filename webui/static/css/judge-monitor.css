@@ -1,0 +1,57 @@
+.judge-monitor { min-width: 0; font-variant-numeric: tabular-nums; }
+.judge-monitor [hidden] { display: none !important; }
+.judge-monitor :is(h2, h3, p, dl, dd) { margin: 0; }
+.judge-monitor h2 { font-size: 17px; }
+.judge-monitor h3 { font-size: 14px; margin-bottom: 12px; }
+.judge-monitor h3 span { margin-left: 6px; font-weight: 400; }
+.judge-monitor .muted { font-size: 12px; line-height: 1.7; }
+.judge-monitor p.muted { margin-top: 12px; }
+.jm-controls, .jm-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.jm-controls label { display: flex; align-items: center; gap: 8px; color: var(--text-dim); }
+.jm-controls label:first-child { min-width: 0; max-width: 100%; white-space: nowrap; }
+.jm-controls select {
+  background: var(--bg-panel); color: var(--text); padding: 7px 10px;
+  border: 1px solid var(--border); border-radius: 6px; min-width: 0;
+}
+#jm-group { width: min(360px, 46vw); }
+.jm-heading { margin: 22px 0 12px; justify-content: space-between; }
+.jm-panels, .jm-stats { display: grid; gap: 12px; margin-bottom: 12px; }
+.jm-panels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.jm-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.jm-stats .stat-value { margin: 6px 0; }
+.jm-stats .card:first-child .stat-value { color: var(--accent); }
+.judge-monitor .jm-good { color: var(--green); }
+.judge-monitor .jm-warn { color: var(--yellow); }
+.jm-scroll { overflow: auto; }
+.jm-days { max-height: 328px; }
+.judge-monitor table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.judge-monitor :is(td, th) { text-align: right; padding: 8px 6px; white-space: nowrap; }
+.judge-monitor :is(td, th):first-child { text-align: left; padding-left: 0; }
+.judge-monitor th {
+  position: sticky; top: 0; background: var(--bg-card); color: var(--text-dim); font-weight: 400;
+}
+.judge-monitor td { border-top: 1px solid var(--border); }
+.judge-monitor tbody tr:hover { background: var(--bg-hover); }
+.judge-monitor .jm-recent :last-child:is(td, th) { text-align: left; white-space: normal; min-width: 130px; }
+.judge-monitor dl { display: grid; grid-template-columns: 1fr auto; gap: 9px; font-size: 13px; }
+.judge-monitor dd { text-align: right; }
+.judge-monitor p + h3 { margin-top: 19px; }
+.jm-filter { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.jm-filter h3 { margin-bottom: 0; }
+.jm-filter label { display: flex; align-items: center; gap: 5px; cursor: pointer; font-size: 12px; }
+.jm-filter input { margin: 0; accent-color: var(--accent); }
+#jm-bins { margin-bottom: 12px; }
+.jm-bin { display: grid; grid-template-columns: 76px 1fr 90px; align-items: center; gap: 8px; font-size: 12px; padding: 4px 0; }
+.jm-bin span:last-child { text-align: right; }
+.jm-track { height: 9px; border-radius: 3px; background: var(--bg-panel); }
+.jm-track i { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+@media (max-width: 1080px) {
+  .jm-panels { grid-template-columns: minmax(0, 1fr); }
+  .jm-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 620px) {
+  .jm-controls label:first-child { width: 100%; }
+  #jm-group { flex: 1; }
+  .judge-monitor .card { padding: 12px; }
+  .jm-stats .stat-value { font-size: 18px; }
+}

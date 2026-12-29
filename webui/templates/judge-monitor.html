@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block head %}<link rel="stylesheet" href="/static/css/judge-monitor.css">{% endblock %}
+{% block content %}
+<div class="judge-monitor">
+  <div class="jm-controls">
+    <label>群聊<select id="jm-group" disabled></select></label>
+    <label>周期<select id="jm-period">
+      <option>近7天</option><option>今日</option><option>本周</option><option>上周</option><option>本月</option>
+    </select></label>
+    <button class="btn btn-primary" id="jm-refresh">刷新</button>
+    <span class="muted" id="jm-status" role="status">正在读取群列表…</span>
+  </div>
+  <div id="jm-report" hidden>
+    <div class="jm-heading"><h2>计分概况</h2><span id="jm-range" class="muted"></span></div>
+    <div class="jm-stats" id="jm-scores"></div>
+    <div class="jm-panels">
+      <section class="card">
+        <div class="jm-filter">
+          <h3>显示分分布 <span id="jm-base" class="muted"></span></h3>
+          <label><input type="checkbox" id="jm-positive"> 仅看有分成员</label>
+        </div>
+        <div id="jm-bins"></div>
+        <div class="jm-scroll">
+          <table><thead><tr><th>人群与分数</th><th>最低</th><th>中位数</th><th>最高</th></tr></thead>
+          <tbody id="jm-summary"></tbody></table>
+        </div>
+        <p class="muted">显示分 = 101 × 原始分 ÷ (1 + 原始分)。排名按原始分计算。命中率表示命中段数占比，无法衡量判官准确性。</p>
+      </section>
+      <section class="card">
+        <h3>每日成绩 <span class="muted">按发言日期</span></h3>
+        <div class="jm-scroll jm-days">
+          <table><thead><tr><th>日期</th><th>人数</th><th>已评段数</th><th>命中</th><th>命中率</th></tr></thead>
+          <tbody id="jm-days"></tbody></table>
+        </div>
+        <p class="muted" id="jm-gate"></p>
+      </section>
+    </div>
+    <div class="jm-heading"><h2>判官运行</h2><span id="jm-window" class="muted"></span></div>
+    <p class="card muted" id="jm-empty" hidden>所选周期没有采集到批次。监控上线前的历史成绩仍可查看，无法据此还原请求量、耗时或用量。</p>
+    <div id="jm-ops" hidden>
+      <div class="jm-stats" id="jm-requests"></div>
+      <div class="jm-panels">
+        <section class="card"><h3>评判流程 <span class="muted">按批次完成时间</span></h3>
+          <dl id="jm-flow"></dl><p class="muted" id="jm-triggers"></p>
+        </section>
+        <section class="card"><h3>模型用量 <span class="muted">含重试</span></h3>
+          <table><thead><tr><th>类型</th><th>已知 Token 数</th><th>有数据的请求</th></tr></thead>
+            <tbody id="jm-usage"></tbody></table>
+          <p class="muted">用量只累加接口已报告的数值。缺失用量显示为 —。</p>
+          <h3>异常记录</h3><dl id="jm-issues"></dl>
+        </section>
+      </div>
+      <section class="card">
+        <h3>最近批次 <span class="muted">最多 20 条</span></h3>
+        <div class="jm-scroll"><table class="jm-recent">
+          <thead><tr><th>完成时间</th><th>触发条件</th><th>段数</th><th>复判</th><th>命中</th><th>跳过</th>
+            <th>请求</th><th>首段等待</th><th>处理耗时</th><th>结果</th></tr></thead>
+          <tbody id="jm-recent"></tbody>
+        </table></div>
+      </section>
+    </div>
+    <p class="muted">均为北京时间。批次记录保留 31 天，按群汇总，不记录发言原文、模型回复或成员身份。查看监控不会触发评判。</p>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/js/judge-monitor.js"></script>{% endblock %}

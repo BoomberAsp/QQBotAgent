@@ -80,6 +80,7 @@ PAGES = [
     ("/workspace", "工作区磁盘"),
     ("/characters", "角色管理"),
     ("/groups", "群管理"),
+    ("/judge-monitor", "判官监控"),
     ("/image-logs", "生图日志"),
     ("/profile-reviews", "立绘审核"),
     ("/knowledge", "知识库管理"),
@@ -99,7 +100,7 @@ _IMPLEMENTED = {"/", "/processes", "/hsr", "/logs", "/terminal",
                 "/tokens", "/audit", "/feedback", "/sessions",
                 "/tasks", "/workspace", "/config", "/memory", "/wiki",
                 "/playground", "/redeem", "/changelog", "/characters",
-                "/mail", "/knowledge", "/stickers", "/groups", "/image-logs", "/profile-reviews", "/model-plaza", "/lucima-trial"}
+                "/mail", "/knowledge", "/stickers", "/groups", "/judge-monitor", "/image-logs", "/profile-reviews", "/model-plaza", "/lucima-trial"}
 
 _PUBLIC_PREFIXES = ("/static/", "/api/auth/")
 _PUBLIC_PATHS = {"/login", "/favicon.ico"}
