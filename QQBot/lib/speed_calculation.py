@@ -112,10 +112,13 @@ def compute_speed_results(allies, enemies):
     return results, None, warning
 
 
-def compute_prob(smaller: int, bigger: int):
-    rate = float(bigger)/float(smaller)
-    if rate > (20/19):
-        return "0"
-    else:
-        prob = (1/2) * (20 - 19 * rate) * (20 - 19 * rate) / rate
-        return f"{prob * 100}%"
+def compute_prob(smaller: int, bigger: int) -> str:
+    """低速方先动的概率。双方独立均匀起跑，剩余进度范围为 95%～100%。"""
+    # 用整数判断临界点，等价于 P = (20 - 19r)² / (2r)，r 为快慢速度比。
+    margin = 20 * smaller - 19 * bigger
+    if margin <= 0:
+        return "0%"
+    percent = 50 * margin ** 2 / (smaller * bigger)
+    if percent < 0.01:
+        return "<0.01%"
+    return f"{percent:.2f}".rstrip("0").rstrip(".") + "%"

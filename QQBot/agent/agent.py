@@ -257,6 +257,7 @@ class Agent:
             "IDENTITY.md",
             "TOOLS.md",
             "AGENTS.md",
+            "ARK_BATTLE_RULES.md",
             "BOOTSTRAP.md",
             "SESSION.md",
             "MEMORY.md",
@@ -856,9 +857,17 @@ class Agent:
         最后:  当前用户消息
         """
         from .group_runtime import current_group_run
+        from lib.game_intent import ark_battle_topic
+        from lib.story_router import current_story_scope, active as story_scope_active, bound_query_plan
+
         group_run = current_group_run.get()
+        story_scope = current_story_scope.get()
+        battle_rules = ""
+        if (ark_battle_topic(user_message) and os.getenv("QQBOT_INSTANCE") != "hsr"
+                and (story_scope is None or story_scope.game == "ark_re")):
+            battle_rules = self._configs.get("ark_battle_rules", "")
         if group_run is not None:
-            return group_run.messages(self, user_message, images=images)
+            return group_run.messages(self, user_message, images=images, battle_rules=battle_rules)
         from agent.context import (
             _current_personality, _personality_transition, _current_group_context,
             _current_bond_context, _current_story_context, _current_render_context,
@@ -954,9 +963,7 @@ class Agent:
             messages.extend(session.context)
 
         # Pure intent/reference planning over this already-authorized history only.
-        from lib.story_router import current_story_scope, active as story_scope_active, bound_query_plan
         from lib.hsr_policy import answer_contract, current_query_plan
-        story_scope = current_story_scope.get()
         current_query_plan.set(None)
         story_contract = ""
         if story_scope_active(story_scope) and story_scope.game == "hsr":
@@ -977,6 +984,8 @@ class Agent:
 
         if story_contract:
             volatile.append(story_contract)
+        if battle_rules:
+            volatile.append(battle_rules)
         optional_blocks = []
 
         # Personality transition notice (switch without clearing history)

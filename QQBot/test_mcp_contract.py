@@ -28,13 +28,15 @@ def test_production_snapshot(tmp_path, monkeypatch):
     original = [s for s in schemas if s["function"]["name"] not in scoped | {"lucima_diagnose"}]
     raw = json.dumps(original, ensure_ascii=False, separators=(",", ":")).encode()
     assert len(schemas) == len(set(registry.list_tools())) == 65
-    assert hashlib.sha256(raw).hexdigest() == "e927a62ae24dd6e0d5b9e66c20ac87520a4cc17861aa78900d53edac055e84bc"
+    assert hashlib.sha256(raw).hexdigest() == "3f4f032dc2c95090e50521d38462cfaf9067b4471cfab8edc643198a5f4d1640"
     permissions = PermissionManager()
     for role, count in [(UserRole.REGULAR, 37), (UserRole.VIP, 41), (UserRole.ADMIN, 42)]:
         allowed = permissions.get_allowed_tools(role)
         assert not scoped.intersection(allowed)
         assert len(registry.get_schemas_for(allowed)) == count
-        assert len(registry.get_schemas_for(allowed_group_tools(allowed))) == 29
+        group = allowed_group_tools(allowed)
+        assert "compare_speed_probability" in group
+        assert len(registry.get_schemas_for(group)) == 30
     monkeypatch.setenv("QQBOT_INSTANCE", "hsr")
     assert len(permissions.get_allowed_tools(UserRole.REGULAR)) == 6
     assert len(permissions.get_allowed_tools(UserRole.ADMIN)) == 7

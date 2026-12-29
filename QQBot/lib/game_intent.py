@@ -4,8 +4,20 @@ import re
 
 GAMEPLAY_TOOLS = frozenset({
     "character_detail", "list_characters", "bond_detail", "calculate_speed", "parse_battle_screenshots",
+    "compare_speed_probability",
     "search_character_effects", "search_bond_effects", "lookup_character_rating",
 })
+_ARK_BATTLE = re.compile(
+    r"乱速|亂速|luansu|行动条|行动值|跑条|拉条|推条|团战测速|/测速|抢速|首动|"
+    r"(?:速度|\d+速).{0,24}(?:谁先|先手|先动)|(?:谁先|先手|先动).{0,24}(?:速度|\d+速)",
+    re.I,
+)
+
+
+def ark_battle_topic(text):
+    return isinstance(text, str) and bool(_ARK_BATTLE.search(text))
+
+
 _MECHANICS = re.compile(
     r"玩法|攻略|游戏机制|配队|配装|装备推荐|抽不抽|值得抽|值得养|怎么养|怎么打|怎么配|强度|倍率|"
     r"面板|词条|材料|升星|培养|突破|数值|属性|战意|速度阈值|伤害计算|遗器|光锥推荐"
@@ -65,7 +77,7 @@ def game_intent(text, *, in_character=True, game='ark_re'):
         story_clause = bool(_STORY.search(clause) or relationship)
         story |= story_clause
         effect_lookup = (game == 'ark_re' and (
-            _BOND_STATUS_LOOKUP.search(clause)
+            ark_battle_topic(clause) or _BOND_STATUS_LOOKUP.search(clause)
             or (_EFFECT_LOOKUP.search(clause) and (_EFFECT.search(clause) or _STATUS_OPERATION.search(clause)))
         ))
         gameplay |= bool(_MECHANICS.search(clause) or effect_lookup

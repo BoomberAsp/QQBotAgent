@@ -44,8 +44,17 @@ def test_ark_web(registry, monkeypatch, tmp_path):
                 if name == "search_bond_effects":
                     assert json.loads(expected)["matched"] == 1
                 assert await registry.execute(name, query) == expected
-            args = dict(speed_1=210, speed_2=211)
-            assert await registry.execute("compare_speed_probability", args) == compare_speed_probability(**args)
+            for first, second, expected in (
+                (220, 250, "220 速先于 250 速行动的概率为 0%"),
+                (225, 220, "220 速先于 225 速行动的概率为 15.78%"),
+                (190, 200, "190 速先于 200 速行动的概率为 0%"),
+                (220, 220, "各自先动的概率为 50%"),
+            ):
+                args = dict(speed_1=first, speed_2=second)
+                result = await registry.execute("compare_speed_probability", args)
+                assert result == compare_speed_probability(**args)
+                assert expected in result
+            assert "正整数" in compare_speed_probability(0, 220)
             assert "Invalid arguments" in await registry.execute("search_web", {"query": "hi", "group": False})
             assert "Invalid arguments" in await registry.execute("web_fetch", {"url": "x", "group": False})
             assert "HTTPS" in (await registry.execute("web_fetch", {"url": "http://localhost"})).upper()

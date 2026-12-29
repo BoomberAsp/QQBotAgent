@@ -1782,7 +1782,9 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         await say('b','190 200','b1',False)
         self.assertEqual(self.sender.send_group_text.await_count,1)
         await say('a','<@bot> 190 200','a2')
-        self.assertIn('乱速概率',self.sender.send_group_text.await_args.args[0])
+        reply = self.sender.send_group_text.await_args.args[0]
+        self.assertIn('乱速概率', reply)
+        self.assertIn('190 速先于 200 速行动的概率为 0%', reply)
         await say('a','/测速\n我方\n兔子 0 100 220\n敌方\n目标 0 88','a3')
         self.assertIn('193.6',self.sender.send_group_text.await_args.args[0])
         self.store.configure(scope_for(view()), features={"wallet": True})
@@ -1997,6 +1999,41 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PromptTests(unittest.IsolatedAsyncioTestCase):
+    def test_ark_battle_rules_shared_by_private_and_group_turns(self):
+        from agent.agent import Agent
+        from agent.session import Session
+        from agent.tool_registry import ToolRegistry
+        from lib.game_intent import GAMEPLAY_TOOLS, game_intent
+        from lib.story_router import current_story_scope
+
+        agent = Agent(MagicMock(), ToolRegistry(), str(Path(__file__).parent / "agent" / "config"))
+        session = Session(user_id="speaker")
+        tool = "compare_speed_probability"
+        self.assertIn(tool, GAMEPLAY_TOOLS)
+        self.assertNotIn(tool, runtime.allowed_group_tools(set()))
+        group = runtime.GroupRun("rubi", "", [], "{}", runtime.allowed_group_tools({tool}), lambda: True)
+        question = "行动条是什么？乱速 220 250 谁先动？"
+        self.assertEqual(game_intent(question), "gameplay")
+        rules = agent._configs["ark_battle_rules"].strip()
+        self.assertIn("111%", rules)
+        self.assertIn("低速方先动", rules)
+        self.assertIn(tool, rules)
+        for run in (None, group):
+            token = runtime.current_group_run.set(run)
+            try:
+                with self.subTest(group=bool(run)):
+                    messages = agent._build_messages(session, question)
+                    system = "\n".join(m["content"] for m in messages if m["role"] == "system")
+                    self.assertEqual(system.count(rules), 1)
+                    self.assertNotIn(rules, str(agent._build_messages(session, "你好")))
+                    scope = current_story_scope.set(NS(game="hsr", valid=lambda: False))
+                    try:
+                        self.assertNotIn(rules, str(agent._build_messages(session, question)))
+                    finally:
+                        current_story_scope.reset(scope)
+            finally:
+                runtime.current_group_run.reset(token)
+
     async def test_real_agent_never_reads_private_stores(self):
         from agent.agent import Agent
         from agent.tool_registry import ToolRegistry

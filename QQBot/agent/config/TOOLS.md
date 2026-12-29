@@ -437,9 +437,7 @@ Anti-bot handling is a two-tier ladder:
 
 ## Tool: compare_speed_probability
 
-**Description**: Calculate the probability of "speed randomization" (乱速) between two speed values in a turn-based game.
-
-**When to use**: When the user provides two speed values and asks about speed comparison probability. Keywords: 乱速, luansu, 速度概率.
+《星陨计划》开场乱速。用户给出两个速度并问抢先概率时使用，顺序任意。按双方独立均匀获得 0%～5% 初始行动值、随后只按速度自然跑条的模型，返回低速方先于高速方行动的概率。同速各半。若有进战拉条等干预，说明这个概率仅作自然跑条基准。
 
 **Parameters**:
 ```json
@@ -448,11 +446,13 @@ Anti-bot handling is a two-tier ladder:
   "properties": {
     "speed_1": {
       "type": "integer",
-      "description": "First speed value"
+      "minimum": 1,
+      "description": "第一名角色的正整数速度"
     },
     "speed_2": {
       "type": "integer",
-      "description": "Second speed value"
+      "minimum": 1,
+      "description": "第二名角色的正整数速度"
     }
   },
   "required": ["speed_1", "speed_2"]

@@ -32,6 +32,7 @@ current_group_run = ContextVar("current_group_run", default=None)
 # tools need explicit group-resource adapters before they may join this list.
 GROUP_TOOLS = frozenset({"search_web", "web_fetch", "find_image_source", shared_cards.TOOL, "get_time", "geocode", "reverse_geocode",
                         "survey_status", "recall_conversation_event", "calculate_speed", "parse_battle_screenshots",
+                        "compare_speed_probability",
                         "search_poi", "get_weather", "character_detail", "list_characters", "bond_detail", "search_character_effects",
                         "search_bond_effects", "lookup_character_rating",
                         "redeem_code", "get_changelog", "delegate_task", "story_search", "group_media", "send_sticker", "search_images", "fetch_image", "discover_images"})
@@ -223,7 +224,7 @@ class GroupRun:
     announcement_platform: str = ""
     welcome_change: dict | None = None
 
-    def messages(self, agent, text, images=None):
+    def messages(self, agent, text, images=None, *, battle_rules=""):
         from .context import _delegate_depth
         # No legacy MEMORY/profile/workspace/special-session or personal bond
         # event renderer is reachable through this builder.
@@ -296,6 +297,8 @@ class GroupRun:
         rule = game_reply_rule(self.game_intent, rating_available="lookup_character_rating" in self.tools)
         if rule:
             messages.append(dict(role="system", content=rule))
+        if battle_rules:
+            messages.append(dict(role="system", content=battle_rules))
         if self.autonomous and not _delegate_depth.get():
             messages.append(dict(role="system",content=
                 "本轮是群内非召唤消息，由你结合人格、近期上下文和成员关系自行决定是否参与。"

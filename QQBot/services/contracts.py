@@ -74,12 +74,14 @@ PUBLIC = {
         },
     ),
     "compare_speed_probability": (
-        "计算两个速度值之间的乱速概率",
+        "《星陨计划》开场乱速。给出两名角色的速度并询问谁先动、抢先概率时调用。"
+        "双方独立均匀获得 0%～5% 的初始行动值，仅按速度自然跑条，忽略技能、装备等额外干预。"
+        "返回较慢一方先于较快一方行动的概率，参数顺序任意。同速各 50%，快速方速度达到慢速方的 20/19 时为 0%。",
         {
             "type": "object",
             "properties": {
-                "speed_1": {"type": "integer", "description": "速度值1"},
-                "speed_2": {"type": "integer", "description": "速度值2"},
+                "speed_1": {"type": "integer", "minimum": 1, "description": "第一名角色的正整数速度"},
+                "speed_2": {"type": "integer", "minimum": 1, "description": "第二名角色的正整数速度"},
             },
             "required": ["speed_1", "speed_2"],
         },

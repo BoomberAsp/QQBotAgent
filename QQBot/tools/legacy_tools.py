@@ -400,18 +400,18 @@ def reserve_speed_buttons():
 # ── Speed Probability Comparison ─────────────────────────────────
 
 def compare_speed_probability(speed_1: int, speed_2: int) -> str:
-    """Calculate speed randomization probability between two speeds.
-
-    Args:
-        speed_1: First speed value.
-        speed_2: Second speed value.
-    """
+    """Report the slower unit's chance to act first under Ark's opening gauge model."""
     from lib.speed_calculation import compute_prob
 
-    smaller = min(speed_1, speed_2)
-    bigger = max(speed_1, speed_2)
+    if any(type(speed) is not int or speed <= 0 for speed in (speed_1, speed_2)):
+        return "[Error] 请提供两名角色的正整数速度。"
+    smaller, bigger = sorted((speed_1, speed_2))
     prob = compute_prob(smaller, bigger)
-    return f"对于速度 {smaller} 与 {bigger}，乱速概率: {prob}"
+    if smaller == bigger:
+        result = f"双方同为 {smaller} 速，各自先动的概率为 {prob}。"
+    else:
+        result = f"{smaller} 速先于 {bigger} 速行动的概率为 {prob}。"
+    return f"开场乱速概率｜{result}仅考虑双方各自随机获得的 0%～5% 初始行动值和自然跑条。"
 
 
 # ── Code Explanation ─────────────────────────────────────────────

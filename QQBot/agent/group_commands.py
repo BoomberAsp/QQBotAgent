@@ -73,7 +73,7 @@ GROWTH_COMMANDS = (
 )
 
 COMMANDS = (*IMAGE_JOB_COMMANDS, *GROWTH_COMMANDS,
- GroupCommand('/乱速','any','[速度1 速度2]',('/luansu',)),
+ GroupCommand('/乱速','any','[速度1 速度2]，计算开场低速方先行动的概率，同速各半',('/luansu',)),
  GroupCommand('/测速','any','[行动值模板或两张截图]',('/测个速','/cesu','/compute speed')),
  GroupCommand('/群状态','any','查看本群状态',('/status','/群信息','/groupinfo','/ginfo')),GroupCommand('/群帮助','any','[养成]，查看群命令',('/帮助','/help','/命令','/介绍','/hello','/Hello','/你是谁')),
  GroupCommand(MANUAL_COMMAND,'any','查看 Lucima 概览与完整版手册',MANUAL_ALIASES),
