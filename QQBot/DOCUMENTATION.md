@@ -252,7 +252,7 @@ QQ 消息
 | 外层总超时 | 300.0s | 单条消息处理（`asyncio.wait_for`） |
 | `max_context_messages` | 20 | 临时会话保留条数（+ `TRIM_HYSTERESIS=4` 迟滞） |
 | `session_timeout` | 1800.0s | 临时会话 30 分钟无活动过期 |
-| 连续对话窗口 | 90s | 群聊 @ 一次后免 @ 窗口 |
+| 群聊跟随 | 120 秒、2 次 | 默认仅召唤。启用跟随并接收普通消息后，限制同一成员的追问窗口和次数 |
 | 重复工具熔断 | 同工具同参数失败 ≥2 次 | 中断循环并给出说明 |
 | 上下文压缩 | `COMPRESS_STEP=4` / 尾部全文 20 条 | 特殊会话读时阶梯压缩，保前缀稳定 |
 | 会话压缩阈值 | `context_window` 的 85% / 95% | ≥85% 时在 L4 注入「记忆负荷提醒」，让 agent 以人格口吻建议 `/压缩会话`（每 10 条消息限流一次）；≥95% 触发 `_emergency_truncate` 读时紧急截断，防 API 400 |
@@ -359,7 +359,7 @@ L4 易变尾部 (system)   → 真实当前时间、人格切换提示、羁绊�
 <a id="mcp-info"></a>
 #### MCP 工具服务
 
-主实例在 62 项公开工具中将 23 项的查询、检索或解析交给 MCP，另外 39 项保留本地。QQ 消息入口、会话、权限、预算和投递由 Host 负责。HSR 保持全本地。部署前在机器人实际使用的虚拟环境中执行 `python -m pip install -r QQBot/requirements.txt` 和 `python -m pip check`。SDK 为 2.3.0，协议版本为 2026-07-28。
+默认主实例登记 65 项工具，其中 24 项通过 6 个 MCP 服务执行，41 项由主进程处理。QQ 消息入口、会话、权限、预算和投递由 Host 负责。HSR 保持全本地。部署前在机器人实际使用的虚拟环境中执行 `python -m pip install -r QQBot/requirements.txt` 和 `python -m pip check`。SDK 为 2.3.0，协议版本为 2026-07-28。
 
 | 服务 | 工具 | 默认启动 | 并发 / 含排队超时 |
 |---|---|---|---|
@@ -368,12 +368,14 @@ L4 易变尾部 (system)   → 真实当前时间、人格切换提示、羁绊�
 | web | search_web、web_fetch | 按需 | 3 / 90 秒 |
 | media | search_images、discover_images、find_image_source | 按需 | 2 / 70 秒 |
 | document | read_file、summarize_pdf、parse_battle_screenshots | 按需 | 2 / 150 秒 |
+| support | lucima_diagnose | 按需 | 2 / 65 秒 |
 
 **部署和回滚**
 
 - 入口为 `agent/mcp_clients.py`。Host 用同一解释器在 QQBot 下运行 `python -m services.info.server` 或 `python -m services.server <domain>`。子进程使用 stdio，无需监听端口。地图仍由 Host 解析 `AMAP_API_KEY`。各服务额外环境变量见 `ENV_KEYS`。图鉴和战报读取 Host 解析出的游戏数据目录。OCR 和战报的辅助模型沿用项目本地配置，若只配置了环境变量中的 DeepSeek 密钥，请在模型设置中补充 FLASH_MODEL，子进程不继承该密钥。子进程和 Host 使用相同的操作系统账户，不能作为不受信任代码的隔离沙箱。
-- `config/tool_providers.json` 的每个服务可配置非空工具子集、超时、并发和 `lazy`。未选中的工具保留本地实现。启动时预留所有路由，按需服务在首次进入回合候选集时并行启动，最多等 8 秒，之后复用。若一次回合授权全域，所有服务都可能在该轮启动。
+- `config/tool_providers.json` 的每个服务可配置非空工具子集、超时、并发和 `lazy`。未选中的工具如有本地实现则使用本地实现。启动时预留所有路由，按需服务在首次进入回合候选集时并行启动，最多等 8 秒，之后复用。若一次回合授权全域，所有服务都可能在该轮启动。
 - 设置 `QQBOT_MCP_WEB=off` 可单独回退 web，其他域同理。原 `QQBOT_MCP_INFO=off` 仅回退时间和地图。全局回退用 `QQBOT_MCP=off`。环境变量请注入启动进程，修改配置或密钥后重启机器人。
+- `support` 提供璐茜玛只读排障。调用需要有效的璐茜玛回合和 MCP 路由，关闭 `QQBOT_MCP_SUPPORT` 或全局 MCP 后没有本地排障替代。每轮限查一次，每位用户每小时最多 5 次。仅提供脱敏现象、平台、版本和发行渠道，比较版本时要区分官方版与增强版。
 - 只接受配置中批准的工具。校验服务标识、协议、分页完整性和私有契约。按最早 TTL 的 80% 刷新，最长间隔 30 秒。支持通知的服务在订阅确认后发现，收到变更时立即失效并重取。目录异常或服务离线时隐藏对应路由，按 1 至 30 秒退避重连。已发送的调用连续超时且无其他在途请求时重建连接。单次排队超时不重启。禁止自动重放业务调用或故障时切到本地重复执行。
 - 用 `list_tools()` 查看完整登记，`available(name)`、`provider_name(name)`、`tool_version(name)` 核对可见状态、路由与经验指纹。按需进程首次发现前不可见。审计记录服务名及耗时，远端参数和返回摘要省略。
 
@@ -658,14 +660,14 @@ class UserRole(Enum):
 | 记忆与编排（`begin_task` / `finalize_subtask` / `recall_memory` / `recall_search_result` / `get_changelog` / `get_user_info`） | ✅ | ✅ | ✅ |
 | `story_search` | ✅ | ✅ | ✅（仅剧情白名单人格出现在 schema） |
 | `get_system_load` | ✅ | ✅ | ❌ |
-| `web_fetch` | ✅ | ✅ | ❌ |
+| `web_fetch` | ✅ | ✅ | 仅群聊可用 |
 | `download_repo` | ✅ | ✅ | ❌ |
 | `execute_code` | ✅ 完整 | ✅ 受限 | ❌（`get_code_limits()` 返回 None） |
 | `shell_exec` | ✅ | ❌ | ❌ |
 | 角色面工具（`delegate_task` / `give_gift` / `create_image` / `send_voice` / `recall_asset`） | 动态 | 动态 | 动态 |
 | `create_character` / `complete_scene` / `end_continuous_mode` | 场景动态 | 场景动态 | 场景动态 |
 
-> 📌 **实现细节**：静态集合共 32 项（public 27 / vip 4 / admin 1），角色可用数为 admin 32、vip 31、regular 27；另外 8 个工具不在静态集合中，只经 `allowed_tools` 按场景下发（角色面 / 创作会话 / 剧情会话 / 连续对话），执行层硬拒绝越权调用。
+> 主实例的基础权限集合为普通用户 37 项、会员 41 项、管理员 42 项。另有 23 项按场景授权。群聊使用独立白名单，并根据当前附件、群设置、召唤方式和平台角色进一步筛选。
 > `read_file` 的图片/音频 AI 分析**没有角色门**（只要对应模型段配置可用即可），权限表只限制文本/PDF 之外工具本身的可见性——文档与注释里"仅 VIP"的说法以实现为准。
 
 #### execute_code 分级限制
@@ -748,7 +750,7 @@ turn.py / 入口插件
 
 | 职责 | 说明 |
 |---|---|
-| OneBot 匹配器 | `agent_router`（priority=1，手工判群 @，不依赖 NapCat `to_me`）、`continuous_router`（priority=2，连续对话窗口）、`poke_router`（priority=5，戳一戳通知） |
+| OneBot 匹配器 | `agent_router`（priority=1，含群召唤）、`continuous_router`（priority=2，转交其他群消息）、`welcome_router` 和 `poke_router`（priority=5，入群与戳一戳通知） |
 | 事件转换 | `adapters/onebot.py::build_view` → `agent.inbound.InboundMessage` → `run_agent_turn()` |
 | 后台任务 | 配置看门狗（三组 mtime）、更新记录/公告双渠道群发轮询器（`pending_broadcast.json` 认领制）、群列表导出（OneBot `get_group_list` + 官方群登记表合并 → `known_groups.json`） |
 | Sender 槽位 | 导入时把 `OneBotSender` 写入 `turn.default_sender / continuous_sender / poke_sender`，内核据此发送 |
@@ -758,7 +760,8 @@ turn.py / 入口插件
 | 处理程序 | 触发条件 | 说明 |
 |---|---|---|
 | `agent_router` | `on_message(priority=1, block=False)` | 捕获所有消息；群消息要求 @ 机器人（或 `is_tome`） |
-| `continuous_router` | `on_message(priority=2)` | 仅群聊、仅连续窗口内、且未 @ 机器人；续期 90 秒窗口 |
+| `continuous_router` | `on_message(priority=2)` | 将未召唤消息交给群运行时，由群接收、参与模式和安静时段决定是否响应 |
+| `welcome_router` | `on_notice(priority=5)` | 监听 OneBot `group_increase`，由群欢迎设置、去重与自动消息限额控制发送 |
 | `poke_router` | `on_notice(priority=5)` | 仅"戳了机器人自己"；`split` 人格下结算好感并回角色口吻反应 |
 
 #### 直连命令一览（实现位于 `agent/turn.py`）
@@ -772,14 +775,14 @@ turn.py / 入口插件
 | 养成 | `/好感度`（`#好感度`/`/bond`）、`/剧情`、`/设好感 <1-10>`、`/创建角色`、`/删除角色`（回复「确认删除角色 <名称>」）、`/设形象`、`/形象`（`/查看形象`）、`/清除形象`（`/删形象`）、`/邮件`（角色信箱，仅官方单聊：列表/`下一页`/`p<N>`/`MM-DD`/信件编号看全文并标记已读；系统邮件带【系统】前缀，面板删除过的信件显示「已被撤回」） |
 | 游戏 | `/兑换码`（`/redeem-code`）、`/长期兑换码`、`/角色详情 <名>`、`/羁绊详情 <名>`、`/刷新角色数据`（仅 admin） |
 | 找图 | `/找图`（`#找图`/`/找源`/`/找作者`）、`/找图帮助`（图片 + 命令 / 引用图 / `/找图 <URL>`；反查出处账号 + 番剧作品 + 真人/coser 社交账号（Lens），零 token；私聊与群聊均可用，群聊需 @机器人、配额共用；热读开关 `FIND_SOURCE_ENABLED`、`FIND_SOURCE_LENS`） |
-| 群管理 | `/toggle`、`/toggle <gacha\|image\|voice> <on\|off>`、`/toggle personality [名称\|默认]`（仅群聊 + admin） |
-| 其他 | `/功能`（`/features`）、`/更新日志 [d]`（多个别名）、`/管理工作区`（落入 agent）、`/取消`（`#取消`/`/结束`/`#结束`，连续对话窗口内）、`/免责声明`（`#免责声明`；查看/`关`/`开` 免责尾追加，三级用户均可，按渠道独立） |
+| 群管理 | `/群帮助`、`/群状态`、`/群公告`。群主、群管理员或机器人管理员可用 `/群面板`、`/群欢迎`、`/群功能`、`/群参与` 等。`/群人格` 仅限机器人管理员 |
+| 其他 | `/功能`（`/features`）、`/更新日志 [d]`（多个别名）、`/管理工作区`（落入 agent）、`/取消` 或 `/结束`（取消可由本人操作的群任务）、`/免责声明`（`#免责声明`；查看/`关`/`开` 免责尾追加，三级用户均可，按渠道独立） |
 | 反馈 | `#反馈 <内容>`、`#bug <描述>`、`#建议 <内容>`（**必须用空格分隔**，且三者都零 token 直达开发者） |
 
 > 分发顺序（命中即 return）：反馈 → `/取消` → `/toggle` → `/兑换码` → `/角色详情` → `/羁绊详情` → `/邮件` → `/免责声明` → `/刷新角色数据` → `/功能` → `/更新日志` → `/人格切换` → `/好感度` → `/设好感` → `/剧情` → 会话族 → 形象族 → 找图族 → 元命令（`/clear`、`/status` 等）→ Agent。
 > 特例：`/帮助` 由会话族处理（渲染 HELP.md 卡片）；`/管理工作区` 与私聊 `/取消` 会落入 Agent。
 
-#### 已注册工具（61 个）
+#### 已注册工具（65 个）
 
 默认实例基础集合共 42 项，普通用户可用 37 项，会员增加 4 项，管理员再增加 1 项。实际暴露范围由回合策略决定。
 
@@ -794,7 +797,7 @@ turn.py / 入口插件
 | 会员（vip） | `web_fetch`、`download_repo`、`get_system_load`、`execute_code` |
 | 管理员（admin） | `shell_exec` |
 
-以下 19 项按场景加入，管理员也需满足对应场景条件。
+以下 23 项按场景授权，管理员也需满足对应场景条件。
 
 | 工具 | 下发场景 |
 |---|---|
@@ -803,8 +806,11 @@ turn.py / 入口插件
 | `group_growth_profile`、`group_growth_recruit` | 群主页和群币抽卡预览，分别受群功能和召唤方式限制 |
 | `create_character` | 仅在 `char_creation` 创作会话 |
 | `complete_scene` | 仅在 `bond_scene` 剧情会话 |
-| `end_continuous_mode` | 仅在连续对话窗口 |
+| `end_continuous_mode` | 兼容旧连续对话流程。当前群入口由 `group_runtime.py` 控制参与模式 |
 | `group_media` | 群聊（群已发布图片/表情包，受群图片开关与资源注册表约束） |
+| `get_group_announcements` | 群内直接召唤，须开启本群公告读取且渠道支持。查询本群公告、须知、置顶或关键词 |
+| `configure_group_welcome` | 群内直接召唤且拥有管理权限。无参数查看，变更生成预览并等待发起人在原群确认 |
+| `lucima_diagnose` | 璐茜玛私聊或群内直接提问时按需排障，需启用 `support` 服务 |
 | `lucima_manual`、`lucima_gear_match`、`lucima_rewards`、`lucima_account`、`lucima_query`、`lucima_long` | Lucima 提案回合（`ProposalTurn` contextvar：私聊回合 / 群聊 direct 回合；委派任务面不下发；角色面仅 `lucima_manual`；`LUCIMA_INTERNAL_TOKEN` 未配置时全部不下发，§2.18） |
 
 > 📌 `story_search` 虽在 `_PUBLIC_TOOLS`，但 schema 会按人格白名单裁剪（非白名单人格看不到该工具）。
@@ -1073,10 +1079,11 @@ QQ 消息（双渠道）
 
 **授权与隔离模型**：绑定范围 = 渠道 × 机器人 × 用户（群聊再 × 群），同一游戏账号全站只能占一个槽位；换群/转私聊须原会话 `/璐茜玛 解绑`。二维码 5 分钟（`TICKET_TTL`），私聊一次性、群聊可多浏览器核对但**只有发起人能在原会话确认**；账号密码只在网页填写，聊天中不索取/复述密码、令牌、核对码。群内操作与回执对群成员可见，确认/取回执仅限发起人。
 
-#### 智能体提案工具（`agent/lucima_tools.py`）
+#### 璐茜玛查询、排障与提案工具（`agent/lucima_tools.py`）
 
-- 6 个工具注册在 `_build_tool_registry()` 开头（`register_lucima_tools`），**不进任何权限集合**，由 `ProposalTurn` contextvar 门控：私聊 `run_agent_turn` 全程包裹 `lucima_private_turn`；群聊 `run_group_turn` 仅 `reason == "direct"`（@/回复机器人）且 `valid()` 复检通过时下发；`_delegate_depth > 0`（任务面委派）一律不下发；角色面（split social）只保留 `lucima_manual`。
-- `lucima_manual`：按章节读公开手册回答用法问题，无需授权、不产生任务。
+- 7 个工具由 `register_lucima_tools` 注册，**不进任何权限集合**，由 `ProposalTurn` contextvar 门控：私聊 `run_agent_turn` 全程包裹 `lucima_private_turn`；群聊 `run_group_turn` 仅 `reason == "direct"`（@/回复机器人）且 `valid()` 复检通过时下发；`_delegate_depth > 0`（任务面委派）一律不下发；角色面（split social）只保留 `lucima_manual`。
+- `lucima_manual` 按章节读公开手册回答用法问题，无需授权。
+- `lucima_diagnose` 经 `support` 服务查询排障资料。按平台、发行渠道、版本和构建信息匹配证据，可用 `compare_version` 指定对比版本。仅给出证据支持的适用范围，不读取用户游戏账号。
 - `lucima_gear_match` 从文字或已读截图提取单件装备，走带内部鉴权的 `gear_match`，无需游戏账号。独立子进程并发上限 2，不占游戏锁，不消耗本回合提案次数。返回全图鉴前五、主属性与套装评价和词条利用率。查已持有或换装仍用 `gear_fit` 短码提案。
   - 示例参数 `{"level":85,"slot":"戒指","rarity":"史诗","set_name":"命中","enhance":15,"main":{"stat":"效果命中","value":60},"substats":[{"stat":"暴击率","value":17},{"stat":"攻击力%","value":7}],"sort":"综合"}`。
   - 百分数按面板整数填。戒指、项链、鞋子必须提供主属性类型，固定主属性可省。缺少副属性时只计已知词条。综合含社区加权，适配和利用率不加权。
@@ -1694,7 +1701,7 @@ bash test.sh
 6. **配置 `.env`**: 设置 `DRIVER=~fastapi`, `HOST=0.0.0.0`, `PORT=8081`, `ONEBOT_ACCESS_TOKEN`, `SUPERUSERS`, `SEARXNG_ENDPOINT`
 7. **启动 NoneBot**: `cd QQBot && nb run`
 8. **启动 Napcat**: `xvfb-run -a /path/to/qq --no-sandbox`
-9. **验证**: 发送 `@Roxy /status` 确认 61 个工具已注册、SearXNG 可连通（官方渠道另发一条观察 `[qq_official]` 日志）
+9. **验证**。私聊发送 `/status` 查看登记工具，群内 @ 机器人发送 `/群状态`。另发一次搜索请求检查 SearXNG，官方渠道可结合 `[qq_official]` 日志确认消息到达。
 10. **配置多模型 (可选)**: 编辑 `QQBot/config/models_settings.json` 填入各模型的 API 信息，参考 `models_settings_example.json` 格式；或在 WebUI 面板「配置热管理 → 模型」结构化编辑（保存前自动探测 API 可用性，保存后约 10 秒热生效，见 §11.6）
 11. **启动 Web 管理面板 (可选)**: `bash start_webui.sh`（绑定 `127.0.0.1:8090`，经 SSH 隧道访问）
 12. **Lucima 桥接 (可选)**: 按根目录 `LUCIMA.md` 部署——生成接口密钥与 Fernet 凭证密钥、配置桥接 env、`cd QQBot && python -m lucima_bridge`（127.0.0.1:8092），bot `.env` 设 `LUCIMA_INTERNAL_TOKEN` 后重启；nginx 只转发登录/手册白名单路径（§2.18）
@@ -2636,19 +2643,19 @@ v2.29 基础上增加:
 
 ## 独立群会话（2026-11-03）
 
-群入口已切换为独立共享上下文，不再读取发言人的个人特殊会话、私人画像原文、邮件或个人资产。群主/群管理员（来自平台事件角色）和机器人系统管理员可设定内置人格；新群默认仅响应召唤。
+群入口使用独立共享上下文，隔离个人特殊会话、画像原文、邮件和个人工作区。默认仅响应召唤。群主、群管理员及机器人管理员可管理本群。仅机器人管理员可通过 `/群人格` 设置内置人格。
 
-- 群内 @机器人：`/群帮助`、`/群状态`、`/群人格 rubi`、`/群参与 仅召唤|跟随|自然`、`/群接收 开|关`、`/群安静 22:00-08:00|关`。
-- `/群记忆` 查看公共记忆；管理员通过 `/群记忆 添加 内容` 或 `/群记忆 清空 确认` 管理。`/群重置`、`/群清除数据` 需要在 60 秒内再次发送同一命令加 `确认`。清除群数据撤销本群来源事实，保留个人好感度。
-- `/取消` 仅取消自己的当前群任务；群管理员可取消本群当前任务。旧群按钮拒绝执行，使用上述命令管理。
+- 在群内 @ 或回复机器人发送 `/群帮助`、`/群状态`。参与模式由 `/群参与`、`/群接收` 和 `/群安静` 控制。
+- 管理员可查看或维护 `/群记忆`。`/群重置`、`/群清除数据` 通过按钮或 `/群操作` 令牌在原群 10 分钟内确认。清除群数据撤销本群来源事实，保留个人好感度。
+- `/取消` 或 `/结束` 取消自己的当前任务，管理员可以取消本群当前任务。
 - OneBot 同一 QQ 身份自动共用同人格好感度。官方渠道需在群中 `/绑定身份`，私聊 `/绑定群身份 绑定码`，由原群成员回群 `/确认绑定 绑定码 确认码`；10 分钟过期。关联使用私聊关系状态，临时关系保留且不相加。`/解除身份绑定` 可撤销。
 - `/记住 我……` 显式记录本人事实；群中的明确自述还会保守抽取。私聊 `/个人记忆` 查看最近条目，`/删除记忆 编号` 删除，`/公开记忆 编号 确认` 授权跨群使用。群来源默认仅限来源群及本人私聊；旧私人画像和记忆继续私有，不自动迁移为公开。
 
 `GROUP_DATA_ROOT` 默认是 `USER_DATA_ROOT` 的同级 `groups_store/`。SQLite 保存群配置、最近参与历史、群公共记忆、身份映射、带来源的共享用户事实、投递和去重记录；工作区位于该目录下的作用域哈希目录。备份时同时备份用户数据和群数据。旧群人格配置不自动导入，需管理员重新设定。
 
-全量群消息仅在账号实际获平台授权后可用；`/群接收 开` 只控制本地缓冲，不能代替平台开关。缓冲最多 200 条/30 分钟，全局最多保留 1024 个活动作用域。跟随限定同一成员与短窗口；自然参与先做规则及轻量模型判断，默认冷却 180 秒、每群每天 10 次、全局每天 100 次。非召唤行为尊重安静时段及拒收；发送不确定不重试，被动窗口过期不转主动。
+群接收依赖平台实际投递普通消息。跟随仅面向同一成员，默认 120 秒内最多 2 次。自然参与按规则和模型判定。自动消息遵守安静时段、冷却和配额。
 
-本轮落地 G1 核心及 G2 接收/有限跟随，并提供默认关闭的 G3 自然问答入口。当前历史保留最近 40 轮、提示使用最近 20 轮，尚未提供按话题摘要压缩、定时群公告/提醒、群媒体/文件/剧情工具和管理按钮的新版本；这些工具在群中不可用。共享事实采用独立的带来源存储，旧画像/中长期记忆不做批量迁移。上线需实测官方账号全量事件及投递能力。
+群内可按本轮权限使用群媒体、图片、文本与 PDF 附件、分享卡片和剧情检索。`/群公告` 只读本群公告。`/群欢迎` 管理命令直接生效，自然语言修改需要发起人在原群确认。详见[群公告与入群欢迎](../README.md#群公告与入群欢迎)。
 
 离线回归：`cd QQBot && python -m unittest test_group_behavior -v`。测试不连接 QQ、不调用真实模型。
 
