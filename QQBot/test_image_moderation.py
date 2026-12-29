@@ -14,13 +14,17 @@ from PIL import Image
 from agent import image_moderation as moderation, media_tools
 
 
-def png(color, *, cover=None, fill="black"):
+def encode(image, fmt="PNG", **options):
     output = io.BytesIO()
+    image.save(output, format=fmt, **options)
+    return output.getvalue()
+
+
+def png(color, *, cover=None, fill="black"):
     image = Image.new("RGB", (32, 32), color)
     if cover:
         image.paste(fill, cover)
-    image.save(output, format="PNG")
-    return output.getvalue()
+    return encode(image)
 
 
 def scores(nudity=0.01, minor=0.01, *, artificial=False, gore=0.01, private=(), very_suggestive=0.01):
@@ -47,8 +51,8 @@ class ModerationTests(unittest.IsolatedAsyncioTestCase):
         self.transformed = png("red", cover=(10, 10, 22, 22), fill="gray")
         self.masked = png("red", cover=(6, 6, 26, 26))
 
-    def transform(self, data):
-        return {"transform": {"base64": base64.b64encode(data).decode(), "content-type": "image/png"}}
+    def transform(self, data, mime="image/png"):
+        return {"transform": {"base64": base64.b64encode(data).decode(), "content-type": mime}}
 
     async def test_transform_output_must_pass_second_check(self):
         provider = AsyncMock(side_effect=[scores(0.9), self.transform(self.transformed), scores()])
@@ -60,6 +64,105 @@ class ModerationTests(unittest.IsolatedAsyncioTestCase):
                          ["check.json", "transform.json", "check.json"])
         self.assertEqual(provider.await_args_list[1].kwargs, {"concepts": "nudity"})
         self.assertEqual(provider.await_args_list[2].args[2], self.masked)
+
+    async def test_separate_patches_keep_the_gap_and_use_only_the_provider_copy(self):
+        original = Image.new("RGB", (160, 120), "white")
+        transformed = original.copy()
+        for box in ((16, 12, 40, 36), (120, 84, 144, 108)):
+            transformed.paste("gray", box)
+        # Small provider-side changes in the gap must not be replaced with original pixels.
+        transformed.paste("#f8f8f8", (60, 40, 100, 80))
+        transformed.putpixel((80, 60), (70, 80, 90))
+        provider = AsyncMock(side_effect=[scores(0.9), self.transform(encode(transformed)), scores()])
+        with patch.object(moderation, "_request", provider):
+            result = await moderation.moderate(encode(original))
+        self.assertEqual(result.state, "redacted")
+        self.assertEqual(provider.await_args_list[-1].args[2], result.data)
+        expected = transformed.copy()
+        expected.paste("black", (12, 8, 44, 40))
+        expected.paste("black", (116, 80, 148, 112))
+        self.assertEqual(result.data, encode(expected))
+
+    def test_distant_edge_patches_are_clipped_and_counted_by_actual_area(self):
+        original = Image.new("RGB", (96, 96), "white")
+        transformed = original.copy()
+        transformed.paste("gray", (0, 0, 12, 12))
+        transformed.paste("gray", (84, 84, 96, 96))
+        mask = moderation._redaction_mask(original, transformed, lossy=False)
+        self.assertEqual(mask.histogram()[255], 2 * 16 * 16)
+        self.assertEqual(mask.getpixel((0, 0)), 255)
+        self.assertEqual(mask.getpixel((95, 95)), 255)
+        self.assertEqual(mask.getpixel((48, 48)), 0)
+
+    def test_enclosed_gaps_are_filled_but_open_background_is_preserved(self):
+        original = Image.new("RGB", (96, 96), "white")
+        transformed = original.copy()
+        transformed.paste("gray", (10, 10, 60, 60))
+        transformed.paste("white", (20, 20, 50, 50))
+        transformed.paste("gray", (50, 50, 65, 85))
+        mask = moderation._redaction_mask(original, transformed, lossy=False)
+        self.assertEqual(mask.getpixel((35, 35)), 255)
+        self.assertEqual(mask.getpixel((55, 80)), 255)
+        self.assertEqual(mask.getpixel((15, 80)), 0)
+
+    def test_nearly_rectangular_patch_fills_a_small_notch_in_the_edge(self):
+        original = Image.new("RGB", (120, 120), "white")
+        transformed = original.copy()
+        transformed.paste("gray", (20, 20, 100, 100))
+        transformed.paste("white", (49, 20, 63, 32))
+        mask = moderation._redaction_mask(original, transformed, lossy=False)
+        self.assertEqual(mask.getbbox(), (16, 16, 104, 104))
+        self.assertEqual(mask.histogram()[255], 88 * 88)
+
+    def test_actual_coverage_limit_is_checked_after_padding(self):
+        original = Image.new("RGB", (100, 100), "white")
+        transformed = original.copy()
+        transformed.paste("gray", (0, 0, 81, 100))
+        mask = moderation._redaction_mask(original, transformed, lossy=False)
+        self.assertEqual(mask.histogram()[255], 8500)
+        transformed.paste("gray", (81, 0, 82, 100))
+        with self.assertRaisesRegex(moderation._ProviderError, "redaction_not_localized"):
+            moderation._redaction_mask(original, transformed, lossy=False)
+
+    def test_low_contrast_mosaic_is_covered_beyond_its_strongest_changes(self):
+        original = Image.new("RGB", (128, 96), "white")
+        patch = (28, 20, 100, 76)
+        for x in range(28, 100):
+            value = 112 if x % 2 else 144
+            original.paste((value,) * 3, (x, 20, x + 1, 76))
+        original.paste("black", (60, 44, 68, 52))
+        transformed = original.copy()
+        transformed.paste((128,) * 3, patch)
+        # A small uniform color shift elsewhere is not evidence of pixelation.
+        transformed.paste((240,) * 3, (0, 0, 16, 96))
+        mask = moderation._redaction_mask(original, transformed, lossy=False)
+        self.assertEqual(mask.crop(patch).getextrema(), (255, 255))
+        self.assertEqual(mask.crop((0, 0, 16, 96)).getextrema(), (0, 0))
+
+    def test_jpeg_color_edges_do_not_trigger_global_masking(self):
+        original = Image.new("RGB", (160, 120), "white")
+        for x in range(0, 160, 8):
+            original.paste("red", (x, 0, x + 2, 120))
+        transformed = original.copy()
+        transformed.paste("gray", (60, 40, 100, 80))
+        jpeg = encode(transformed, "JPEG", quality=85)
+        response = self.transform(jpeg, "image/jpeg")
+        data = moderation._normalize_redaction(encode(original), response["transform"])
+        with Image.open(io.BytesIO(data)) as masked, Image.open(io.BytesIO(jpeg)) as decoded:
+            self.assertEqual(masked.crop((60, 40, 100, 80)).getcolors(), [(1600, (0, 0, 0))])
+            edge = (0, 0, 40, 120)
+            self.assertEqual(masked.crop(edge).tobytes(), decoded.crop(edge).tobytes())
+
+    async def test_scattered_noise_or_mismatched_dimensions_cannot_pass_as_redaction(self):
+        noise = Image.new("RGB", (32, 32), "red")
+        for x in range(4, 32, 6):
+            noise.putpixel((x, x), (0, 0, 0))
+        for image in (noise, Image.new("RGB", (31, 32), "gray")):
+            provider = AsyncMock(side_effect=[scores(0.9), self.transform(encode(image))])
+            with self.subTest(size=image.size), patch.object(moderation, "_request", provider):
+                result = await moderation.moderate(self.original)
+            self.assertEqual(result, moderation.Result("link_only", "redaction_not_localized"))
+            self.assertEqual(provider.await_count, 2)
 
     async def test_http_upload_uses_expected_fields_and_rechecks_the_redaction(self):
         posted = []
@@ -108,8 +211,8 @@ class ModerationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_highly_suggestive_threshold_blocks_only_above_limit_after_redaction(self):
         for score, expected in (
-                (0.98, moderation.Result("redacted", "passed", self.masked)),
-                (0.981, moderation.Result("blocked", "very_suggestive"))):
+                (0.999, moderation.Result("redacted", "passed", self.masked)),
+                (1.0, moderation.Result("blocked", "very_suggestive"))):
             provider = AsyncMock(side_effect=[
                 scores(0.90, very_suggestive=0.90), self.transform(self.transformed),
                 scores(very_suggestive=score),
@@ -168,7 +271,7 @@ class ModerationTests(unittest.IsolatedAsyncioTestCase):
         cases = (
             (scores(artificial=True), "redacted", "passed", self.masked),
             (scores(0.9, artificial=True), "link_only", "redaction_not_cleared", None),
-            (scores(artificial=True, very_suggestive=0.99), "blocked", "very_suggestive", None),
+            (scores(artificial=True, very_suggestive=1.0), "blocked", "very_suggestive", None),
             (scores(minor=0.75), "blocked", "possible_minor", None),
         )
         for recheck, state, code, data in cases:
