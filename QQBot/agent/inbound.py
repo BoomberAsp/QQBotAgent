@@ -6,8 +6,7 @@ convert platform events into ``InboundMessage`` before calling into
 agent/turn.py. The turn kernel only reads view fields; platform-specific
 work happens on the adapter side:
 
-  - ``reply_context``  — pre-computed quote/reply prompt (OneBot: reply
-    segment / [CQ:reply] parsing; official: no equivalent, stays "")
+  - ``reply_context``  — quoted text in groups, pre-formatted quote in private
   - ``resolver``       — lazy attachment fetching, triggered by
     ``await view.load_attachments()`` at the exact point where the old
     code walked ``event.message`` segments
@@ -106,17 +105,26 @@ class InboundMessage:
     full_group_event: bool = False
     announcement_reader: Reader | None = field(default=None, repr=False)
     member_events_enabled: bool | None = None
+    reply_author_name: str = ""
 
     @property
     def addressed_elsewhere(self) -> bool:
         explicit = self.mentioned if self.explicit_mention is None else self.explicit_mention
         return bool(self.other_mentions) and not (explicit or self.reply_to_bot)
 
-    def mention_summary(self) -> str:
+    def mention_summary(self, member_tags=()) -> str:
         if not self.other_mentions:
             return ""
         names = [" ".join(name.split())[:40] for name in self.other_mentions[:5]]
-        targets = "、".join(f"「{name}」" if name else "昵称未知的成员" for name in names)
+        labels = []
+        for i, name in enumerate(names):
+            if name:
+                labels.append(f"「{name}」")
+            elif i < len(member_tags):
+                labels.append(f"成员[{member_tags[i]}]")
+            else:
+                labels.append("昵称未知的成员")
+        targets = "、".join(labels)
         if len(self.other_mentions) > len(names):
             targets += f"等共 {len(self.other_mentions)} 位成员"
         return f"[此消息 @ 了其他群成员：{targets}]"

@@ -103,6 +103,49 @@ class GroupReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view.other_mentions, ("华天崎",))
         self.assertEqual(view.text, "看一下")
 
+    def test_group_quote_only_uses_explicitly_referenced_text(self):
+        from adapters.qq_official import build_view
+        from nonebot.adapters.qq.event import GroupMessageCreateEvent
+
+        event = GroupMessageCreateEvent(
+            id="event", timestamp="2026-12-29T17:20:59+08:00",
+            group_id="g", group_openid="g", content="这些", message_type=103,
+            author=dict(id="asker", member_openid="asker", bot=False, member_role="member"),
+            message_scene={"source": "default", "ext": ["msg_idx=second", "ref_msg_idx=first"]},
+            msg_elements=[
+                dict(msg_idx="wrong", message_type=0, content="不相关的另一条"),
+                dict(msg_idx="first", message_type=0, content=f"<@{_MEMBER}> 模型清单",
+                     author=dict(id="creator", username="小明", bot=False)),
+            ])
+        bot = SimpleNamespace(self_id="bot")
+        view = build_view(bot, event)
+        self.assertEqual(view.text, "这些")
+        self.assertEqual(view.reply_author_name, "小明")
+        self.assertEqual(view.reply_context, "[提及了群成员] 模型清单")
+        self.assertEqual(view.card_quote_refs, ("first",))
+        self.assertEqual(view.reply_message_id, "")
+        event.message_scene.ext = ["ref_msg_idx=absent"]
+        self.assertFalse(build_view(bot, event).reply_context)
+        event.message_scene.ext = ["ref_msg_idx=first"]
+        event.msg_elements.append(event.msg_elements[-1])
+        self.assertFalse(build_view(bot, event).reply_context)
+
+    def test_onebot_group_reply_uses_supplied_text_not_private_cache(self):
+        from adapters.onebot import build_view
+        from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message
+
+        event = GroupMessageEvent.model_validate(dict(
+            time=1, self_id=1, user_id=11, group_id=22, message_type="group", sub_type="normal",
+            message_id=42, post_type="message", message="这些", original_message="这些",
+            raw_message="这些", font=0, sender={"role": "member"}, to_me=True))
+        event.reply = SimpleNamespace(message_id=41, sender=SimpleNamespace(user_id=21, card="小明"),
+                                      message=Message("[CQ:at,qq=123456] 模型清单"))
+        with patch("adapters.onebot.build_reply_context", side_effect=AssertionError("private lookup")):
+            view = build_view(SimpleNamespace(self_id=1), event)
+        self.assertEqual(view.reply_author_name, "小明")
+        self.assertEqual(view.reply_message_id, "41")
+        self.assertEqual(view.reply_context, "[提及了群成员] 模型清单")
+
     async def test_first_segment_uses_markdown_mention_and_next_uses_plain_text(self):
         self.assertEqual(await self.sender.send_group_reply_text("团长早。", mention_user=_MEMBER), "sent")
         self.assertEqual(await self.sender.send_group_reply_text("今天也来啦。"), "sent")

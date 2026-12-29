@@ -629,6 +629,132 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.store.history(scope)[-1]["content"], body)
         self.sender.send_group_text.assert_not_awaited()
 
+    async def test_group_model_list_followup_preserves_speaker_mentions_and_explicit_quote(self):
+        scope = scope_for(view())
+        self.store.configure(scope, mode="mention", receive_all=True)
+        models = "DeepSeek + Qwen + GPT"
+        for i, text in enumerate((models, "甲", "乙", "丙", "丁", "看不懂萌", "这些都是模型呀", "喔")):
+            confused = text == "看不懂萌"
+            incoming = view(user="reader" if confused else "sender", message=f"msg-{i}",
+                            sender_name="读者" if confused else "发起人",
+                            other_mentions=("发起人",) if confused else (),
+                            mentioned_ids=("sender",) if confused else (),
+                            card_message_refs=(f"index-{i}",))
+            incoming.mentioned = False
+            incoming.text = text
+            await runtime.run_group_turn(incoming, self.sender)
+        self.assertFalse(self.calls)
+
+        ask = view(user="sender", message="question")
+        ask.text = "给他介绍这些模型"
+        await runtime.run_group_turn(ask, self.sender)
+        recent = json.loads(self.calls[-1].context)["recent_messages"]
+        self.assertEqual(recent[0]["text"], models)
+        self.assertEqual(recent[5]["name"], "读者")
+        self.assertIn("「发起人」", recent[5]["text"])
+
+        reply = view(user="sender", message="clarification", card_quote_refs=("index-0",))
+        reply.text = "这些"
+        await runtime.run_group_turn(reply, self.sender)
+        run = self.calls[-1]
+        messages = run.messages(None, reply.text)
+        self.assertEqual(run.quote["name"], "发起人")
+        self.assertIn(models, messages[-1]["content"])
+        self.assertTrue(messages[-1]["content"].endswith("这些"))
+        self.assertNotIn(models, run.context)
+        self.assertNotIn(models, str(self.store.history(scope)))
+        self.assertEqual(self.sender.send_group_text.await_count, 2)
+
+    async def test_group_chatter_windows_and_pinned_quote_outside_budget(self):
+        self.store.configure(scope_for(view()), mode="mention", receive_all=True)
+        for index in range(27):
+            incoming = view(message=f"m{index}", user="writer", sender_name="小林",
+                            card_message_refs=(f"idx{index}",))
+            incoming.mentioned = False
+            incoming.text = f"内容{index:02d}"
+            await runtime.run_group_turn(incoming, self.sender)
+        for question, count in (("聊聊天", 12), ("这些", 24), ("上述", 24), ("给他介绍", 24), ("刚说的", 24)):
+            incoming = view(message=question)
+            incoming.text = question
+            await runtime.run_group_turn(incoming, self.sender)
+            recent = json.loads(self.calls[-1].context)["recent_messages"]
+            self.assertEqual([row["text"] for row in recent], [f"内容{i:02d}" for i in range(27-count, 27)])
+        quoted = view(message="q", card_quote_refs=("idx0",))
+        await runtime.run_group_turn(quoted, self.sender)
+        run = self.calls[-1]
+        self.assertNotIn("内容00", run.context)
+        self.assertIn("内容00", run.messages(None, "问")[-1]["content"])
+        self.assertEqual(run.quote["name"], "小林")
+        other = view(group="elsewhere", message="q2", card_quote_refs=("idx0",))
+        await runtime.run_group_turn(other, self.sender)
+        self.assertIsNone(self.calls[-1].quote)
+        self.store.reset(scope_for(quoted))
+        await runtime.run_group_turn(view(message="q3", card_quote_refs=("idx0",)), self.sender)
+        self.assertIsNone(self.calls[-1].quote)
+
+    async def test_supplied_quote_survives_without_overhearing_and_is_not_an_instruction(self):
+        from agent.context import _delegate_depth
+
+        incoming = view(message="ref", reply_author_name="小华",
+                        reply_context="<@private-id> 这是引用的正文", sender_name="小林")
+        incoming.text = "怎么理解"
+        await runtime.run_group_turn(incoming, self.sender)
+        run = self.calls[-1]
+        run.context = "x" * 7000
+        rendered = run.messages(None, incoming.text)
+        self.assertEqual(rendered[-1]["role"], "user")
+        self.assertIn("这是引用的正文", rendered[-1]["content"])
+        self.assertIn("小华", rendered[-1]["content"])
+        self.assertNotIn("private-id", str(rendered))
+        self.assertNotIn("这是引用的正文", str(rendered[:-1]))
+        token = _delegate_depth.set(1)
+        try:
+            self.assertNotIn("这是引用的正文", str(run.messages(None, "子任务")))
+        finally:
+            _delegate_depth.reset(token)
+
+    async def test_overheard_reply_keeps_target_without_crossing_groups(self):
+        self.store.configure(scope_for(view()), mode="mention", receive_all=True)
+        original = view(user="a", message="original", sender_name="甲", other_mentions=("乙",))
+        original.text = "有空吗"
+        reply = view(user="b", message="reply", sender_name="乙", reply_message_id="original")
+        reply.text = "有空"
+        for incoming in (original, reply):
+            incoming.mentioned = False
+            await runtime.run_group_turn(incoming, self.sender)
+        await runtime.run_group_turn(view(message="ask"), self.sender)
+        recent = json.loads(self.calls[-1].context)["recent_messages"]
+        self.assertEqual(recent[-1]["name"], "乙")
+        self.assertEqual(recent[-1]["reply_to"]["name"], "甲")
+        self.assertIn("「乙」", recent[-1]["reply_to"]["text"])
+        self.assertIn("有空吗", recent[-1]["reply_to"]["text"])
+
+    async def test_quoted_long_mention_keeps_the_platform_text_and_anonymous_target(self):
+        self.store.configure(scope_for(view()), mode="mention", receive_all=True)
+        incoming = view(user="writer", message="origin", other_mentions=("",),
+                        mentioned_ids=("hidden-member-id",), sender_name="小林",
+                        card_message_refs=("official-index",))
+        incoming.mentioned = False
+        incoming.text = "很长的内容" * 130 + "结尾"
+        await runtime.run_group_turn(incoming, self.sender)
+        reply = view(message="quote", card_quote_refs=("official-index",), reply_context=incoming.text)
+        await runtime.run_group_turn(reply, self.sender)
+        run = self.calls[-1]
+        self.assertIn(runtime.member_tag(view(user="hidden-member-id")), run.quote["text"])
+        self.assertNotIn("hidden-member-id", str(run.quote))
+        self.assertIn("结尾", run.quote["text"])
+        self.assertNotIn("很长的内容", run.context)
+
+    async def test_explicit_event_fallback_uses_the_original_author_and_generation(self):
+        scope = scope_for(view())
+        generation = self.store.group(scope)["generation"]
+        self.store.commit(scope, generation, "old", "writer", "群聊旧问题", "回答")
+        await runtime.run_group_turn(view(message="follow", reply_message_id="old"), self.sender)
+        self.assertEqual(self.calls[-1].quote["member"], "writer")
+        self.assertEqual(self.calls[-1].quote["text"], "群聊旧问题")
+        self.assertIsNone(self.store.quoted_turn(scope, generation + 1, "old", time.time()))
+        self.assertIsNone(self.store.quoted_turn("other", generation, "old", time.time()))
+
     async def test_other_member_mention_is_context_only_until_bot_is_addressed(self):
         event = view(message="other-at", explicit_mention=False, other_mentions=("华天崎",))
         event.mentioned = False

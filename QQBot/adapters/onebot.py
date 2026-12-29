@@ -406,6 +406,22 @@ def build_view(bot: Bot, event: MessageEvent) -> InboundMessage:
     if reply_id and str(getattr(reply, "message_id", "") or getattr(reply, "id", "") or "") == reply_id:
         author = str(getattr(getattr(reply, "sender", None), "user_id", "") or "")
         quote_segments = getattr(reply, "message", None) or ()
+    # Group quotes use the SDK's matched payload only, never the private file cache.
+    reply_name = ""
+    reply_context = ""
+    if is_group and quote_segments:
+        sender = getattr(reply, "sender", None)
+        reply_name = getattr(sender, "card", "") or getattr(sender, "nickname", "") or ""
+        if reply_name == author:
+            reply_name = ""
+        parts = []
+        for segment in quote_segments:
+            if segment.type == "text":
+                parts.append(str(segment.data.get("text") or ""))
+            elif segment.type == "at":
+                target = segment.data.get("name")
+                parts.append(f"@{target} " if target and str(target) != str(segment.data.get("qq")) else "[提及了群成员]")
+        reply_context = "".join(parts).strip()
     explicit_mention, other_mentions = _group_mentions(event) if is_group else (False, ())
     media_segments = [seg.type for seg in event.message if seg.type not in {"at", "text", "reply"}]
     author_display = getattr(event, "sender", None)
@@ -425,7 +441,8 @@ def build_view(bot: Bot, event: MessageEvent) -> InboundMessage:
         mentioned_ids=tuple(str(seg.data["qq"]) for seg in event.message
                             if seg.type == "at" and str(seg.data.get("qq", "")).isdigit()
                             and str(seg.data["qq"]) != str(bot.self_id)),
-        reply_context="" if is_group else build_reply_context(event),
+        reply_context=reply_context if is_group else build_reply_context(event),
+        reply_author_name=reply_name,
         reply_message_id=reply_id,
         reply_author_id=author,
         has_image_quote=any(getattr(segment, "type", None) in {"image", "mface"} for segment in quote_segments),

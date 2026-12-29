@@ -651,9 +651,26 @@ def build_view(bot: QQBot, event: QQMessageEvent) -> InboundMessage:
     matched = [item for item in elements if ref_idx and getattr(item, "msg_idx", None) == ref_idx]
     # For cards, an ambiguous or unrelated nested element must never be used.
     selected = matched[0] if len(matched) == 1 else None
-    if not ref_idx and event.reply is not None:
+    if not ref_idx:
+        selected = event.reply
+        if (is_group and selected is None and len(elements) == 1
+                and getattr(event, "message_type", None) == 103):
+            selected = elements[0]
+    elif is_group and not matched and getattr(event.reply, "msg_idx", None) == ref_idx:
         selected = event.reply
     quoted_text = getattr(selected, "content", "") or ""
+    reply_name = ""
+    if is_group:
+        # A nested/merged message can contain unrelated elements. Only expose
+        # the referenced text. Keep raw platform identifiers out of the prompt.
+        sender = getattr(selected, "author", None)
+        reply_name = getattr(sender, "member_nickname", "") or getattr(sender, "username", "") or ""
+        if reply_name in (getattr(sender, "id", None), getattr(sender, "member_openid", None),
+                          getattr(sender, "user_openid", None)):
+            reply_name = ""
+        reply_context = QQ_MEMBER_MENTION.sub("[提及了群成员]", _clean_content(quoted_text))
+    else:
+        reply_context = _quote_context(quoted)
     return InboundMessage(
         user_id=str(user_id),
         is_group=is_group,
@@ -674,7 +691,8 @@ def build_view(bot: QQBot, event: QQMessageEvent) -> InboundMessage:
         actor_role=str(getattr(author, "member_role", "member")),
         author_is_bot=bool(getattr(author, "bot", False)),
         reply_to_bot=bool(is_group and getattr(getattr(getattr(event, "reply", None), "author", None), "id", None) == str(bot.self_id)),
-        reply_context=_quote_context(quoted),
+        reply_context=reply_context,
+        reply_author_name=reply_name,
         reply_author_id=quoted.author_id,
         has_image_quote=any(_classify_attachment(att, att.url or "")[0] == "image" for att in quoted.attachments),
         attachment_kinds=tuple(_classify_attachment(att,att.url or "")[0]

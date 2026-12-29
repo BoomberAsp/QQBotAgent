@@ -339,16 +339,20 @@ class GroupStore:
                 result.append(dict(role="system", content=_IMAGE_HISTORY_EVENT))
         return result, tuple(row["event"] for row in reversed(rows + older))
 
+    def quoted_turn(self, scope, generation, event, now):
+        with self.db() as db:
+            return db.execute(
+                "SELECT actor,user_text FROM turns WHERE scope=? AND generation=? AND event=? AND created<=?",
+                (scope, generation, event, now),
+            ).fetchone()
+
     def topic_anchor(self, scope, generation, *, actor, event, replied_event, since, now):
         """Return a quoted user turn, or this speaker's latest adjacent turn."""
+        if replied_event and replied_event != event:
+            quote = self.quoted_turn(scope, generation, replied_event, now)
+            if quote:
+                return quote['user_text'], None
         with self.db() as db:
-            if replied_event and replied_event != event:
-                quote = db.execute(
-                    "SELECT user_text FROM turns WHERE scope=? AND generation=? AND event=? AND created<=?",
-                    (scope, generation, replied_event, now),
-                ).fetchone()
-                if quote:
-                    return quote['user_text'], None
             previous = db.execute(
                 "SELECT created,user_text FROM turns WHERE scope=? AND generation=? AND actor=? AND event!=? "
                 "AND created BETWEEN ? AND ? ORDER BY created DESC LIMIT 1",
