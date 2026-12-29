@@ -206,12 +206,26 @@ def lookup_tool(operation="", ref=""):
     run = current_group_run.get()
     if not run or run.autonomous or not run.valid():
         return "请在原群 @ 机器人或引用回复，查询本人发起的操作。"
+    from . import group_growth as growth
     view = run.growth_view
+    store, scope, actor = get_store(), scope_for(view), identity_for(view)
     try:
-        result = query(get_store(), scope_for(view), identity_for(view), operation, ref)
+        result = query(store, scope, actor, operation, ref)
     except ValueError as exc:
         return str(exc)
     if not result:
         return "没有找到本群中你发起的匹配回执，当前无法核实执行结果。"
+    # Keep delivery and business status available without disclosing hidden rewards.
+    with store.db() as db:
+        db.execute("BEGIN")
+        flags = growth._config(db, scope).get("features", {})
+        member = db.execute("SELECT stat_visibility FROM growth_members WHERE scope=? AND actor=?",
+                            (scope, actor)).fetchone()
+        prefs = growth.visibility(member) if member else {}
+    wallet = flags.get("wallet") and prefs.get("wallet")
+    exp = flags.get("bond") and prefs.get("exp")
+    for entry in result:
+        entry["业务摘要"] = {key: value for key, value in entry["业务摘要"].items()
+                             if (wallet or "群币" not in key) and (exp or "好感经验" not in key)}
     return json.dumps(result, ensure_ascii=False)
 

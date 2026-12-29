@@ -309,6 +309,7 @@ class InfoProvider(StdioProvider):
 
 
 ENV_KEYS = {
+    "growth": (),
     "support": ("LUCIMA_SUPPORT_SOCKET",),
     "ark": ("WIKI_CACHE_DIR", "GAMEDATA_DIR"),
     "document": ("WIKI_CACHE_DIR", "GAMEDATA_DIR", "SPEEDCHECK_BLOCKING"),

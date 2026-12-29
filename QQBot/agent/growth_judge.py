@@ -66,14 +66,15 @@ def personal(db, scope, actor, period="本周", when=None):
     return Stats(*(value or 0 for value in row))
 
 
-def leaderboard(db, scope, period, when=None):
-    rows = db.execute("""SELECT d.actor, m.name, m.avatar, SUM(samples) n, SUM(hits) h, SUM(points) s
+def leaderboard(db, scope, period, when=None, *, public_only=False):
+    rows = db.execute("""SELECT d.actor, m.name, m.avatar, m.stat_visibility, SUM(samples) n, SUM(hits) h, SUM(points) s
                         FROM growth_judge_days d JOIN growth_members m USING(scope,actor)
                         WHERE d.scope=? AND m.judge_listed=1 AND day BETWEEN ? AND ?
                         GROUP BY d.actor HAVING n>=? AND h>=?
                         ORDER BY s/(n+20.0) DESC, h DESC, d.actor""",
                       (scope, *interval(period, when), MIN_SAMPLES, MIN_HITS))
-    return [(actor, name or "群成员", avatar, Stats(n, h, s)) for actor, name, avatar, n, h, s in rows]
+    return [(r["actor"], r["name"] or "群成员", r["avatar"], Stats(r["n"], r["h"], r["s"]))
+            for r in rows if not public_only or growth.visibility(r)["judge"]]
 
 
 def active(config, epoch=None):
@@ -104,10 +105,10 @@ def record(store, scope, epoch, results):
 async def privacy(store, view, sender, args):
     from . import growth_profiles
     scope, actor = scope_for(view), identity_for(view)
-    keys = {name: key for key, name in growth.STAT_NAMES.items()}
+    keys = {name: key for key, name in growth.PRIVACY_NAMES.items()}
     parts = args.split()
     if parts and (len(parts) != 2 or parts[0] not in keys or parts[1] not in ("显示", "隐藏")):
-        raise ValueError("用法 /主页隐私 淫乱度|好感经验|好感等级 显示|隐藏")
+        raise ValueError("用法 /主页隐私 群币|好感经验|好感等级|淫乱度|抽卡榜 显示|隐藏")
     with store.db() as db:
         db.execute("BEGIN IMMEDIATE")
         growth.observe_member(db, scope, actor, view.sender_name, view.sender_avatar)
@@ -119,7 +120,7 @@ async def privacy(store, view, sender, args):
         growth_profiles.schedule(store, scope, actor)
     await GroupReply("本群主页展示", [
         " · ".join(name + (" 显示" if prefs[key] else " 隐藏") for name, key in keys.items()),
-        "隐藏或群功能关闭时显示 --。仅影响主页，榜单独立设置。",
+        "隐藏后智能体不能查询此项或在对应榜单中列出你。抽卡榜只控制智能体的收藏榜和好运榜。群命令榜单独立设置。",
         "例如 /主页隐私 好感等级 显示",
     ]).send(sender)
 

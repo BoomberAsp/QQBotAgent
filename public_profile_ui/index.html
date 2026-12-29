@@ -49,11 +49,13 @@
             <button id="save-visibility" class="quiet" type="button">保存显示设置</button>
           </div>
           <div class="stat-options">
+            <label><input id="show-wallet" type="checkbox">群币</label>
+            <label><input id="show-draws" type="checkbox">智能体抽卡榜</label>
             <label><input id="show-judge" type="checkbox">本周淫乱度</label>
             <label><input id="show-exp" type="checkbox">好感经验</label>
             <label><input id="show-level" type="checkbox">好感等级</label>
           </div>
-          <p class="hint">勾选的数值对全群可见。未勾选或群功能关闭时显示 --。单独保存，立即生效，不影响榜单或草稿。</p>
+          <p class="hint">勾选的主页数值对群成员和智能体可见。群币同时控制余额和累计所得。智能体抽卡榜仅授权查询收藏和好运排名。取消勾选后，智能体无法查询对应数据，群命令榜单仍按原规则展示。</p>
           <p id="visibility-status" role="status"></p>
         </section>
         <section class="panel settings">

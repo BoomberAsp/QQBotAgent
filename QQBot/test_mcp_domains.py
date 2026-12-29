@@ -262,9 +262,14 @@ def test_lazy_start_and_policy(registry, monkeypatch):
             monkeypatch.setenv("QQBOT_TOOL_SELECTION", "shadow")
             shadow = await select(allowed)
             assert registry.get_schemas_for(shadow) == baseline
+            assert providers["growth"]._task is None  # no private-turn access
+            growth_tools = {"group_growth_stats", "group_growth_leaderboard"}
+            assert growth_tools.isdisjoint(allowed | group)
+            granted = await prepare(registry, group | growth_tools, "本群好感榜", Mock(), None, audit)
+            assert growth_tools <= granted and providers["growth"].ready
             assert all(p.ready for k, p in providers.items() if k != "support")
             assert providers["support"]._task is None  # only exposed inside a Lucima turn
-            assert sum(len(p.names) for p in providers.values()) == 24
+            assert sum(len(p.names) for p in providers.values()) == 26
         finally:
             await driver.on_shutdown.call_args.args[0]()
         assert all(p._task is None and p.resources is None for p in providers.values())

@@ -53,6 +53,8 @@ def select(allowed, message, group=None, reference=None):
     if re.search(r"再帮|顺便|同时|然后|以及|另外|并且|还要|还有|顺带|并帮|和.*(?:写|算|画|做)", text):
         return allowed
     keep = {"end_continuous_mode", "delegate_task", "recall_conversation_event", "send_sticker"}
+    if group is not None and re.search(r"群币|好感|淫乱|群榜|排行榜|收藏榜|好运榜|余额|名次", text):
+        keep.update(("group_growth_stats", "group_growth_leaderboard"))
     return allowed.intersection(keep.union(*matches))
 
 

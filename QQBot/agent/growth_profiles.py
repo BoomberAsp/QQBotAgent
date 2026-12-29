@@ -54,10 +54,13 @@ def _read_version(meta, info):
     except (OSError, ValueError):
         return -1
     if isinstance(data, dict) and data.get("style") == render.PROFILE_RENDER_STYLE:
+        # Legacy caches always showed the wallet. Never serve one after hiding it.
+        if data.get("wallet_visible", True) != (info["wallet_label"] != "--"):
+            return -1
         labels = data.get("stats")
         if labels is None:
             # A cache without labels can only be used for an entirely hidden wall.
-            if any(info["visibility"].values()):
+            if any(info["visibility"][key] for key in growth.STAT_NAMES):
                 return -1
         elif labels != info["stat_labels"]:
             return -1
@@ -99,7 +102,7 @@ def _refresh(store, scope, actor):
             meta.unlink(missing_ok=True)
             render.save_png(canvas, path)
         atomic_json(meta, {"version": info["profile_version"], "style": render.PROFILE_RENDER_STYLE,
-                           "stats": info["stat_labels"]})
+                           "stats": info["stat_labels"], "wallet_visible": info["wallet_label"] != "--"})
 
 
 def schedule(store, scope, actor):
@@ -181,7 +184,7 @@ async def send_profile(store, view, sender, target):
         return
     layout = [growth.BADGES[badge][0] for badge in info["badges_layout"] if badge in growth.BADGES]
     await GroupReply(info["name"] or "群主页",
-                     [f"群币 {info['balance']}", " · ".join(info["stat_labels"].values()), f"展出徽章 {'、'.join(layout) or '暂无'}"],
+                     [f"群币 {info['wallet_label']}", " · ".join(info["stat_labels"].values()), f"展出徽章 {'、'.join(layout) or '暂无'}"],
                      [actions], command_fallback=True).send(sender)
 
 
@@ -422,39 +425,50 @@ async def _send_ranking(store, sender, title, rows):
 
 def scores(store, scope, category, persona):
     with store.db() as db:
-        members = {r["actor"]: dict(r) for r in db.execute("SELECT * FROM growth_members WHERE scope=?", (scope,))}
-        if category in ("余额", "累计"):
-            field = "balance" if category == "余额" else "earned"
-            result = [(actor, member[field], str(member[field]))
-                      for actor, member in members.items() if member["earned"]]
-        elif category == "好感":
-            result = [(r["actor"], r["exp"], f"{r['exp']} EXP") for r in db.execute(
-                "SELECT actor,exp FROM growth_bonds WHERE scope=? AND persona=?", (scope, persona))]
-        else:
-            rows = db.execute("SELECT * FROM growth_draws WHERE scope=? ORDER BY created,order_id", (scope,)).fetchall()
-            totals = {}
-            for row in rows:
-                actor = row["actor"]
-                items = json.loads(row["result"])
-                if category == "收藏":
-                    seen = totals.setdefault(actor, {})
-                    for item in items:
-                        seen.setdefault(collection.item_key(item), item["rarity"])
-                else:
-                    total = totals.setdefault(actor, [0, 0, 0.0])
-                    total[0] += len(items)
-                    total[1] += sum(item["rarity"] >= 5 for item in items)
-                    total[2] += row["chance"] * len(items)
+        return score_rows(db, scope, category, persona)
+
+
+def score_rows(db, scope, category, persona, *, public_field=None):
+    """Share scoring with the read-only agent view, without changing command visibility."""
+    columns = "actor,name,stat_visibility,balance,earned" if public_field else "*"
+    members = {r["actor"]: dict(r) for r in db.execute(
+        f"SELECT {columns} FROM growth_members WHERE scope=?", (scope,))
+        if not public_field or growth.visibility(r)[public_field]}
+    if category in ("余额", "累计"):
+        field = "balance" if category == "余额" else "earned"
+        result = [(actor, member[field], str(member[field]))
+                  for actor, member in members.items() if member["earned"]]
+    elif category == "好感":
+        result = [(r["actor"], r["exp"], f"{r['exp']} EXP") for r in db.execute(
+            "SELECT actor,exp FROM growth_bonds WHERE scope=? AND persona=?", (scope, persona)) if r["actor"] in members]
+    else:
+        rows = db.execute("SELECT actor,result,chance FROM growth_draws WHERE scope=? ORDER BY created,order_id",
+                          (scope,))
+        totals = {}
+        for row in rows:
+            actor = row["actor"]
+            if public_field and actor not in members:
+                continue
+            items = json.loads(row["result"])
             if category == "收藏":
-                weights = {3: 1, 4: 2, 5: 5, 6: 10}
-                result = [(actor, sum(weights.get(rarity, 0) for rarity in cards.values()), f"{len(cards)} 种")
-                          for actor, cards in totals.items()]
+                seen = totals.setdefault(actor, {})
+                for item in items:
+                    seen.setdefault(collection.item_key(item), item["rarity"])
             else:
-                result = [(actor, 100 * (hit + 3) / (expected + 3),
-                           f"{n} 抽 · 命中 {hit} · 预期 {expected:.1f}")
-                          for actor, (n, hit, expected) in totals.items() if n >= 50]
-        result.sort(key=lambda row: (-row[1], row[0]))
-        return [(actor, members.get(actor, {}), score, extra) for actor, score, extra in result]
+                total = totals.setdefault(actor, [0, 0, 0.0])
+                total[0] += len(items)
+                total[1] += sum(item["rarity"] >= 5 for item in items)
+                total[2] += row["chance"] * len(items)
+        if category == "收藏":
+            weights = {3: 1, 4: 2, 5: 5, 6: 10}
+            result = [(actor, sum(weights.get(rarity, 0) for rarity in cards.values()), f"{len(cards)} 种")
+                      for actor, cards in totals.items()]
+        else:
+            result = [(actor, 100 * (hit + 3) / (expected + 3),
+                       f"{n} 抽 · 命中 {hit} · 预期 {expected:.1f}")
+                      for actor, (n, hit, expected) in totals.items() if n >= 50]
+    result.sort(key=lambda row: (-row[1], row[0]))
+    return [(actor, members.get(actor, {}), score, extra) for actor, score, extra in result]
 
 
 async def rank(store, view, sender, args):

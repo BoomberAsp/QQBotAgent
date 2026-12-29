@@ -19,7 +19,29 @@ effect_properties = {
     "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8},
 }
 
+GROWTH_PERIOD = {"type": "string", "enum": ["本周", "近7天", "今日", "上周", "本月"],
+                 "description": "仅用于淫乱度，默认本周。"}
+GROWTH_RANKS = ["余额", "累计", "好感", "收藏", "好运", "淫乱"]
+
 PUBLIC = {
+    "group_growth_stats": (
+        "只读查询本群一位成员已公开的群币（余额和累计）、群好感（经验与等级独立授权）或淫乱度。"
+        "真实 @ 优先，其次精确昵称，均无则查当前发言人。即使查本人也不返回隐藏字段。不会发消息。",
+        {"type": "object", "additionalProperties": False, "required": ["metric"], "properties": {
+            "metric": {"type": "string", "enum": ["群币", "好感", "淫乱度"]},
+            "nickname": {"type": "string", "maxLength": 80, "description": "本群精确昵称，不要传账号或 ID。"},
+            "period": GROWTH_PERIOD,
+        }},
+    ),
+    "group_growth_leaderboard": (
+        "只读查询本群智能体可见榜，每页 8 人，按公开成员重新排名，可能与 /群榜 不同。"
+        "好感按当前群人格经验排名，收藏和好运仅指本群抽卡，淫乱榜还需达标且未退出。不会向群里推送榜单。",
+        {"type": "object", "additionalProperties": False, "required": ["category"], "properties": {
+            "category": {"type": "string", "enum": GROWTH_RANKS},
+            "page": {"type": "integer", "minimum": 1, "maximum": 9999},
+            "period": GROWTH_PERIOD,
+        }},
+    ),
     "lucima_diagnose": (
         "委派只读技术支持子代理排查 Lucima Tools 的报错或异常。先整理脱敏后的现象、报错原文和操作步骤，"
         "只传短文本，不含截图链接、账号、密码、令牌或原始日志。普通用法先查 lucima_manual。"

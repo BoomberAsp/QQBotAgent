@@ -156,7 +156,7 @@ def _profile_name_card(canvas, draw, root, profile):
         label = profile.get("stat_labels", {}).get(key, name + " --")
         caption(draw, (238 + 276 * i, 154), label, 25, 260, color="#E4D9C3")
     draw.rounded_rectangle((1080, 97, 1339, 171), radius=13, fill="#0F222B", outline="#715C43", width=1)
-    caption(draw, (1318, 115), f"{profile['balance']} 群币", 36, 220, color="#F5D699", anchor="ra")
+    caption(draw, (1318, 115), f"{profile.get('wallet_label', '--')} 群币", 36, 220, color="#F5D699", anchor="ra")
 
 
 def _profile_badge(canvas, draw, x, y, key):

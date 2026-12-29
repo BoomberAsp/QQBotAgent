@@ -359,7 +359,7 @@ L4 易变尾部 (system)   → 真实当前时间、人格切换提示、羁绊�
 <a id="mcp-info"></a>
 #### MCP 工具服务
 
-默认主实例登记 65 项工具，其中 24 项通过 6 个 MCP 服务执行，41 项由主进程处理。QQ 消息入口、会话、权限、预算和投递由 Host 负责。HSR 保持全本地。部署前在机器人实际使用的虚拟环境中执行 `python -m pip install -r QQBot/requirements.txt` 和 `python -m pip check`。SDK 为 2.3.0，协议版本为 2026-07-28。
+默认主实例登记 67 项工具，其中 26 项通过 7 个 MCP 服务执行，41 项由主进程处理。QQ 消息入口、会话、权限、预算和投递由 Host 负责。HSR 保持全本地。部署前在机器人实际使用的虚拟环境中执行 `python -m pip install -r QQBot/requirements.txt` 和 `python -m pip check`。SDK 为 2.3.0，协议版本为 2026-07-28。
 
 | 服务 | 工具 | 默认启动 | 并发 / 含排队超时 |
 |---|---|---|---|
@@ -369,6 +369,9 @@ L4 易变尾部 (system)   → 真实当前时间、人格切换提示、羁绊�
 | media | search_images、discover_images、find_image_source | 按需 | 2 / 70 秒 |
 | document | read_file、summarize_pdf、parse_battle_screenshots | 按需 | 2 / 150 秒 |
 | support | lucima_diagnose | 按需 | 2 / 65 秒 |
+| growth | group_growth_stats、group_growth_leaderboard | 按需 | 3 / 8 秒 |
+
+`growth` 只在有效群聊中授权。Host 从当前事件确定群、机器人、发言人和真实提及，按当前群开关和成员主页设置筛选。模型不能传入群 ID、成员 ID、人格或权限标记。子进程只接收获准显示的昵称和数值，榜单每页至多 8 人，返回后由 Host 重新核对。用户在回复前改变授权时，旧查询结果会失效。`QQBOT_MCP_GROWTH=off` 和全局关闭 MCP 时使用相同的本地查询与授权逻辑。
 
 **部署和回滚**
 
@@ -782,7 +785,7 @@ turn.py / 入口插件
 > 分发顺序（命中即 return）：反馈 → `/取消` → `/toggle` → `/兑换码` → `/角色详情` → `/羁绊详情` → `/邮件` → `/免责声明` → `/刷新角色数据` → `/功能` → `/更新日志` → `/人格切换` → `/好感度` → `/设好感` → `/剧情` → 会话族 → 形象族 → 找图族 → 元命令（`/clear`、`/status` 等）→ Agent。
 > 特例：`/帮助` 由会话族处理（渲染 HELP.md 卡片）；`/管理工作区` 与私聊 `/取消` 会落入 Agent。
 
-#### 已注册工具（65 个）
+#### 已注册工具（67 个）
 
 默认实例基础集合共 42 项，普通用户可用 37 项，会员增加 4 项，管理员再增加 1 项。实际暴露范围由回合策略决定。
 
@@ -805,6 +808,7 @@ turn.py / 入口插件
 |---|---|
 | `delegate_task`、`give_gift`、`create_image`、`send_voice`、`recall_asset`、`send_sticker` | 角色面另含公共集合中的 `search_images`、`fetch_image`、`discover_images`、`recall_conversation_event` |
 | `resolve_shared_card`、`group_growth_receipt` | 群内分享卡片与本人群养成回执 |
+| `group_growth_stats`、`group_growth_leaderboard` | 当前群公开指标与可见成员排名，仅查询，无发送或写入操作 |
 | `group_growth_profile`、`group_growth_recruit` | 群主页和群币抽卡预览，分别受群功能和召唤方式限制 |
 | `create_character` | 仅在 `char_creation` 创作会话 |
 | `complete_scene` | 仅在 `bond_scene` 剧情会话 |

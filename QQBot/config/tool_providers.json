@@ -1,4 +1,10 @@
 {
+  "growth": {
+    "tools": ["group_growth_stats", "group_growth_leaderboard"],
+    "timeout_seconds": 8,
+    "max_concurrency": 3,
+    "lazy": true
+  },
   "support": {
     "tools": ["lucima_diagnose"],
     "timeout_seconds": 65,

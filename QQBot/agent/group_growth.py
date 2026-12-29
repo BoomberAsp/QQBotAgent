@@ -288,13 +288,32 @@ def reward(store, view, kind, *, when=None):
 STAT_NAMES = {"judge": "淫乱度", "exp": "好感经验", "level": "好感等级"}
 
 
+# The wallet already appears on legacy walls. Draw statistics have no wall slot.
+PRIVACY_NAMES = {**STAT_NAMES, "wallet": "群币", "draws": "抽卡榜"}
+
+
 def visibility(member):
-    saved = json.loads(member["stat_visibility"])
-    return {key: saved.get(key) is True for key in STAT_NAMES}
+    try:
+        saved = json.loads(member["stat_visibility"])
+    except (TypeError, ValueError):
+        saved = None
+    if not isinstance(saved, dict):
+        return dict.fromkeys(PRIVACY_NAMES, False)
+    return {key: saved.get(key, key == "wallet") is True for key in PRIVACY_NAMES}
+
+
+def visible_level(store, scope, actor, persona):
+    with store.db() as db:
+        db.execute("BEGIN")
+        row = db.execute("SELECT stat_visibility FROM growth_members WHERE scope=? AND actor=?",
+                         (scope, actor)).fetchone()
+        if row and visibility(row)["level"]:
+            return _relationship(db, scope, actor, persona)[0]
+    return None
 
 
 def update_visibility(db, scope, actor, changes):
-    if (not isinstance(changes, dict) or not changes or changes.keys() - STAT_NAMES.keys()
+    if (not isinstance(changes, dict) or not changes or changes.keys() - PRIVACY_NAMES.keys()
             or any(type(v) is not bool for v in changes.values())):
         raise ValueError("请指定要显示或隐藏的主页指标。")
     previous = visibility(_member(db, scope, actor))
@@ -308,7 +327,7 @@ def update_visibility(db, scope, actor, changes):
 
 def _stat_labels(db, scope, actor, prefs):
     labels = dict.fromkeys(STAT_NAMES, "--")
-    if any(prefs.values()):
+    if any(prefs[key] for key in STAT_NAMES):
         config = _config(db, scope)
         flags = config.get("features", {})
         if flags.get("bond") and (prefs["exp"] or prefs["level"]):
@@ -326,11 +345,14 @@ def _stat_labels(db, scope, actor, prefs):
 
 def profile(store, scope, actor):
     with store.db() as db:
+        db.execute("BEGIN")
         row = db.execute("SELECT * FROM growth_members WHERE scope=? AND actor=?", (scope, actor)).fetchone()
         if row is None:
             return None
         data = dict(row)
         data["visibility"] = visibility(row)
+        visible = data["visibility"]["wallet"] and _config(db, scope).get("features", {}).get("wallet")
+        data["wallet_label"] = str(data["balance"]) if visible else "--"
         data["stat_labels"] = _stat_labels(db, scope, actor, data["visibility"])
         data["art_layout"] = json.loads(data["art_layout"])
         data["badges_layout"] = json.loads(data["badges_layout"])

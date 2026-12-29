@@ -100,15 +100,19 @@ def test_stat_visibility_is_bound_to_editor_and_independent_of_layout(group):
         _, code = open_pair(client, store, view)
         editor.confirm_pair(store, view, code)
         before = client.get("/api/editor").json()
-        assert before["visibility"] == {"judge": False, "level": False, "exp": False}
+        assert before["visibility"] == {"judge": False, "level": False, "exp": False, "wallet": True, "draws": False}
         for bad in ({"judge": 1}, {"actor": "other"}, {"judge_listed": True}, {}):
             assert client.put("/api/visibility", json=bad, headers=WRITE).status_code == 400
         assert client.put("/api/visibility", json={"exp": True}).status_code == 403
         result = client.put("/api/visibility", json={"exp": True}, headers=WRITE)
-        assert result.json() == {"judge": False, "level": False, "exp": True}
+        assert result.json() == {"judge": False, "level": False, "exp": True, "wallet": True, "draws": False}
         after = client.get("/api/editor").json()
         assert after == {**before, "visibility": result.json()}
         assert "好感经验 --" == growth.profile(store, scope_for(view), identity_for(view))["stat_labels"]["exp"]
+        settings = client.put("/api/visibility", json={"wallet": False, "draws": True}, headers=WRITE)
+        assert settings.json() == {**result.json(), "wallet": False, "draws": True}
+        assert client.get("/api/editor").json()["visibility"] == settings.json()
+        assert growth.profile(store, scope_for(view), identity_for(view))["wallet_label"] == "--"
         store.unlink(identity_for(view))
         assert client.put("/api/visibility", json={"exp": False}, headers=WRITE).status_code == 401
 

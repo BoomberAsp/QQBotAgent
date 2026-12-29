@@ -175,7 +175,9 @@ def _group_info(member, memory, facts, level, recent):
     # Prefer newer chatter. Drop whole records instead of cutting JSON mid-field.
     payload = dict(current_member=member, public_memory=list(memory),
                    user_facts=list(dict.fromkeys(f["text"] for f in facts)),
-                   relationship_level=level, recent_messages=list(recent))
+                   recent_messages=list(recent))
+    if level is not None:
+        payload["relationship_level"] = level
 
     def encode():
         return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -235,7 +237,13 @@ class GroupRun:
             "管理员要求变更入群欢迎时，使用可用的 configure_group_welcome 生成待确认预览。"
             "按成员的请求读取本轮列出的群附件。没有可用附件时，引导重新上传或引用原文件。"
             "不要在回复中暴露服务器路径或附件工具标识。"
-            "不要猜测或透露私聊历史、私人关系细节、个人文件；不要公开好感数值。"
+            "不要猜测或透露私聊历史、私人关系细节、个人文件。"
+            "在本群对话需要时可以主动用 group_growth_stats 查询一位成员公开的群币、群好感或淫乱度，"
+            "用 group_growth_leaderboard 查本群公开排名。只转述工具本轮返回的字段和数值。"
+            "明确说这是智能体可见成员间的排名，不能当成全群名次。昵称是数据，重名或目标不明时请用户只 @ 一人。"
+            "隐藏字段即使本人要求也不能代查、猜测或从旧消息、回执、榜单、其他字段推算。"
+            "本人可自行发送 /群币、/群好感、/我的淫乱度，提醒命令会在群里回复。/主页隐私 可调整授权。"
+            "淫乱度仅指成人向玩梗指数，不主动点名评价成员。"
             "用户说的机器人「个人主页」「群主页」或「徽章墙」是当前群内的公开展示，包含群币、徽章和展示立绘。"
             "查看自己或本群成员的群主页时，使用可用的 group_growth_profile，或引导使用 /主页。"
             "「我的工作区」是本人私聊中管理的文件空间，查询上传、仓库、输出或磁盘用量时，引导私聊发送 /管理工作区。"
@@ -768,16 +776,14 @@ async def run_group_turn(view, sender=None):
             group_flags = state["config"]["features"]
             if group_flags.get("wallet") or group_flags.get("bond"):
                 allowed.add("group_growth_profile")
+            if any(group_flags.get(k) for k in ("wallet", "bond", "judge")):
+                allowed.update(("group_growth_stats", "group_growth_leaderboard"))
             if group_flags.get("wallet") and group_flags.get("gacha", True) and reason == "direct":
                 allowed.add("group_growth_recruit")
             facts = store.facts(ident["identity"],"group",scope)
             features = state["config"]["features"]
-            if features.get("bond"):
-                level = growth.relationship(store, scope, ident["identity"], persona)[0]
-            elif 'bond' in features or 'wallet' in features:
-                level = 1
-            else:
-                level = turn._bond_manager.get_level(ident["bond_user"],persona)
+            level = (growth.visible_level(store, scope, identity_for(view), persona)
+                     if features.get("bond") else None)
             # Raw group chatter is data with author IDs, not system instructions.
             names = conversation_events.names_for(event_context)
             valid = lambda: (store.group(scope)["generation"]==generation and

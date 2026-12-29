@@ -49,7 +49,9 @@ async def recruit(view, sender, store, pool, up, count, *, confirm=False, token=
             title = f"{banner.pool} · {count} 抽"
             if expected:
                 title += " · 请确认新报价"
-            lines = [f"需 {cost} 群币，当前 {balance} 群币", f"UP {banner.up}" if banner.up else "", command]
+            info = growth.profile(store, scope, actor)
+            current = f"，当前 {balance} 群币" if info and info["wallet_label"] != "--" else ""
+            lines = [f"需 {cost} 群币{current}", f"UP {banner.up}" if banner.up else "", command]
             handle = receipts.get_handle(store, scope, actor, "draw", "offer:" + ident)
             reply = GroupReply(title, [line for line in lines if line], [[Btn("确认抽卡", command, reply=True)]])
             return await receipts.send(store, handle, reply, sender)
@@ -238,6 +240,15 @@ async def dispatch(view, sender, store, command, text):
             reply = GroupReply("今天已完成群签到")
         await receipts.send(store, receipt, reply, sender)
         return
+    elif command == "/群币":
+        with store.db() as db:
+            db.execute("BEGIN")
+            if not growth._config(db, scope).get("features", {}).get("wallet"):
+                raise ValueError("本群未开启群币。")
+            row = db.execute("SELECT balance,earned FROM growth_members WHERE scope=? AND actor=?",
+                             (scope, actor)).fetchone()
+        balance, earned = row or (0, 0)
+        reply = GroupReply("我的群币", [f"余额 {balance} · 累计获得 {earned}"])
     elif command == "/群好感":
         persona = store.group(scope)["config"]["persona"]
         level, title, exp, following = growth.relationship(store, scope, actor, persona)

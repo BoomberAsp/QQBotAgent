@@ -368,7 +368,7 @@ $('gen-review').onclick = generationAction(async () => {
   await refreshUploads();
 });
 
-const statKeys = ['judge', 'exp', 'level'];
+const statKeys = ['judge', 'exp', 'level', 'wallet', 'draws'];
 
 function showVisibility() {
   for (const key of statKeys) $('show-' + key).checked = model.visibility[key];

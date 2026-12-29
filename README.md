@@ -643,7 +643,7 @@ class ModelRouter:
 
 ### ToolRegistry (`agent/tool_registry.py`)
 
-默认主实例登记 65 项工具，其中 24 项交由 `info`、`ark`、`web`、`media`、`document`、`support` 六个 MCP stdio 服务，41 项在主进程处理。除 `info` 外按需启动。星穹铁道实例保留本地工具集。
+默认主实例登记 67 项工具，其中 26 项交由 `info`、`ark`、`web`、`media`、`document`、`support`、`growth` 七个 MCP stdio 服务，41 项在主进程处理。除 `info` 外按需启动。星穹铁道实例保留本地工具集。
 
 升级前在项目虚拟环境执行 `python -m pip install -r QQBot/requirements.txt` 和 `python -m pip check`。地图沿用 `AMAP_API_KEY`。设置 `QQBOT_MCP=off` 并重启可关闭 MCP，依赖 `support` 的璐茜玛排障随之不可用。工具精简默认仅统计，设置 `QQBOT_TOOL_SELECTION=on` 可启用。详见[工具服务配置与故障处理](QQBot/DOCUMENTATION.md#mcp-info)。
 
@@ -684,7 +684,7 @@ class ToolRegistry:
 | `QQOfficialSender` | `adapters/qq_official.py` | 官方渠道 Sender：缓冲 + 合并 + 配额控制、图片/语音 base64 上传、语音被拒降级文件卡、`/正在思考/` 即时进度 |
 | `TokenLedger` | `lib/token_ledger.py` | Token 用量记账（按日聚合，WebUI 看板数据源） |
 
-## 已注册工具（65 个）
+## 已注册工具（67 个）
 
 > 默认主实例的注册总数由 [test_mcp_contract.py](QQBot/test_mcp_contract.py) 校验。每轮实际可见工具还受会话、权限、功能开关、可用附件和服务状态限制。
 
@@ -716,7 +716,7 @@ class ToolRegistry:
 
 **记忆与编排（public）**：`begin_task`、`finalize_subtask`、`recall_memory`、`recall_conversation_event`、`story_search`
 
-**养成 / 多模态 / 群（动态下发）**：`delegate_task`、`give_gift`、`create_image`、`send_voice`、`recall_asset`、`send_sticker`（人格已审核表情包）、`complete_scene`、`create_character`、`end_continuous_mode`、`group_media`（群已发布图片/表情包）、`resolve_shared_card`、`group_growth_receipt`、`group_growth_profile`、`group_growth_recruit`
+**养成 / 多模态 / 群（动态下发）**：`delegate_task`、`give_gift`、`create_image`、`send_voice`、`recall_asset`、`send_sticker`（人格已审核表情包）、`complete_scene`、`create_character`、`end_continuous_mode`、`group_media`（群已发布图片/表情包）、`resolve_shared_card`、`group_growth_receipt`、`group_growth_profile`、`group_growth_recruit`、`group_growth_stats`、`group_growth_leaderboard`
 
 **群公告与欢迎** — `get_group_announcements` 只读本群公告，`configure_group_welcome` 供管理员查询或生成待确认的欢迎配置。两项均由群运行时按需授权。
 
@@ -1157,6 +1157,8 @@ docker compose run --rm searxng cat /etc/searxng/settings.yml  # 验证挂载
 - 群内 @机器人：`/群帮助`、`/群状态`、`/群人格 rubi`、`/群参与 仅召唤|跟随|自然`、`/群接收 开|关`、`/群安静 22:00-08:00|关`。
 - 管理员用 `/群记忆` 查看公共记忆，`/群记忆 添加 内容` 或 `/群记忆 清空 确认` 管理。`/群重置` 和 `/群清除数据` 需在 10 分钟内通过按钮或 `/群操作` 令牌确认。清除群数据撤销本群来源事实，保留个人好感度。
 - `/群功能 群币 开`、`/群功能 群好感 开` 分别启用群币和好感。收藏抽卡还需开启抽卡。`/群功能 淫乱榜 开` 开启玩梗统计，启用前请向成员说明会向百炼发送可接收的群聊文本和少量上文。开启后成员默认加入，达标后公开排名。点击「退出榜单」或发送 `/淫乱榜 退出` 隐藏本群各期名次，退出后仍能查榜并继续计分。`/淫乱榜 加入` 可恢复展示。
+- 群聊智能体可以主动查询本群公开的群币、好感、淫乱度和榜单。成员通过 `/主页隐私` 或主页编辑器控制授权。智能体仅对可见成员重新排名。`/群榜` 和 `/淫乱榜` 的原有规则保留。
+- `/群币`、`/群好感`、`/我的淫乱度` 由本人直接发送，结果会在群内回复。隐藏指标后，即使本人请求，智能体也不能代查该项。
 - `/淫乱榜 近7天` 查看跨周排名，`/淫乱榜 规则` 查看条件，`/我的淫乱度` 在群内公开回复本人的分数和达标进度。榜单和主页会放大低分区间的差异，仍按原始分排名。
 - WebUI「群管理」→「判官监控」按群和周期展示成绩分布、上榜人数、初筛与复判、请求耗时、重试、异常和已报告的 Token 用量。批次监控从升级后开始记录，不记录发言原文或成员身份。
 - **升级提醒**　首次升级到默认加入版本时，旧版成员（包括曾退出者）会统一加入，保留的历史成绩按原周期参与排名。请提前告知群成员退出方式。升级后本人选择退出将持续生效，重启不会重置。群开关和主页隐私保持原设置。

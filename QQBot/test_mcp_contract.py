@@ -22,12 +22,13 @@ def test_production_snapshot(tmp_path, monkeypatch):
 
     schemas = registry.get_schemas()
     assert "lucima_diagnose" in registry
-    scoped = {"get_group_announcements", "configure_group_welcome"}
+    scoped = {"get_group_announcements", "configure_group_welcome",
+              "group_growth_stats", "group_growth_leaderboard"}
     assert scoped <= set(registry.list_tools())
     # These tools are granted dynamically by the group runtime.
     original = [s for s in schemas if s["function"]["name"] not in scoped | {"lucima_diagnose"}]
     raw = json.dumps(original, ensure_ascii=False, separators=(",", ":")).encode()
-    assert len(schemas) == len(set(registry.list_tools())) == 65
+    assert len(schemas) == len(set(registry.list_tools())) == 67
     assert hashlib.sha256(raw).hexdigest() == "3f4f032dc2c95090e50521d38462cfaf9067b4471cfab8edc643198a5f4d1640"
     permissions = PermissionManager()
     for role, count in [(UserRole.REGULAR, 37), (UserRole.VIP, 41), (UserRole.ADMIN, 42)]:

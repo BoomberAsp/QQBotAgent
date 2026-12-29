@@ -414,6 +414,9 @@ def _build_tool_registry() -> ToolRegistry:
     for tool in MAP_TOOLS:
         registry.register(*tool)
 
+    from .growth_queries import member_stats, leaderboard
+    registry.register("group_growth_stats", member_stats, *PUBLIC["group_growth_stats"])
+    registry.register("group_growth_leaderboard", leaderboard, *PUBLIC["group_growth_leaderboard"])
     from .growth_commands import lookup_tool, recruit_tool
     from .growth_receipts import OPERATIONS as GROWTH_RECEIPT_OPERATIONS, lookup_tool as growth_receipt_tool
 

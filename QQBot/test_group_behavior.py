@@ -478,6 +478,28 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         await runtime.run_group_turn(unaddressed, self.sender)
         self.assertEqual(self.sender.send_group_text.await_count, 2)
 
+    async def test_growth_queries_require_group_features_and_hide_level_in_context(self):
+        from agent import group_growth as growth
+
+        request = view(message="disabled")
+        scope = scope_for(request)
+        pair = {"group_growth_stats", "group_growth_leaderboard"}
+        await runtime.run_group_turn(request, self.sender)
+        self.assertFalse(pair.intersection(self.calls[-1].tools))
+        self.assertNotIn("relationship_level", self.calls[-1].context)
+        self.store.configure(scope, features={"bond": True})
+        await runtime.run_group_turn(view(message="hidden"), self.sender)
+        self.assertTrue(pair.issubset(self.calls[-1].tools))
+        self.assertNotIn("relationship_level", self.calls[-1].context)
+        with self.store.db() as db:
+            growth.update_visibility(db, scope, identity_for(request), {"level": True})
+        await runtime.run_group_turn(view(message="visible"), self.sender)
+        self.assertIn("relationship_level", self.calls[-1].context)
+        self.store.configure(scope, features={"judge": True})
+        await runtime.run_group_turn(view(message="judge_only"), self.sender)
+        self.assertTrue(pair.issubset(self.calls[-1].tools))
+        self.assertNotIn("relationship_level", self.calls[-1].context)
+
     async def test_members_share_only_group_history_and_dedup(self):
         await runtime.run_group_turn(view(),self.sender)
         await runtime.run_group_turn(view(user='b',message='n'),self.sender)

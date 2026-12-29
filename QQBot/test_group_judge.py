@@ -360,7 +360,7 @@ async def test_upgrade_lists_existing_scores_once_and_preserves_later_exits(grou
         growth.update_visibility(db, scope, actor, {"exp": True})
     store = GroupStore(store.root)
     assert not store.group(other)["config"]["features"]["judge"]
-    assert growth.profile(store, scope, actor)["visibility"] == {"judge": False, "level": False, "exp": True}
+    assert growth.profile(store, scope, actor)["visibility"] == {"judge": False, "level": False, "exp": True, "wallet": True, "draws": False}
     with store.db() as db:
         assert {row[0] for row in stats.leaderboard(db, scope, "上周")} == {actor, "joined"}
         assert stats.personal(db, scope, actor, "上周") == stats.Stats(40, 4, 20)

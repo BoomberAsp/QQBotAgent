@@ -605,7 +605,13 @@ async def test_checkin_receipt_survives_send_failure_and_scope_isolation(group, 
     assert "原群" in absent_context
     context = group_runtime.current_group_run.set(run)
     try:
-        assert json.loads(growth_receipts.lookup_tool("签到", ref))[0] == first
+        assert json.loads(growth_receipts.lookup_tool("签到", ref))[0] == {
+            **first, "业务摘要": {"本次获得群币": 10}}
+        with store.db() as db:
+            growth.update_visibility(db, scope, actor, {"wallet": False, "exp": True})
+        assert json.loads(growth_receipts.lookup_tool("签到", ref))[0] == {
+            **first, "业务摘要": {"本次好感经验": 5}}
+        assert growth_receipts.query(store, scope, actor, "签到", ref)[0] == first
         assert growth.profile(store, scope, actor)["balance"] == 10
         run.autonomous = True
         assert "原群" in growth_receipts.lookup_tool("签到", ref)
