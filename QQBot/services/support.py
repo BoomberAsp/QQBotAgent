@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 from .support_versions import lookup, resolve, scope
+from .lucima_distribution import distribution_answer, distribution_question, four_part
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = ROOT / "config/models_settings.json"
@@ -60,6 +61,12 @@ async def execute(name, args):
     question = " ".join(args["question"].split())
     if not question or PRIVATE.search(question) or FORBIDDEN.search(question):
         return "[Error] 仅支持 Lucima 用法和报错。请隐去链接、个人信息、令牌和代码后提供报错短句。"
+    # Distribution facts do not require a working SDK or a source snapshot.
+    if (distribution_question(question) and args.get("platform") != "qq"
+            and args.get("edition") not in ("bot", "enhanced") and not args.get("compare_version")
+            and not args.get("build_id") and not four_part(question, args.get("version", ""))):
+        return json.dumps({"source": "distribution", "latest_installable": None,
+                           "answer": distribution_answer(question)}, ensure_ascii=False)
     try:
         manifest = json.loads((SOCKET.parent / "app/manifest.json").read_bytes())
         if not isinstance(manifest, dict) or manifest.get("schema") != 1:

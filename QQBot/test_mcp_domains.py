@@ -205,6 +205,15 @@ def test_direct_support(registry, monkeypatch):
                 data = await registry.execute("lucima_diagnose", args)
                 assert json.loads(data)["id"] == "secret-cooldown"
                 assert "本轮已查询过" in await registry.execute("lucima_diagnose", args)
+            view.text = "璐茜玛 1.3.4.77 卡住了"
+            with lucima_group_turn(view, Mock(), valid=lambda: True):
+                data = await registry.execute("lucima_diagnose", {
+                    "question": "秘密商店停止中", "version": "1.3.4", "platform": "windows"})
+                assert "1.3.4.77" in data and "第三方" in data
+            view.text = "璐茜玛最新版本在哪下载"
+            with lucima_group_turn(view, Mock(), valid=lambda: True):
+                data = await registry.execute("lucima_diagnose", {"question": view.text})
+                assert json.loads(data)["source"] == "distribution"
         finally:
             await driver.on_shutdown.call_args.args[0]()
     asyncio.run(run())

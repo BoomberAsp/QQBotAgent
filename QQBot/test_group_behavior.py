@@ -554,6 +554,34 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(ticket, history)
         self.assertNotIn("模型误称已执行", history)
 
+    async def test_lucima_download_and_test_build_followups(self):
+        previous = AsyncMock(return_value="你的竞技场 NPC 巡检中断了。")
+        self.fake.agent.run = previous
+
+        async def ask(message, text, user="a"):
+            incoming = view(user=user, message=message)
+            incoming.text = text
+            self.sender.send_group_text.reset_mock()
+            await runtime.run_group_turn(incoming, self.sender)
+            self.sender.send_group_text.assert_awaited()
+            return "".join(call.args[0] for call in self.sender.send_group_text.await_args_list)
+
+        with patch.dict("os.environ", {"LUCIMA_INTERNAL_TOKEN": "test-only"}):
+            await ask("npc", "脚本巡检怎么停了")
+            first = await ask("pc", "最新版pc端在哪下载呢？")
+            self.assertIn("github.com/StardustChocolate/lucima-tools/releases", first)
+            self.assertIn("检查更新", first)
+            second = await ask("version", "可是我的版本是1.3.4.77的呀")
+            self.assertIn("第三方", second)
+            self.assertIn("1.3.4.77", second)
+            third = await ask("latest", "那你还说最新版是1.3.4")
+            self.assertIn("GitHub Releases", third)
+            self.assertIn("源码", third)
+            self.assertNotIn("1.4.0", third)
+            previous.assert_awaited_once()
+            await ask("unrelated", "最新版pc端在哪下载呢？", user="b")
+            self.assertEqual(previous.await_count, 2)
+
     async def test_lucima_help_followup_and_text_confirmation(self):
         from agent.lucima_tools import register_lucima_tools
         from agent.tool_registry import ToolRegistry

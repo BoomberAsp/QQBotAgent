@@ -16,6 +16,7 @@ from loguru import logger
 
 from lib.game_intent import GAMEPLAY_TOOLS, classify_group_followup, game_intent, game_reply_rule
 from lucima_bridge.client import GROUP_LOGIN_CONFIRM_HINT, is_bare_login_confirmation
+from services.lucima_distribution import group_release_reply
 
 from . import conversation_events, group_announcements, group_documents, group_welcome, image_context, shared_cards
 from .group_chatter import split_chatter
@@ -1105,6 +1106,13 @@ async def run_group_turn(view, sender=None):
                         prompt += "\n回复后会附上目标图片选择问题。"
                 if not (image_search and image_search.authorized):
                     allowed.update(lucima_tool_names())
+                    if ("lucima_diagnose" in allowed and not run.autonomous and not event_attachments
+                            and not has_image and not quote and not card_session.source):
+                        # Product-specific replies must not depend on which release page the model found.
+                        guidance = group_release_reply(question, lambda: store.recent_answer(
+                            scope, generation, member_tag(view), now - 300))
+                        if guidance:
+                            return guidance
                     document_hint = group_documents.bind(run, event_attachments, group_workspace,
                                                          role_tools & group_documents.TOOLS)
                     if document_hint:

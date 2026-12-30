@@ -15,6 +15,8 @@
 - platform 是提问涉及的产品平台。仅机器人功能使用 qq。edition 区分 official、enhanced、bot 和 unknown。version、compare_version 是工具版本号。build_id 仅接受 7 至 40 位十六进制提交前缀。version_source 标记本人描述、截图、日志、上下文或推断。没有可靠版本时保留空值，不根据他人的聊天推断。
 - 机器人只看当前部署，客户端不查 QQ 桥接文件。未知渠道的 1.3.8 同时参考官方与增强版。未知版本按条件转述。未知构建或版本冲突时追问，不套用服务器实现。用户明确比较两个官方版本时必须引用双方证据。
 - snapshot.json 保存一份基线和桥接文件。每个 official-*.json.gz 只描述相对于同一脱敏基线的行区间替换、文件增删。运行时按请求在内存还原最多两个官方版本，结束后释放。按内容校验和及请求的 generation 拒绝错配，不自动改查别的版本。
+- `manifest.latest` 只表示源码索引覆盖的最高版本。GitHub Releases 只列出该页公开的安装包。回答能否更新时，引导用户在「关于我们 → 检查更新」核实所在平台和渠道，不按这两类记录建议升降级。
+- 四段版本保留全号。在 `QQBot/services/lucima_distribution.py` 的 `TEST_BASES` 中登记已确认的测试系列，`THIRD_PARTY` 单独记录已确认由第三方维护的完整版本号。新增系列需独立确认，不能沿用其他系列同一尾号的归属。未核实的四段号不查前三段对应的正式版修复。
 - 发布时在 releases.json 登记完整提交号。features.json 里的审核条目必须能在最新官方 CHANGELOG.md 对应章节定位。对于日志没有记录的版本，仍通过 backend/version.py 检查实际版本。知识条目可设置 editions 和 versions 白名单。
 - 先在包含所有提交的机器上执行下列命令，输出目录应独立于源码仓库。
 

@@ -106,6 +106,8 @@ async function diagnose({question, config, platform, route}) {
     settingSources:[], mcpServers:{source:server}, persistSession:false, maxTurns:8,
     abortController:cancel, systemPrompt:
       "你是 Lucima Tools 只读技术支持。核对实际代码，先用 search 搜索报错短语或功能词，再用 context 查条件。"+
+      "只解释所查版本的实现。源码索引、标签及 GitHub Releases 均不能证明当前渠道最新版。"+
+      "不从版本号推断可升级、降级或某一测试包包含官方修复。检查当前渠道更新请引导使用关于页。"+
       "primary 是主版本，compare 仅供参考。涉及版本变化、渠道差异时使用 compare_versions 或 search_changelog 查证。"+
       "至少引用主版本的一个证据，若比较两个版本应分别引用证据。同版本号官方版与增强版可能不同，不能用新版本断言旧版行为。"+
       "require_both 为真时必须检索并引用两个不同版本，否则不能给出比较结论。"+

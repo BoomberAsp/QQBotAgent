@@ -1,6 +1,8 @@
 """Resolve deployment, edition and release before looking up any client-specific answer."""
 import re
 
+from .lucima_distribution import build_guidance, four_part
+
 ASK = "请确认关于页版本号、平台及下载渠道，截图请遮住个人信息。"
 GEAR = re.compile(r"装备推荐|推荐装备|适配角色|装备匹配")
 ENTRY = re.compile(r"没有|没找到|没看到|找不着|缺失|有无|为啥没|怎么没|找不到|看不到|不见|不显示|缺少|在哪|哪里|哪版|哪一版|入口|按钮|支持|有没有|新增|何时|什么时候|版本|哪儿|能否|可以.{0,8}吗|怎么开|如何开")
@@ -20,6 +22,11 @@ def resolve(args, manifest):
     source = args.get("version_source", "unknown")
     build = args.get("build_id", "").lower()
     compare = args.get("compare_version", "").lower().lstrip("v")
+    # Never truncate a test build to a supported release, even if the model
+    # supplied only its first three components or a conflicting build_id.
+    full = four_part(q, ver, compare)
+    if full:
+        return None, build_guidance(full)
     if not re.search(r"游戏版本|系统版本|iOS\s*\d|安卓\s*\d", q, re.I):
         matches = list(dict.fromkeys(VERSION.findall(q)))
         if len(matches) == 1 and not ver and not compare:
@@ -54,7 +61,7 @@ def resolve(args, manifest):
         return None, "客户端版本索引暂不可用。" + ASK
     current, latest = manifest["base"], manifest["latest"]
     official = manifest["official"]
-    route.update(generation=manifest["generation"], latest=latest, deployed=current["version"])
+    route.update(generation=manifest["generation"], highest_indexed_source=latest, deployed=current["version"])
     if build:
         by_hash = [e for e in [current, *official.values()] if e["commit"].startswith(build)]
         if len(by_hash) != 1:
@@ -75,8 +82,8 @@ def resolve(args, manifest):
     if edition == "enhanced" and ver and ver != current["version"]:
         return None, f"增强版仅收录 {current['version']} 的参考源码，无法核实 {ver}。请提供构建号或下载渠道。"
     if ver and ver not in official and ver != current["version"]:
-        note = "高于收录的最新官方版" if number(ver) > number(latest) else "未收录或版本号不完整"
-        return None, f"版本 {ver} {note}，最新收录的官方版为 {latest}。不能套用其他版本的结论。" + ASK
+        return None, (f"源码索引未收录完整版本 {ver}。目前收录到 {latest}，这只说明源码覆盖范围，"
+                      "不能断定该版本不存在，也无法据此推荐升级或降级。" + ASK)
     if edition == "official" and ver and ver not in official:
         return None, "没有对应的官方源码。" + ASK
     if platform == "ios" and ver and not official.get(ver, {}).get("ios"):
@@ -122,7 +129,7 @@ def scope(route):
         "build": "已匹配指定构建。",
         "deployed": "仅依据服务器正在运行的机器人桥接版本，客户端版本不适用。",
     }[route["match"]]
-    return msg + "未读取用户日志或账号，只转述可能原因和安全步骤，不展示内部路径。"
+    return msg + "源码索引与 GitHub Releases 均不能证明用户渠道的最新版。未读取用户日志或账号，只转述可能原因和安全步骤，不展示内部路径。"
 
 
 def lookup(q, route, manifest):

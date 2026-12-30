@@ -39,6 +39,8 @@ def select(allowed, message, group=None, reference=None):
     if re.search(r"lucima|璐茜玛|璐西玛|露西玛|报错|闪退|异常|无法登录", text, re.I):
         # Troubleshooting can also require the manual, gear matching or a quote.
         matches.append({name for name in allowed if name.startswith("lucima_")})
+        if re.search(r"github|releases?", text, re.I):
+            matches.append(WEB)
     if reference:
         matches.append(WEB)
     if getattr(group, "document_paths", None):

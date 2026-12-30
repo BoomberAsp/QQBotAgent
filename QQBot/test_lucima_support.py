@@ -37,6 +37,7 @@ def test_support_does_not_hide_existing_tools():
     from agent.tool_selection import select
     lucima = {"lucima_manual", "lucima_diagnose", "lucima_gear_match", "lucima_long", "lucima_account"}
     allowed = lucima | {"get_time", "get_weather", "search_web", "search_images"}
+    assert lucima | {"search_web"} <= select(allowed, "查看 Lucima GitHub Releases 最新版本")
     for text in ("璐茜玛帮我查商店报价", "Lucima 装备推荐报错", "璐茜玛查一下这件装备"):
         assert lucima <= select(allowed, text) <= allowed
         assert "lucima_diagnose" not in select(allowed - {"lucima_diagnose"}, text)

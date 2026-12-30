@@ -10,6 +10,7 @@ from typing import Callable
 from lucima_bridge.client import Actor, LOGIN_CONFIRM_COMMAND, approval_card, enabled, request_lucima
 from lucima_bridge.manual import MANUAL_TOPICS, manual_text
 from lucima_bridge.proposals import ACCOUNT, LONG, QUERY, REWARDS
+from services.lucima_distribution import RELEASE_RULE, four_part
 
 from .context import _delegate_depth
 from .outbound import OutKeyboard
@@ -24,6 +25,7 @@ class ProposalTurn:
     diagnosed: bool = False
     card: OutKeyboard | None = None
     reply: str = ""
+    reported_version: str = ""
 
     @property
     def group(self) -> bool:
@@ -92,6 +94,7 @@ GROUP_PROMPT = (
     "群内发起登录后，网页会生成一次性核对命令。请明确告诉发起人回到原群 @ 机器人，"
     f"发送网页上的完整命令 `{LOGIN_CONFIRM_COMMAND}`。这一步应在原群完成。"
     "说明格式时只展示占位符，并请用户照抄网页命令。"
+    + RELEASE_RULE
 )
 GROUP_PROPOSAL_PROMPT = (
     "遇到 Lucima 具体报错、版本差异、入口缺失或更新异常，优先用 lucima_diagnose。先读图并去掉隐私。"
@@ -176,6 +179,8 @@ def proposal_turn(view, sender, *, group: bool, allowed: bool, valid: Callable[[
                and view.platform in {"onebot", "qq_official"} and view.user_id != view.self_id
                and all(isinstance(part, str) and part for part in actor))
     turn = ProposalTurn(actor, sender, valid) if trusted else None
+    if turn:
+        turn.reported_version = four_part(getattr(view, "text", "") or "")
     token = _turn.set(turn)
     try:
         yield turn
@@ -222,6 +227,9 @@ async def diagnose(question: str, platform: str = "unknown", version: str = "",
         return "[Error] 每位用户每小时限 5 次技术排障。"
     turn.diagnosed = True
     _support_requests[actor] = [*recent, now]
+    # Preserve the user's fourth component even when the model dropped it from both fields.
+    if turn.reported_version and turn.reported_version[-1].isdigit() and not four_part(question, version, compare_version):
+        version, version_source = turn.reported_version, "user"
     response = await rpc(question=question, platform=platform, version=version,
                          edition=edition, build_id=build_id, version_source=version_source, compare_version=compare_version)
     # Keep routing observable without the question, raw version string or account IDs.
@@ -242,7 +250,7 @@ async def diagnose(question: str, platform: str = "unknown", version: str = "",
 def read_manual(topic: str = "总览") -> str:
     if MANUAL_TOOL not in lucima_tool_names():
         return "请在私聊直接询问，或在群里 @ 机器人查阅 Lucima 使用手册。"
-    return manual_text(topic)
+    return manual_text(topic) + "\n\n" + RELEASE_RULE
 
 
 def proposal_tool(allowed: tuple[str, ...], max_length: int = 64):
